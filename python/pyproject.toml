@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# kimodo.cpp-plus: installable packaging for the vendored upstream Python subset
+# (see repo/docs/PARITY_VENDOR_LOG.md). Upstream pyproject.toml lives at
+# <upstream>/pyproject.toml; this file keeps the same package name/version and only
+# the dependencies actually needed by the vendored post-processing/export modules.
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kimodo"
+version = "1.0.0"
+description = "Kimodo motion generation: vendored post-processing / motion-representation / export modules (kimodo.cpp-plus)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+dependencies = [
+  # torch 2.2.0 (aarch64 CPU) is built against numpy 1.x: numpy 2 breaks
+  # torch.from_numpy()/Tensor.numpy() with "expected np.ndarray (got numpy.ndarray)".
+  # Keep the <2 upper bound so an editable install can never upgrade it.
+  "numpy>=1.24,<2",
+  # exports/mujoco.py uses Rotation.from_quat(..., scalar_first=True) (scipy>=1.14 API);
+  # scipy 1.14.x still supports numpy 1.26, so the numpy<2 pin below is unaffected.
+  "scipy>=1.14",
+  "einops>=0.7",
+  "torch>=2.0",
+]
+
+[project.optional-dependencies]
+# BVH export/import needs bvhio (which pulls PyGLM + SpatialTransform). Not required
+# for the NPZ/AMASS/CSV/MuJoCo-qpos paths.
+bvh = ["bvhio"]
+
+[project.scripts]
+kimodo_convert = "kimodo.scripts.motion_convert:main"
+# kimodo.cpp-plus bridge CLIs (python/kimodo_plus, T7)
+kimodo-plus-generate = "kimodo_plus.generate:main"
+kimodo-plus-convert = "kimodo_plus.convert:main"
+
+[tool.setuptools]
+include-package-data = false
+zip-safe = false
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["kimodo", "kimodo.*", "kimodo_plus", "kimodo_plus.*"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint.isort]
+known-first-party = ["kimodo", "kimodo_plus"]
+known-third-party = ["torch", "numpy", "scipy", "einops"]

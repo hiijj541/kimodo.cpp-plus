@@ -1,0 +1,629 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+//
+// Unit tests for src/constraint/constraints_json.{hpp,cpp}: JSON parsing,
+// per-type from_dict resolution (FK, SOMA 30<->77, smooth-root fallback, 3-D
+// quirk, end-effector expansion) and crop_move. These tests are
+// dependency-free (no golden files); the cross-implementation parity tests live
+// in conditioning_golden_test.cpp.
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#include "conditioning.hpp"
+#include "constraints_json.hpp"
+#include "fk.hpp"
+#include "golden_io.hpp"
+#include "math3d.hpp"
+#include "skeleton_data.hpp"
+
+namespace {
+
+using json = nlohmann::json;
+using kimodo::detail::constraint_set;
+using kimodo::detail::constraint_type;
+using kimodo::detail::find_skeleton_data;
+using kimodo::detail::fk_output;
+using kimodo::detail::forward_kinematics;
+using kimodo::detail::skeleton_data;
+using kimodo::test::test_reporter;
+
+const skeleton_data& get_skeleton(std::string_view key) {
+    const skeleton_data* skeleton = find_skeleton_data(key);
+    if (skeleton == nullptr) {
+        throw std::runtime_error("unknown skeleton in test: " + std::string(key));
+    }
+    return *skeleton;
+}
+
+std::vector<constraint_set> load_ok(const skeleton_data& skeleton, const json& document) {
+    std::expected<std::vector<constraint_set>, std::string> loaded =
+        kimodo::detail::load_constraints_lst(skeleton, document.dump());
+    if (!loaded) {
+        throw std::runtime_error("load_constraints_lst failed: " + loaded.error());
+    }
+    return std::move(*loaded);
+}
+
+std::string load_error_text(const skeleton_data& skeleton, std::string_view text) {
+    std::expected<std::vector<constraint_set>, std::string> loaded =
+        kimodo::detail::load_constraints_lst(skeleton, text);
+    if (loaded) {
+        return {};
+    }
+    return loaded.error();
+}
+
+std::string load_error(const skeleton_data& skeleton, const json& document) {
+    std::expected<std::vector<constraint_set>, std::string> loaded =
+        kimodo::detail::load_constraints_lst(skeleton, document.dump());
+    if (loaded) {
+        return {};
+    }
+    return loaded.error();
+}
+
+bool contains(std::string_view text, std::string_view needle) {
+    return text.find(needle) != std::string_view::npos;
+}
+
+void check_error(test_reporter& reporter, const skeleton_data& skeleton, const json& document,
+                 std::string_view needle, const std::string& label) {
+    const std::string error = load_error(skeleton, document);
+    reporter.check(!error.empty() && contains(error, needle),
+                   label + " (error: " + (error.empty() ? std::string("<none>") : error) + ")");
+}
+
+json axis_angle_block(std::size_t frames, std::size_t joints, double value = 0.0) {
+    json block = json::array();
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        json row = json::array();
+        for (std::size_t joint = 0; joint < joints; ++joint) {
+            row.push_back(json::array({value, 0.0, 0.0}));
+        }
+        block.push_back(std::move(row));
+    }
+    return block;
+}
+
+json root_positions_block(std::initializer_list<std::array<double, 3>> positions) {
+    json block = json::array();
+    for (const std::array<double, 3>& position : positions) {
+        block.push_back(json::array({position[0], position[1], position[2]}));
+    }
+    return block;
+}
+
+json smooth_block(std::initializer_list<std::array<double, 2>> values) {
+    json block = json::array();
+    for (const std::array<double, 2>& value : values) {
+        block.push_back(json::array({value[0], value[1]}));
+    }
+    return block;
+}
+
+void test_root2d(test_reporter& reporter) {
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    const json document = json::array({{
+        {"type", "root2d"},
+        {"frame_indices", json::array({2, 5})},
+        {"smooth_root_2d", smooth_block({{10.0, 20.0}, {11.0, 21.0}})},
+        {"global_root_heading", json::array({json::array({1.0, 0.0}), json::array({0.0, 1.0})})},
+    }});
+    const std::vector<constraint_set> constraints = load_ok(soma30, document);
+    reporter.check(constraints.size() == 1, "root2d: one constraint parsed");
+    if (constraints.size() != 1) {
+        return;
+    }
+    const constraint_set& constraint = constraints[0];
+    reporter.check(constraint.type == constraint_type::root2d, "root2d: type");
+    reporter.check(constraint.frames() == 2, "root2d: frame count");
+    reporter.check(constraint.resolved, "root2d: resolved");
+    reporter.check(constraint.has_heading, "root2d: json heading kept");
+    reporter.check(constraint.resolved_smooth_root_2d.size() == 4 &&
+                       constraint.resolved_smooth_root_2d[0] == 10.0F &&
+                       constraint.resolved_smooth_root_2d[1] == 20.0F &&
+                       constraint.resolved_smooth_root_2d[2] == 11.0F &&
+                       constraint.resolved_smooth_root_2d[3] == 21.0F,
+                   "root2d: resolved smooth root = JSON values");
+    reporter.check(constraint.heading_cos_sin.size() == 4 && constraint.heading_cos_sin[0] == 1.0F &&
+                       constraint.heading_cos_sin[3] == 1.0F,
+                   "root2d: heading = JSON cos/sin");
+    reporter.check(constraint.global_joints_positions.empty() && constraint.global_joints_rots.empty(),
+                   "root2d: never runs FK");
+
+    // No JSON heading: nothing is constrained beyond smooth root x/z.
+    const json without_heading = json::array({{
+        {"type", "root2d"},
+        {"frame_indices", json::array({0})},
+        {"smooth_root_2d", json::array({json::array({1.0, 2.0})})},
+    }});
+    const std::vector<constraint_set> plain = load_ok(soma30, without_heading);
+    reporter.check(plain.size() == 1 && !plain[0].has_heading, "root2d: absent heading stays unconstrained");
+
+    // 3-component smooth_root_2d quirk: columns (0, 1) = (x, y) are kept.
+    const json quirk = json::array({{
+        {"type", "root2d"},
+        {"frame_indices", json::array({0, 1})},
+        {"smooth_root_2d", json::array({json::array({10.0, 20.0, 30.0}), json::array({11.0, 21.0, 31.0})})},
+    }});
+    const std::vector<constraint_set> quirky = load_ok(soma30, quirk);
+    reporter.check(quirky.size() == 1 && quirky[0].smooth_root_2d_was_3d, "root2d: 3-D quirk flag set");
+    reporter.check(quirky.size() == 1 && quirky[0].resolved_smooth_root_2d.size() == 4 &&
+                       quirky[0].resolved_smooth_root_2d[0] == 10.0F &&
+                       quirky[0].resolved_smooth_root_2d[1] == 20.0F &&
+                       quirky[0].resolved_smooth_root_2d[2] == 11.0F &&
+                       quirky[0].resolved_smooth_root_2d[3] == 21.0F,
+                   "root2d: 3-D quirk keeps columns [0, 1] = (x, y), not (x, z)");
+}
+
+void test_fullbody(test_reporter& reporter) {
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    const std::size_t joints = soma30.joints();
+    const json document = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({1, 3})},
+        {"local_joints_rot", axis_angle_block(2, joints)},
+        {"root_positions", root_positions_block({{0.1, 0.9, 0.2}, {-0.5, 1.1, 0.7}})},
+    }});
+    const std::vector<constraint_set> constraints = load_ok(soma30, document);
+    reporter.check(constraints.size() == 1, "fullbody: one constraint parsed");
+    if (constraints.size() != 1) {
+        return;
+    }
+    const constraint_set& constraint = constraints[0];
+    reporter.check(constraint.resolved && constraint.frames() == 2, "fullbody: resolved with 2 frames");
+    reporter.check(constraint.global_joints_positions.size() == 2 * joints * 3, "fullbody: FK positions stored");
+    reporter.check(constraint.global_joints_rots.size() == 2 * joints * 9, "fullbody: FK rotations stored");
+    // Identity local rotations + root translation: the FK root is exactly the
+    // requested root translation (recentered neutral root is zero).
+    const std::size_t root = static_cast<std::size_t>(soma30.root_idx);
+    reporter.check(constraint.global_joints_positions[(0 * joints + root) * 3 + 0] == 0.1F &&
+                       constraint.global_joints_positions[(0 * joints + root) * 3 + 1] == 0.9F &&
+                       constraint.global_joints_positions[(0 * joints + root) * 3 + 2] == 0.2F,
+                   "fullbody: FK root equals JSON root position");
+    // Smooth-root fallback = FK root (x, z); root_y = FK root y.
+    reporter.check(constraint.resolved_smooth_root_2d.size() == 4 &&
+                       constraint.resolved_smooth_root_2d[0] == 0.1F &&
+                       constraint.resolved_smooth_root_2d[1] == 0.2F &&
+                       constraint.resolved_smooth_root_2d[2] == -0.5F &&
+                       constraint.resolved_smooth_root_2d[3] == 0.7F,
+                   "fullbody: smooth-root fallback is the FK root (x, z)");
+    reporter.check(constraint.root_y_pos.size() == 2 && std::fabs(constraint.root_y_pos[0] - 0.9F) < 1e-7F &&
+                       std::fabs(constraint.root_y_pos[1] - 1.1F) < 1e-7F,
+                   "fullbody: root_y_pos = FK root y");
+    // Neutral-pose heading measured upstream (docs/CONSTRAINT_INPUT_SPEC 2).
+    reporter.check(std::fabs(constraint.heading_cos_sin[0] - 0.9999992251396179F) < 2e-6F &&
+                       std::fabs(constraint.heading_cos_sin[1] - 0.0012275902554392815F) < 2e-6F,
+                   "fullbody: global heading from the FK hip vector");
+
+    // Provided smooth root wins over the fallback.
+    json with_smooth = document;
+    with_smooth[0]["smooth_root_2d"] = smooth_block({{-2.0, 3.0}, {4.0, -5.0}});
+    const std::vector<constraint_set> provided = load_ok(soma30, with_smooth);
+    reporter.check(provided.size() == 1 && provided[0].resolved_smooth_root_2d[0] == -2.0F &&
+                       provided[0].resolved_smooth_root_2d[1] == 3.0F,
+                   "fullbody: JSON smooth root wins over FK fallback");
+}
+
+void test_soma_conversion(test_reporter& reporter) {
+    // 30-joint JSON on a 77-joint session: relax-hands expansion.
+    const skeleton_data& soma77 = get_skeleton("somaskel77");
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    const std::size_t frames = 2;
+    json local = json::array();
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        json row = json::array();
+        for (std::size_t joint = 0; joint < 30; ++joint) {
+            const double angle = 0.01 * static_cast<double>(joint + 1) * static_cast<double>(frame + 1);
+            row.push_back(json::array({angle, -0.5 * angle, 0.25 * angle}));
+        }
+        local.push_back(std::move(row));
+    }
+    const json document = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0, 1})},
+        {"local_joints_rot", local},
+        {"root_positions", root_positions_block({{0.0, 0.9, 0.0}, {0.1, 0.95, -0.1}})},
+    }});
+    const std::vector<constraint_set> widened = load_ok(soma77, document);
+    reporter.check(widened.size() == 1 && widened[0].resolved, "30->77: resolves on a 77-joint session");
+    if (widened.size() == 1) {
+        // Independent reproduction of the upstream path: axis-angle -> matrix,
+        // 30->77 expansion, FK against the 77-joint skeleton.
+        std::vector<float> mats30(frames * 30 * 9);
+        for (std::size_t entry = 0; entry < frames * 30; ++entry) {
+            const kimodo::detail::mat3 rotation = kimodo::detail::axis_angle_to_matrix(kimodo::detail::vec3{
+                static_cast<float>(local[entry / 30][entry % 30][0]),
+                static_cast<float>(local[entry / 30][entry % 30][1]),
+                static_cast<float>(local[entry / 30][entry % 30][2])});
+            rotation.store_row_major(mats30.data() + entry * 9);
+        }
+        std::vector<float> mats77(frames * 77 * 9);
+        kimodo::detail::soma30_to_soma77_rots_frames(mats30, frames, mats77);
+        const std::vector<float> roots{0.0F, 0.9F, 0.0F, 0.1F, 0.95F, -0.1F};
+        const fk_output expected = forward_kinematics(soma77, mats77, roots);
+        reporter.check_close(widened[0].global_joints_positions, expected.posed_joints, 0.0F,
+                             "30->77: FK positions equal the independent expansion+FK path");
+        reporter.check_close(widened[0].global_joints_rots, expected.global_joint_rots, 0.0F,
+                             "30->77: FK rotations equal the independent expansion+FK path");
+    }
+
+    // 77-joint JSON on a 30-joint session: slice to the 30-joint subset.
+    json local77 = json::array();
+    for (std::size_t frame = 0; frame < frames; ++frame) {
+        json row = json::array();
+        for (std::size_t joint = 0; joint < 77; ++joint) {
+            const double angle = 0.005 * static_cast<double>(joint + 1) * static_cast<double>(frame + 1);
+            row.push_back(json::array({0.0, angle, -angle}));
+        }
+        local77.push_back(std::move(row));
+    }
+    json document77 = document;
+    document77[0]["local_joints_rot"] = local77;
+    const std::vector<constraint_set> narrowed = load_ok(soma30, document77);
+    reporter.check(narrowed.size() == 1 && narrowed[0].resolved, "77->30: resolves on a 30-joint session");
+    if (narrowed.size() == 1) {
+        std::vector<float> mats77(frames * 77 * 9);
+        for (std::size_t entry = 0; entry < frames * 77; ++entry) {
+            const kimodo::detail::mat3 rotation = kimodo::detail::axis_angle_to_matrix(kimodo::detail::vec3{
+                static_cast<float>(local77[entry / 77][entry % 77][0]),
+                static_cast<float>(local77[entry / 77][entry % 77][1]),
+                static_cast<float>(local77[entry / 77][entry % 77][2])});
+            rotation.store_row_major(mats77.data() + entry * 9);
+        }
+        std::vector<float> mats30(frames * 30 * 9);
+        kimodo::detail::soma77_to_soma30_rots_frames(mats77, frames, mats30);
+        const std::vector<float> roots{0.0F, 0.9F, 0.0F, 0.1F, 0.95F, -0.1F};
+        const fk_output expected = forward_kinematics(soma30, mats30, roots);
+        reporter.check_close(narrowed[0].global_joints_positions, expected.posed_joints, 0.0F,
+                             "77->30: FK positions equal the independent slice+FK path");
+        reporter.check_close(narrowed[0].global_joints_rots, expected.global_joint_rots, 0.0F,
+                             "77->30: FK rotations equal the independent slice+FK path");
+    }
+
+    // A mismatch that is not SOMA 30<->77 raises the exact upstream message.
+    json mismatch = document;
+    json local22 = json::array();
+    local22.push_back(json::array());
+    for (std::size_t joint = 0; joint < 22; ++joint) {
+        local22[0].push_back(json::array({0.0, 0.0, 0.0}));
+    }
+    mismatch[0]["local_joints_rot"] = json::array({local22[0]});
+    mismatch[0]["frame_indices"] = json::array({0});
+    mismatch[0]["root_positions"] = root_positions_block({{0.0, 0.9, 0.0}});
+    const std::string expected_message =
+        "Constraint joint count (22) does not match skeleton joint count (30). Only SOMA 30\u219477 conversion is "
+        "supported.";
+    const std::string error = load_error(soma30, mismatch);
+    reporter.check(error.find(expected_message) != std::string::npos,
+                   "30<->77: exact upstream joint-count error message (got: " + error + ")");
+}
+
+void test_end_effectors(test_reporter& reporter) {
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    const std::size_t joints = soma30.joints();
+    auto make_ee = [&](std::string_view type, std::optional<json> joint_names) {
+        json entry = {
+            {"type", std::string(type)},
+            {"frame_indices", json::array({2})},
+            {"local_joints_rot", json::array({axis_angle_block(1, joints)[0]})},
+            {"root_positions", root_positions_block({{0.1, 0.9, 0.2}})},
+        };
+        if (joint_names.has_value()) {
+            entry["joint_names"] = *joint_names;
+        }
+        return json::array({entry});
+    };
+
+    // Subclass names expand to the hard-coded upstream chains.
+    const std::vector<constraint_set> left_hand = load_ok(soma30, make_ee("left-hand", std::nullopt));
+    reporter.check(left_hand.size() == 1 && left_hand[0].pos_indices == std::vector<std::int64_t>{13, 15} &&
+                       left_hand[0].rot_indices == std::vector<std::int64_t>{13},
+                   "left-hand: pos chain [13, 15] and rotation chain head [13]");
+    const std::vector<constraint_set> hips_and_hand =
+        load_ok(soma30, make_ee("end-effector", json::array({"LeftHand", "Hips"})));
+    reporter.check(hips_and_hand.size() == 1 && hips_and_hand[0].pos_indices == std::vector<std::int64_t>{13, 15, 0} &&
+                       hips_and_hand[0].rot_indices == std::vector<std::int64_t>{13, 0},
+                   "end-effector: joint_names expansion LeftHand+Hips");
+    reporter.check(hips_and_hand.size() == 1 && hips_and_hand[0].resolved_smooth_root_2d.size() == 2 &&
+                       std::fabs(hips_and_hand[0].resolved_smooth_root_2d[0] - 0.1F) < 1e-7F &&
+                       std::fabs(hips_and_hand[0].resolved_smooth_root_2d[1] - 0.2F) < 1e-7F,
+                   "end-effector: smooth-root fallback is the FK root (x, z)");
+
+    // A JSON joint_names field on a subclass is ignored (upstream semantics).
+    json subclass_with_names = make_ee("left-hand", json::array({"NotAnEndEffectorName"}));
+    const std::vector<constraint_set> ignored = load_ok(soma30, subclass_with_names);
+    reporter.check(ignored.size() == 1 && ignored[0].pos_indices == std::vector<std::int64_t>{13, 15},
+                   "left-hand: JSON joint_names field is ignored");
+
+    // The base type requires joint_names and validates every entry.
+    check_error(reporter, soma30, make_ee("end-effector", std::nullopt), "joint_names",
+                "end-effector: missing joint_names is an error");
+    check_error(reporter, soma30, make_ee("end-effector", json::array({"Bogus"})), "unknown end-effector",
+                "end-effector: unknown joint name is an error");
+    check_error(reporter, soma30, make_ee("end-effector", json::array({42})), "strings",
+                "end-effector: non-string joint name is an error");
+}
+
+void test_crop_move(test_reporter& reporter) {
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    const std::size_t joints = soma30.joints();
+    const json document = json::array(
+        {json{{"type", "root2d"},
+             {"frame_indices", json::array({2, 5, 9})},
+             {"smooth_root_2d", smooth_block({{2.0, 3.0}, {5.0, 6.0}, {9.0, 10.0}})},
+             {"global_root_heading", json::array({json::array({1.0, 0.0}), json::array({0.0, 1.0}),
+                                                  json::array({-1.0, 0.0})})}},
+         json{{"type", "fullbody"},
+             {"frame_indices", json::array({1, 4, 7})},
+             {"local_joints_rot", axis_angle_block(3, joints)},
+             {"root_positions", root_positions_block({{0.1, 0.9, 0.2}, {0.5, 0.95, 0.3}, {0.9, 1.0, 0.4}})}}});
+    const std::vector<constraint_set> constraints = load_ok(soma30, document);
+    if (constraints.size() != 2) {
+        reporter.check(false, "crop_move: setup parsed two constraints");
+        return;
+    }
+    std::expected<constraint_set, std::string> cropped_root =
+        kimodo::detail::crop_move(soma30, constraints[0], 3, 8);
+    reporter.check(cropped_root.has_value(), "crop_move: root2d cropped");
+    if (cropped_root) {
+        reporter.check(cropped_root->frame_indices == std::vector<std::int64_t>{2},
+                       "crop_move: root2d frame rebased by -start");
+        reporter.check(cropped_root->resolved_smooth_root_2d.size() == 2 &&
+                           cropped_root->resolved_smooth_root_2d[0] == 5.0F &&
+                           cropped_root->resolved_smooth_root_2d[1] == 6.0F,
+                       "crop_move: root2d smooth root row selected");
+        reporter.check(cropped_root->has_heading && cropped_root->heading_cos_sin.size() == 2 &&
+                           cropped_root->heading_cos_sin[0] == 0.0F &&
+                           cropped_root->heading_cos_sin[1] == 1.0F,
+                       "crop_move: root2d heading row selected");
+    }
+    // range [2, 7) selects only the original frame 4 of [1, 4, 7].
+    std::expected<constraint_set, std::string> cropped_body =
+        kimodo::detail::crop_move(soma30, constraints[1], 2, 7);
+    reporter.check(cropped_body.has_value(), "crop_move: fullbody cropped");
+    if (cropped_body) {
+        reporter.check(cropped_body->frame_indices == std::vector<std::int64_t>{2},
+                       "crop_move: fullbody frame rebased by -start");
+        reporter.check(cropped_body->global_joints_positions.size() == 1 * joints * 3,
+                       "crop_move: fullbody positions cropped");
+        bool same_row = true;
+        for (std::size_t index = 0; index < joints * 3; ++index) {
+            if (cropped_body->global_joints_positions[index] !=
+                constraints[1].global_joints_positions[(1 * joints * 3) + index]) {
+                same_row = false;
+            }
+        }
+        reporter.check(same_row, "crop_move: fullbody keeps the selected FK rows");
+        reporter.check(cropped_body->resolved_smooth_root_2d.size() == 2 &&
+                           cropped_body->root_y_pos.size() == 1 &&
+                           cropped_body->heading_cos_sin.size() == 2,
+                       "crop_move: fullbody rebuilds smooth root / root_y / heading");
+        reporter.check(std::fabs(cropped_body->root_y_pos[0] - constraints[1].root_y_pos[1]) < 1e-7F,
+                       "crop_move: fullbody root_y equals the selected original row");
+        reporter.check(cropped_body->global_joints_rots.size() == 1 * joints * 9,
+                       "crop_move: fullbody rotations cropped");
+    }
+    // Empty selection is a valid no-op constraint.
+    std::expected<constraint_set, std::string> empty_crop =
+        kimodo::detail::crop_move(soma30, constraints[1], 100, 200);
+    reporter.check(empty_crop.has_value() && empty_crop->frames() == 0 && empty_crop->resolved,
+                   "crop_move: empty selection gives a resolved no-op constraint");
+    // Unresolved constraints cannot be cropped.
+    std::expected<std::vector<constraint_set>, std::string> parsed =
+        kimodo::detail::parse_constraints_json(document.dump());
+    if (!parsed || parsed->empty()) {
+        reporter.check(false, "crop_move: raw parse for unresolved check");
+        return;
+    }
+    reporter.check(!kimodo::detail::crop_move(soma30, (*parsed)[0], 0, 10).has_value(),
+                   "crop_move: unresolved constraint is rejected");
+}
+
+void test_parse_errors(test_reporter& reporter) {
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    reporter.check(load_ok(soma30, json::parse("[]")).empty(), "empty constraints array parses to an empty list");
+    check_error(reporter, soma30, json::parse(R"json({"type": "root2d"})json"), "must be an array",
+                "document must be a JSON array");
+    check_error(reporter, soma30, json::parse(R"json([{"type": "bogus", "frame_indices": []}])json"),
+                "unknown constraint type", "unknown constraint type is rejected");
+    check_error(reporter, soma30, json::parse(R"json([{"type": "root2d"}])json"), "frame_indices",
+                "missing frame_indices is rejected");
+    check_error(reporter, soma30,
+                json::parse(R"json([{"type": "root2d", "frame_indices": [0]}])json"),
+                "missing required field 'smooth_root_2d'", "root2d without smooth_root_2d is rejected");
+    check_error(reporter, soma30,
+                json::parse(
+                    R"json([{"type": "root2d", "frame_indices": [-1], "smooth_root_2d": [[0.0, 0.0]]}])json"),
+                "non-negative", "negative frame index is rejected");
+    check_error(reporter, soma30,
+                json::parse(
+                    R"json([{"type": "fullbody", "frame_indices": [0], "root_positions": [[0.0, 1.0, 0.0]]}])json"),
+                "local_joints_rot", "fullbody without local_joints_rot is rejected");
+    const std::size_t joints = soma30.joints();
+    check_error(reporter, soma30,
+                json::array({{
+                    {"type", "fullbody"},
+                    {"frame_indices", json::array({0, 1})},
+                    {"local_joints_rot", axis_angle_block(2, joints)},
+                    {"root_positions", root_positions_block({{0.0, 1.0, 0.0}})},
+                }}),
+                "rows", "root_positions row count must match frame_indices");
+    reporter.check(!kimodo::detail::parse_constraints_json("{not json").has_value(),
+                   "invalid JSON is rejected");
+    // Empty-frame no-op constraint is accepted (upstream crop_move can produce
+    // one); all per-type required fields must be present as empty arrays.
+    const json empty_frames = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array()},
+        {"local_joints_rot", json::array()},
+        {"root_positions", json::array()},
+    }});
+    const std::vector<constraint_set> parsed_empty = load_ok(soma30, empty_frames);
+    reporter.check(parsed_empty.size() == 1 && parsed_empty[0].frames() == 0 && parsed_empty[0].resolved,
+                   "empty-frame constraint parses and resolves as a no-op");
+    // An empty-frame end-effector still validates and expands its joint names
+    // (upstream expand_joint_names runs in the constructor regardless of K).
+    const json empty_ee = json::array({{
+        {"type", "end-effector"},
+        {"frame_indices", json::array()},
+        {"local_joints_rot", json::array()},
+        {"root_positions", json::array()},
+        {"joint_names", json::array({"LeftHand", "Hips"})},
+    }});
+    const std::vector<constraint_set> parsed_empty_ee = load_ok(soma30, empty_ee);
+    reporter.check(parsed_empty_ee.size() == 1 && parsed_empty_ee[0].frames() == 0 &&
+                       parsed_empty_ee[0].resolved && parsed_empty_ee[0].pos_indices ==
+                           std::vector<std::int64_t>{13, 15, 0} &&
+                       parsed_empty_ee[0].rot_indices == std::vector<std::int64_t>{13, 0},
+                   "empty-frame end-effector expands joint_names");
+    json bad_empty_ee = empty_ee;
+    bad_empty_ee[0]["joint_names"] = json::array({"Bogus"});
+    check_error(reporter, soma30, bad_empty_ee, "unknown end-effector",
+                "empty-frame end-effector validates joint names");
+}
+
+void test_json_hardening(test_reporter& reporter) {
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    // M1: numeric overflow (1e400) is a json::out_of_range, not a parse_error;
+    // it must become a structured error and never escape as an exception.
+    const std::string overflow_smooth =
+        R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[1e400,0.0]]}])json";
+    reporter.check(contains(load_error_text(soma30, overflow_smooth), "invalid constraints JSON"),
+                   "hardening: smooth_root_2d numeric overflow returns an error");
+    const std::size_t joints = soma30.joints();
+    json local_rows = json::array();
+    json row = json::array();
+    for (std::size_t joint = 0; joint < joints; ++joint) {
+        row.push_back(json::array({0.0, 0.0, 0.0}));
+    }
+    local_rows.push_back(row);
+    std::string overflow_local = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0})},
+        {"local_joints_rot", local_rows},
+        {"root_positions", root_positions_block({{0.0, 1.0, 0.0}})},
+    }}).dump();
+    // Replace one axis-angle component with an overflowing literal.
+    const std::string needle = "[[[0.0,0.0,0.0]";
+    const std::size_t position = overflow_local.find(needle);
+    reporter.check(position != std::string::npos, "hardening: overflow fixture layout");
+    if (position != std::string::npos) {
+        overflow_local.replace(position, needle.size(), "[[[1e400,0.0,0.0]");
+    }
+    reporter.check(contains(load_error_text(soma30, overflow_local), "invalid constraints JSON"),
+                   "hardening: local_joints_rot numeric overflow returns an error");
+    const std::string overflow_roots =
+        R"json([{"type":"fullbody","frame_indices":[0],"local_joints_rot":[[[0.0,0.0,0.0]]],"root_positions":[[1e400,1.0,0.0]]}])json";
+    reporter.check(contains(load_error_text(soma30, overflow_roots), "invalid constraints JSON"),
+                   "hardening: root_positions numeric overflow returns an error");
+    // An integer token too large even for double overflows at parse time
+    // (json::out_of_range); a merely >64-bit value is parsed as a double by
+    // nlohmann and is not an error.
+    const std::string huge_integer =
+        R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[)json" + std::string(400, '9') +
+        R"json(,0.0]]}])json";
+    reporter.check(contains(load_error_text(soma30, huge_integer), "invalid constraints JSON"),
+                   "hardening: out-of-range integer returns an error");
+
+    // M3: nesting pre-scan (iterative, before the recursive DOM parser).
+    std::string nested;
+    for (int depth = 0; depth < 100; ++depth) {
+        nested += '[';
+    }
+    nested += "0.0";
+    for (int depth = 0; depth < 100; ++depth) {
+        nested += ']';
+    }
+    reporter.check(kimodo::detail::validate_json_nesting(nested).has_value(),
+                   "hardening: moderate nesting is accepted");
+    std::string too_deep;
+    for (std::size_t depth = 0; depth < kimodo::detail::kMaxJsonNestingDepth + 1; ++depth) {
+        too_deep += '[';
+    }
+    too_deep += "0.0";
+    for (std::size_t depth = 0; depth < kimodo::detail::kMaxJsonNestingDepth + 1; ++depth) {
+        too_deep += ']';
+    }
+    const std::expected<void, std::string> deep_result = kimodo::detail::validate_json_nesting(too_deep);
+    reporter.check(!deep_result.has_value() && contains(deep_result.error(), "nesting depth"),
+                   "hardening: nesting deeper than the limit is rejected by the pre-scan");
+    const std::string brackets_in_string =
+        R"json({"a":"[[[[[[[[[[[[[[[[[[[[ not real nesting","b":1})json";
+    reporter.check(kimodo::detail::validate_json_nesting(brackets_in_string).has_value(),
+                   "hardening: brackets inside JSON strings do not count as nesting");
+    // A ~200 KB, 100k-level deep numeric field must fail cleanly (no segfault).
+    std::string deep_field = R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":)json";
+    for (int depth = 0; depth < 100000; ++depth) {
+        deep_field += '[';
+    }
+    deep_field += "0.0";
+    for (int depth = 0; depth < 100000; ++depth) {
+        deep_field += ']';
+    }
+    deep_field += "}]";
+    const std::string deep_error = load_error_text(soma30, deep_field);
+    reporter.check(contains(deep_error, "nesting depth"),
+                   "hardening: 100k-deep numeric field is rejected without crashing");
+    // The same limit protects the stats parser through the shared helper.
+    reporter.check(!kimodo::detail::validate_json_nesting(too_deep, 32).has_value(),
+                   "hardening: custom nesting limits are honoured");
+}
+
+void test_type_helpers(test_reporter& reporter) {
+    using kimodo::detail::constraint_type_name;
+    using kimodo::detail::is_end_effector_type;
+    using kimodo::detail::parse_constraint_type;
+    bool round_trip = true;
+    for (std::size_t index = 0; index < kimodo::detail::constraint_type_names.size(); ++index) {
+        const std::string_view name = kimodo::detail::constraint_type_names[index];
+        const std::optional<constraint_type> parsed = parse_constraint_type(name);
+        if (!parsed || constraint_type_name(*parsed) != name ||
+            static_cast<std::size_t>(*parsed) != index) {
+            round_trip = false;
+        }
+    }
+    reporter.check(round_trip, "constraint type names round-trip");
+    reporter.check(!is_end_effector_type(constraint_type::root2d) &&
+                       !is_end_effector_type(constraint_type::fullbody) &&
+                       is_end_effector_type(constraint_type::left_hand) &&
+                       is_end_effector_type(constraint_type::end_effector),
+                   "is_end_effector_type covers exactly the EE family");
+    reporter.check(find_skeleton_data("soma30") == find_skeleton_data("somaskel30") &&
+                       find_skeleton_data("soma77") == find_skeleton_data("somaskel77") &&
+                       find_skeleton_data("g1") == find_skeleton_data("g1skel34"),
+                   "skeleton aliases resolve to the canonical skeletons");
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+    test_reporter reporter;
+    try {
+        test_root2d(reporter);
+        test_fullbody(reporter);
+        test_soma_conversion(reporter);
+        test_end_effectors(reporter);
+        test_crop_move(reporter);
+        test_parse_errors(reporter);
+        test_json_hardening(reporter);
+        test_type_helpers(reporter);
+    } catch (const std::exception& exception) {
+        std::printf("[FAIL] unexpected exception: %s\n", exception.what());
+        return 1;
+    }
+    return reporter.finish("kimodo-constraint-json-test");
+}

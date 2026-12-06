@@ -14,6 +14,11 @@ struct gguf_file {
     std::unordered_map<std::string, std::uint64_t> uints;
     std::uint64_t tensor_count = 0;
     std::unordered_set<std::string> tensor_names;
+    // Additive (kimodo.cpp-plus T8): scalar F32/BOOL metadata.  Both maps are
+    // empty for files that do not carry those metadata types, so existing
+    // callers that only read strings/uints are unaffected.
+    std::unordered_map<std::string, float> floats;
+    std::unordered_map<std::string, bool> bools;
 };
 
 std::expected<gguf_file, std::string> read_gguf_header(std::string_view path);

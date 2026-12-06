@@ -42,3 +42,11 @@ __pycache__/
 .pytest_cache/
 /output_motion/
 /.kimodo-manifests/
+
+# kimodo.cpp-plus: Python packaging, local virtualenvs and test outputs.
+# (__pycache__/, *.py[cod], *.so and the root-level /build/ + /build-*/ trees
+# are already covered above; unanchored build*/ also catches nested build dirs.)
+build*/
+.venv/
+*.egg-info/
+/tests/parity/out/

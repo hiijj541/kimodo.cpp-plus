@@ -1,132 +1,332 @@
-# kimodo.cpp
+# kimodo.cpp-plus
 
 **Brought to you by the [LocalAI](https://github.com/mudler/LocalAI) team**, the folks behind LocalAI, the open-source AI engine that runs any model (LLMs, vision, voice, image, video) on any hardware, no GPU required.
 
 [![LocalAI](https://img.shields.io/badge/LocalAI-Run_Locally-orange)](https://github.com/mudler/LocalAI)
 
-GGML/C++ implementation of NVIDIA's Kimodo text-to-motion model.
+**GGML/C++ inference for NVIDIA's [Kimodo](https://github.com/nv-tlabs/kimodo) text-to-motion model — plus the complete upstream constraint and post-processing stack.**
 
-## Status
+kimodo.cpp-plus is a functional superset of
+[kimodo.cpp](https://github.com/localai-org/kimodo.cpp). It keeps the native
+GGML/C++ text encoder, denoiser, DDIM sampler and C/C++ APIs, and adds the two
+things kimodo.cpp deliberately left out:
 
-The five released Kimodo motion checkpoints accept either a UTF-8 prompt or a
-precomputed LLM2Vec embedding and generate local rotations plus root
-translations on CPU or Vulkan:
+1. **General kinematic constraint input in C++** — the seven upstream
+   `constraints.json` types (root2d, fullbody, left/right hand, left/right foot,
+   end-effector) are turned into the diffusion model's `observed_motion` /
+   `motion_mask` conditioning tensors with the exact upstream semantics, and
+   fed into the native sampler. All four skeletons are supported
+   (`smplx22`, `somaskel30`, `somaskel77`, `g1skel34`), including SOMA 30↔77
+   constraint conversion and exact upstream forward kinematics.
+2. **The complete upstream Python post-processing / export stack, vendored
+   verbatim** — motion-representation inverse, foot-skate and constraint
+   correction (`MotionCorrection` C++ extension), SOMA 30→77 output expansion,
+   and Kimodo NPZ / AMASS NPZ / SOMA BVH / G1 MuJoCo CSV export. The vendored
+   code is unchanged upstream code (SPDX headers preserved); every change is
+   recorded in [docs/PARITY_VENDOR_LOG.md](docs/PARITY_VENDOR_LOG.md).
 
-- SMPL-X RP v1: 22 joints
-- SOMA RP/SEED v1.1: the predicted compact 30-joint control skeleton
-- G1 RP/SEED v1: 34 Unitree G1 joints
+The engineering split is deliberate: **C++ implements only "constraints →
+diffusion-model input"**, while every post-processing step is the upstream
+Python code carried over as-is. This keeps the sampler fast and the
+post-processing numerically identical to NVIDIA's reference implementation.
 
-NVIDIA's Python API expands SOMA's predicted 30 joints to a relaxed-hand
-77-joint presentation skeleton. The native API currently returns the 30 joints
-the model actually predicts. The text encoder uses eight-layer Vulkan chunks by
-default; set `KIMODO_TEXT_LAYER_CHUNK=1..32` to tune VRAM use.
+## What plus adds over kimodo.cpp
 
-Included: checked GGUF loading, safetensors conversion, DDIM sampling, C/C++
-APIs, conditioned multi-prompt transitions, CPU/Vulkan parity tests,
-skeleton-only GLB export, selective LLM2Vec quantisation, divergence reporting,
-and local generation/comparison viewers. General constraint input, 77-joint
-SOMA expansion, skinned-mesh GLB export, and motion-denoiser quantisation are
-not implemented yet.
+| Capability | kimodo.cpp baseline | kimodo.cpp-plus |
+|---|---|---|
+| Constraint JSON → diffusion conditioning (7 types) | — | C++ (`src/constraint/`), exact upstream port |
+| Skeleton FK for constraints (4 skeletons) | partial, transition-path only | `src/constraint/fk.*` + generated skeleton tables |
+| SOMA 30↔77 constraint conversion | — | C++ (`src/constraint/skeleton_data.*`) |
+| CFG modes | separated only | `nocfg` / `regular` / `separated` (upstream `cfg.py`) |
+| Batched `num_samples` + per-sample frame counts | single sample | C++ feature API + CLI |
+| Attention padding mask / variable-length batches | — | C++ denoiser |
+| `first_heading_angle` input | internal graph only | C++ API, C API, CLI, Python CLI |
+| Raw-feature output contract | raw quat/root f32 only | `features.f32` + `meta.json` (unnormalized `[T, 9+12J]`) |
+| Motion-representation inverse | partial decode only | vendored upstream Python (`KimodoMotionRep.inverse`) |
+| Post-processing (foot skate, root2d/EE/fullbody correction) | — | vendored upstream `postprocess.py` + `MotionCorrection` extension |
+| SOMA 30→77 output expansion + 4→6 foot contacts | — | vendored upstream Python |
+| Exports | raw f32 + skeleton-only GLB | Kimodo NPZ, AMASS NPZ, SOMA BVH, G1 MuJoCo CSV, motion conversion CLI |
+| Prompt sanitization / meta.json handling / model registry | — | vendored upstream helpers + `kimodo_plus` bridge |
+| Everything kimodo.cpp already had (GGUF loading, text encoder, DDIM, C/C++ APIs, Go demo, quantization tools, GLB viewer) | retained | retained |
 
-## Build and test on Linux
+## Architecture
 
-Install a C++23 compiler, CMake 3.25+, Ninja, Python 3 with the Hugging Face
-CLI (`pip install huggingface_hub`), and the Vulkan loader/headers for Vulkan
-support. GGML is a pinned Git submodule:
+```text
+            text prompt / precomputed LLM2Vec embedding (4096 f32)
+                                   │
+                                   ▼
+              C++ sampler (ggml backend — unchanged baseline core)
+  ┌────────────────────────────────────────────────────────────────────┐
+  │ src/constraint/            NEW, pure C++23, no GGML dependency     │
+  │   constraints_json.*       constraints.json → 7 constraint sets    │
+  │   skeleton_data.*          smplx22 / soma30 / soma77 / g1 tables   │
+  │   fk.*                     exact upstream forward kinematics       │
+  │   conditioning.*           create_conditions() → observed/mask     │
+  │                            ([T, D], D = 9 + 12J, normalized)       │
+  ├────────────────────────────────────────────────────────────────────┤
+  │ src/denoiser.cpp           two-stage denoiser + CFG nocfg/regular/ │
+  │ src/diffusion.cpp          separated + DDIM sampling, pad mask     │
+  │ src/model.cpp              batched feature API, constraint plumbing │
+  └────────────────────────────────────────────────────────────────────┘
+                                   │
+                       unnormalized features.f32 [T, D] + meta.json
+                                   │
+                                   ▼
+              Python (repo/python — vendored upstream, unchanged math)
+  ┌────────────────────────────────────────────────────────────────────┐
+  │ kimodo/            vendored upstream subset                        │
+  │   KimodoMotionRep.inverse → local/global rotations + root          │
+  │   post_process_motion → MotionCorrection extension (foot skate)    │
+  │   output_to_SOMASkeleton77 → 77-joint output, foot contacts 4→6    │
+  │   exports/** → Kimodo NPZ / AMASS / SOMA BVH / G1 CSV / convert    │
+  │ kimodo_plus/       NEW bridge (no upstream math)                   │
+  │   subprocess backend, generate CLI, convert CLI, orchestration     │
+  └────────────────────────────────────────────────────────────────────┘
+```
+
+Contract details: [docs/CONSTRAINT_INPUT_SPEC.md](docs/CONSTRAINT_INPUT_SPEC.md)
+(the normative port spec) and [docs/USAGE.md](docs/USAGE.md) (user guide).
+
+## Build quickstart
+
+Prerequisites: a C++23 compiler (GCC 13+ / Clang 16+), CMake ≥ 3.25, Ninja,
+Python 3.10+ and git. Vulkan loader/headers are optional (CPU-only builds do
+not need them).
 
 ```sh
+# 1. GGML is a pinned submodule (commit 8c63e70982c95ceb862e3a1073a2c1beef75d60a).
 git submodule update --init --recursive
-scripts/download_gguf_weights.sh --output "$PWD" --model soma-rp-v1.1
-cmake --preset debug
-cmake --build --preset debug
-ctest --preset debug
+
+# 2. Configure + build (CPU-only host: Vulkan OFF).
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKIMODO_ENABLE_VULKAN=OFF
+cmake --build build -j4
+
+# 3. Run the model-free test suite (constraint module + sampler unit tests).
+#    (A bare `ctest` also runs the weight-dependent fixture tests, which need
+#     locally downloaded GGUFs/fixtures — see docs/BUILD.md §6.)
+ctest --test-dir build --output-on-failure -R 'constraint|integration|diffusion|converter|quantization'
 ```
 
-The standard test suite requires the local motion GGUF, text bundle, and
-fixtures. It never downloads weights by itself. `release`, `asan-ubsan`, and
-`fuzz` presets are also available.
-
-Nix is optional and provides these dependencies reproducibly:
+If `github.com` is unreachable or too slow, initialize the same pinned commit
+from a mirror (the superproject gitlink stays authoritative — do **not** edit
+`.gitmodules`):
 
 ```sh
-nix develop path:. --command cmake --preset debug
-nix develop path:. --command cmake --build --preset debug
+git clone --filter=blob:none --no-checkout https://gitee.com/mirrors/ggml.git "$HOME/ggml-mirror"
+git -C "$HOME/ggml-mirror" checkout 8c63e70982c95ceb862e3a1073a2c1beef75d60a
+mkdir -p .git/modules
+mv "$HOME/ggml-mirror/.git" .git/modules/ggml
+printf 'gitdir: ../.git/modules/ggml\n' > ggml/.git
+git -C ggml remote set-url origin https://github.com/ggml-org/ggml.git
+git submodule status ggml   # must show: " 8c63e70982c95ceb862e3a1073a2c1beef75d60a ggml"
 ```
 
-For sanitizer work:
+CMake presets are available (`cmake --preset release`, `cmake --build --preset release`,
+`cmake --preset debug`, `asan-ubsan`, `fuzz`). `build/` trees are git-ignored.
+
+### Constraint-only build (no GGML, no model weights)
+
+The constraint module is pure C++23 and is configured **unconditionally**, so a
+checkout with an empty `ggml/` directory still configures and builds the
+constraint library, `kmd-constraint-dump`, and the weight-free unit tests
+(this is how the parity fixtures are produced in CI):
 
 ```sh
-nix develop path:. --command cmake --preset asan-ubsan
-nix develop path:. --command cmake --build --preset asan-ubsan
-nix develop path:. --command env \
-  LD_LIBRARY_PATH="$PWD/build/asan-ubsan/ggml/src:$PWD/build/asan-ubsan/ggml/src/ggml-vulkan:$LD_LIBRARY_PATH" \
-  ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1 \
-  ctest --preset asan-ubsan --output-on-failure
+cmake -S . -B build-constraint -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-constraint -j4 --target kmd-constraint-dump
+# optional: build/run the pure constraint unit tests
+cmake --build build-constraint -j4
+ctest --test-dir build-constraint --output-on-failure -R 'constraint|integration'
 ```
 
-Leak detection is disabled because Vulkan loader/driver allocations are global
-to the process. The GGUF parser fuzzer requires Clang.
+The GGML-dependent executables (`kmd-generate`, `kmd-encode`, the text/motion
+parity tests) are added only when `ggml/CMakeLists.txt` exists. See
+[docs/BUILD.md](docs/BUILD.md) for the full build matrix, aarch64 notes,
+optional `MotionCorrection` build, and model download pointers.
 
-## API
-
-`include/kimodo/kimodo_capi.h` is the C API. Model loading checks the motion
-GGUF and text model before inference. The text model can be a monolithic GGUF
-beside `tokenizer.gguf` or the legacy component directory. Use
-`kimodo_generate_embedding` for
-4096 F32 values or `kimodo_generate` for text. Both return the selected model's
-root translations and local XYZW rotations; query the joint count from the
-result rather than assuming a fixed skeleton.
-
-## Demo
-
-After building the debug preset and downloading the native GGUF bundle:
+### Python environment
 
 ```sh
-go run ./demo -addr 0.0.0.0:8094
+pip install -e python/                     # vendored upstream stack + kimodo_plus bridge
+pip install -e python/MotionCorrection     # optional: C++ post-processing extension
+pip install bvhio                          # optional: SOMA BVH import/export
 ```
 
-Open `http://localhost:8094`. The left sidebar contains the prompt and a
-persistent history plus motion-model and text-encoder-quantization selectors;
-choosing a previous animation restores its prompt and encoder choice for a new
-generation. Every successful animation also writes a standalone
-`animation.glb` beside its raw streams, for example
-`demo-output/<animation-id>/animation.glb`. It contains the selected animated
-node hierarchy (no mesh), ready to copy into a Three.js project. It is also
-available from `/api/animations/<animation-id>/animation.glb` while the demo
-is running.
+Required pins/reasons on the verified host: **numpy < 2** (torch 2.2 CPU is
+built against numpy 1.x — numpy 2 breaks `torch.from_numpy`), **scipy ≥ 1.14**
+(upstream `exports/mujoco.py` uses `Rotation.from_quat(..., scalar_first=True)`),
+torch 2.2 CPU. Details in [docs/BUILD.md](docs/BUILD.md).
 
-The demo keeps all 32 layers of its default Q8 text encoder in VRAM for maximum
-throughput, while executing them as bounded eight-layer GGML graphs. Its 10 GiB
-residency ceiling makes the larger BF16 reference stream in bounded groups on a
-16 GiB GPU. Library and command-line callers retain the lower-memory eight-layer
-default; set `KIMODO_TEXT_LAYER_CHUNK=32` for residency and optionally set
-`KIMODO_TEXT_RESIDENT_LIMIT_MIB` to enforce a VRAM-safe bundle-size ceiling.
-The demo reuses one native worker while the selected motion model and text
-quantization remain unchanged, preserving both weight sets across requests.
-Profiling controls, measurements, and the next optimization targets are in
-[`docs/PROFILING.md`](docs/PROFILING.md).
+## Quick start
 
-Quantisation comparisons produced by the workflow in
-[`docs/QUANTIZATION.md`](docs/QUANTIZATION.md) can be opened at
-`http://localhost:8094/compare`. Supply their parent directory with the demo's
-`--comparisons` option. The comparison view overlays every variant on a shared
-timeline and provides world-space and root-position-aligned modes.
+### (a) Constraint conditioning parity CLI — no weights needed
 
-### Docker
-
-To run the demo without a local build toolchain:
+`kmd-constraint-dump` builds the exact `observed_motion` / `motion_mask`
+tensors the sampler consumes, and writes raw f32 buffers for inspection and
+parity tests:
 
 ```sh
-docker compose up --build
+build-constraint/src/constraint/kmd-constraint-dump \
+  --skeleton somaskel30 \
+  --constraints assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json \
+  --frames 95 \
+  --normalize \
+  --fk-dump \
+  --out out/constraint-dump
+
+# → out/constraint-dump/observed.f32   [95 * 369] f32 (normalized)
+#   out/constraint-dump/mask.f32       [95 * 369] 0/1
+#   out/constraint-dump/meta.json      dims, mask count, stats, sha256
+#   out/constraint-dump/fk/<i>/...     per-constraint FK intermediates
 ```
 
-The demo is then served at `http://localhost:8094`, and the weights (a motion
-model plus a monolithic text encoder) are downloaded into the `kimodo-data`
-volume on first start. Inference uses the CPU backend by default; see
-[docs/docker_portainer.md](docs/docker_portainer.md) for GPU passthrough,
-Portainer deployment and configuration.
+Use `--stats stats.json` with real GGUF statistics
+(`{"global_root": {"mean": [5], "std": [5]}, "body": {"mean": [D-5], "std": [D-5]}}`)
+for exact checkpoint-parity numbers; without it a documented deterministic
+synthetic statistics recipe is used, so fixtures are dependency-free. The same
+conditioning path is exercised by
+`tests/constraint/*_test.cpp` and `tests/parity/gen_reference.py`.
 
-## Weights
+### (b) C++ constraint-conditioned generation
+
+`kmd-generate` takes the motion GGUF and text bundle as positional arguments
+and accepts constraints, CFG parameters, and raw-feature output as flags:
+
+```sh
+build/kmd-generate \
+  path/to/kimodo-soma-rp-v1.1-f32.gguf \
+  path/to/Llama-3-Kimodo-Q8_0.gguf \
+  --text "A person picks up an object in front of them." \
+  --frames 150 --steps 100 --seed 42 \
+  --constraints assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json \
+  --features-out out/pickup/features \
+  --out out/pickup/native \
+  --stats-out out/pickup/stats.json
+
+# → out/pickup/features/features.f32   unnormalized [150, 369] f32, row-major
+#   out/pickup/features/meta.json      format "kimodo-motion-features-v1"
+#   out/pickup/native/root_positions.f32, local_rotations_xyzw.f32
+```
+
+Useful variations (run `kmd-generate --help` for the full list):
+
+```sh
+# CFG modes / weights (default: separated 2.0 / 2.0)
+build/kmd-generate MODEL.gguf TEXT.gguf --text "walk" --frames 150 --cfg-type regular --cfg-weight 2.0
+build/kmd-generate MODEL.gguf TEXT.gguf --text "walk" --frames 150 --cfg-type nocfg
+
+# Several samples with per-sample frame counts; output is features_00.f32 … + meta_00.json …
+build/kmd-generate MODEL.gguf TEXT.gguf --text "jump" --num-frames 120,150 --num-samples 2 --features-out out/features
+
+# Dump the normalized conditioning tensors exactly as the sampler sees them
+build/kmd-generate MODEL.gguf - --embedding emb.f32 --frames 95 \
+  --constraints constraints.json --condition-out out/condition --steps 1
+
+# Precomputed 4096-float LLM2Vec embedding instead of text ("-" = no text bundle)
+build/kmd-generate MODEL.gguf - --embedding embedding.f32 --frames 150 --features-out out/features
+```
+
+The Python bridge calls exactly this CLI (`--binary` or `$KIMODO_PLUS_CPP`).
+
+### (c) Python — full upstream post-processing and exports
+
+`python -m kimodo_plus.generate` mirrors upstream `kimodo/scripts/generate.py`
+and runs the vendored pipeline: features → `KimodoMotionRep.inverse` →
+`post_process_motion` (optional) → SOMA 30→77 → exports.
+
+```sh
+python -m kimodo_plus.generate "A person picks up an object in front of them." \
+  --model kimodo-soma-rp \
+  --model-path path/to/kimodo-soma-rp-v1.1-f32.gguf \
+  --text-bundle path/to/Llama-3-Kimodo-Q8_0.gguf \
+  --constraints assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json \
+  --duration 5 --seed 42 \
+  --output out/pickup \
+  --bvh --save_example_dir
+```
+
+`--bvh` requires `bvhio`; post-processing defaults ON for every non-G1 model
+(upstream rule) and requires the `MotionCorrection` extension; pass
+`--no-postprocess` to skip it. Output defaults mirror upstream: Kimodo NPZ
+always, AMASS NPZ for SMPL-X models, G1 MuJoCo CSV for G1 models, BVH for SOMA
+with `--bvh`. Use repeatable `--format {kimodo,amass,bvh,g1-csv}` to override.
+
+The same CLI can replay precomputed features **without any model weights**
+(useful for CI and for inspecting a C++ run):
+
+```sh
+# (after a C++ run that wrote features.f32 + meta.json, see (b))
+python -m kimodo_plus.generate "A person picks up an object in front of them." \
+  --features out/pickup/features \
+  --constraints assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json \
+  --output out/pickup/replay --bvh --save_example_dir
+```
+
+Console scripts `kimodo-plus-generate` and `kimodo-plus-convert` are installed
+as well; `python -m kimodo_plus.generate --help` / `...motion_convert --help`
+list the full parameter surface (upstream parameters C1–C15 plus documented
+bridge extensions). Multi-prompt (segment) generation is supported by the C++
+flag mode (`--multi-prompt` with repeatable `--text`/`--prompt` or
+`--embedding`, per-segment `--num-frames` and `--num-transition-frames`) and by
+the Python CLI/bridge; per-segment post-processing remains Python-side (see
+[Status and limitations](#status-and-limitations)).
+
+### (d) Post-processing and export formats
+
+The Python pipeline delegates every numeric step to vendored upstream code:
+
+| Stage | Upstream code used | Notes |
+|---|---|---|
+| Feature inverse | `KimodoMotionRep.inverse(is_normalized=False)` | full motion dict: local/global rotations, posed joints, root positions, smooth root, foot contacts, heading |
+| Post-processing | `kimodo.postprocess.post_process_motion` + `MotionCorrection` extension | foot-skate cleanup, root2d trajectory correction, fullbody/EE constraint correction; `root_margin=0.04`, `contact_threshold=0.5`; disabled by default for G1 (upstream CLI rule) |
+| SOMA expansion | `SOMASkeleton30.output_to_SOMASkeleton77` | 30→77 local rotations + FK, foot contacts 4→6 |
+| Kimodo NPZ | `kimodo.exports.motion_io` | 7 canonical keys (`posed_joints`, `global_rot_mats`, `local_rot_mats`, `foot_contacts`, `smooth_root_pos`, `root_positions`, `global_root_heading`), 30 fps resampling |
+| AMASS / SMPL-X NPZ | `kimodo.exports.smplx` | `trans`, `root_orient`, `pose_body`, `pose_hand`, `betas`, fps, Y-up/Z-up handling |
+| SOMA BVH | `kimodo.exports.bvh` | needs `bvhio`; rest-pose standard-T-pose option |
+| G1 MuJoCo CSV/qpos | `kimodo.exports.mujoco` | 36-column qpos; real-robot 1-DoF projection available |
+| Format conversion CLI | `kimodo.exports.motion_convert_lib` | `kimodo`, `amass`, `soma-bvh`, `g1-csv`; `kimodo-plus-convert` / `python -m kimodo.scripts.motion_convert` |
+
+## Constraints JSON in one minute
+
+The upstream schema is a JSON array of constraint objects; the seven types are
+`root2d`, `fullbody`, `left-hand`, `right-hand`, `left-foot`, `right-foot`,
+`end-effector`:
+
+```json
+[
+  {"type": "root2d", "frame_indices": [0, 30, 60],
+   "smooth_root_2d": [[0.0, 0.0], [0.4, 0.1], [0.9, 0.2]]},
+  {"type": "left-hand",
+   "frame_indices": [40],
+   "local_joints_rot": [[[0.0, 0.0, 0.0], "... [J,3] axis-angle ..."]],
+   "root_positions": [[0.0, 0.95, 0.0]]}
+]
+```
+
+The full field reference, per-type examples, skeleton keys, the 3-component
+`smooth_root_2d` quirks and edge-case behaviour are in
+[docs/USAGE.md](docs/USAGE.md#2-constraintsjson-schema) and the normative
+[docs/CONSTRAINT_INPUT_SPEC.md](docs/CONSTRAINT_INPUT_SPEC.md). Constraint
+JSON can be authored against the session skeleton (30/34/22) or the 77-joint
+SOMA presentation skeleton; 30↔77 conversion is handled by both sides.
+
+## C and C++ APIs
+
+- C++ API: [include/kimodo/kimodo.hpp](include/kimodo/kimodo.hpp) —
+  `kimodo::model::load`, legacy single-sample `generate_text` /
+  `generate_embedding` / `generate_text_sequence`, and the plus additions
+  `generate_text_features` / `generate_embedding_features` /
+  `generate_text_with_constraints` / `generate_embedding_with_constraints` /
+  `build_constraint_condition` / `decode_features`, returning
+  `kimodo::motion_features`.
+- C API: [include/kimodo/kimodo_capi.h](include/kimodo/kimodo_capi.h) — stable
+  ABI v1 is unchanged; plus adds `kimodo_feature_options`,
+  `kimodo_motion_features`, `kimodo_generate_features`,
+  `kimodo_generate_text_features`, `kimodo_generate_constraints` and metadata
+  getters. Existing structs/functions keep their v1 layout.
+- Minimal examples: [docs/USAGE.md](docs/USAGE.md#7-c-api-example).
+
+## Models and weights
 
 Ready-to-run native GGML weights are published under the Hugging Face
 `LocalAI-io` organisation (not GitHub's `localai-org`). The reusable
@@ -139,33 +339,175 @@ each of which preserves a one-to-one relationship to its NVIDIA upstream:
 - [Kimodo-G1-RP-v1-GGML](https://huggingface.co/LocalAI-io/Kimodo-G1-RP-v1-GGML)
 - [Kimodo-G1-SEED-v1-GGML](https://huggingface.co/LocalAI-io/Kimodo-G1-SEED-v1-GGML)
 
-Download one or repeat `--model` to install several:
-
 ```sh
-scripts/download_gguf_weights.sh --output "$PWD" \
-  --model soma-rp-v1.1 --model g1-rp-v1
+scripts/download_gguf_weights.sh --output "$PWD" --model soma-rp-v1.1 --model g1-rp-v1
 ```
 
-Q8_0 is the default text encoder. Pass `--text-quantization` with `bf16`,
-`q8_0`, `q6_k`, `q5_k`, `q4_k`, or `q4_k_m` to install another level. Each
-level is one weight GGUF and all levels share `tokenizer.gguf`; the runtime can
-still selectively stream layer tensors from the monolith. The installer
-verifies each published manifest and SHA-256 hashes. Use
+Q8_0 is the default text encoder; pass `--text-quantization` with `bf16`,
+`q8_0`, `q6_k`, `q5_k`, `q4_k`, or `q4_k_m` to install another level.
+The installer verifies each published manifest and SHA-256 hashes. Use
 `--motion-only` when supplying a precomputed 4096-float LLM2Vec embedding.
 SMPL-X RP is deliberately absent from the published-weight installer: its
 internal-R&D licence prohibits distributing derivative models, so it must be
 converted locally after the user obtains the upstream checkpoint under its
 gated terms.
 
-The text bundle includes converted Meta Llama 3 material and retains its
-separate terms. Review every selected model card before downloading or
-redistributing.
+The motion GGUFs use these session skeletons: SOMA → 30 joints (D = 369), G1 →
+34 joints (D = 417), SMPL-X → 22 joints (D = 273). SOMA outputs are expanded to
+77 joints in Python before export, as upstream does.
+
+Network tip: when `huggingface.co` is unreachable, set
+`HF_ENDPOINT=https://hf-mirror.com` (the download script honours it). Model
+weights are **not** redistributed by this repository.
+
+## Platform notes
+
+| Topic | Detail |
+|---|---|
+| **aarch64 / ARM64** | The vendored `MotionCorrection` extension is x86-SSE C++ upstream. It builds on aarch64 through a vendored MIT-licensed [sse2neon](https://github.com/DLTcollab/sse2neon) header (v1.9.1) plus a small `_mm_permutevar_ps` shim and an aarch64 CMake flag branch; the x86 build path is unchanged. Post-processing was verified end-to-end on aarch64. See [docs/PARITY_VENDOR_LOG.md](docs/PARITY_VENDOR_LOG.md) §3.6–3.8 and [python/MotionCorrection/AARCH64.md](python/MotionCorrection/AARCH64.md). |
+| **numpy < 2** | torch 2.2.0 CPU wheels are built against numpy 1.x; numpy 2 breaks `torch.from_numpy` with `TypeError: expected np.ndarray (got numpy.ndarray)`. The Python package pins `numpy>=1.24,<2`. |
+| **scipy ≥ 1.14** | needed by vendored `kimodo/exports/mujoco.py` (`Rotation.from_quat(..., scalar_first=True)`); upstream's own requirement (`scipy>=1.10`) under-specifies it. |
+| **torch 2.2 stats shim** | vendored `kimodo/motion_rep/stats.py` guards `torch.compiler.is_compiling()` (added in torch 2.3) with a one-line fallback; eager-mode numerics are unchanged. |
+| **CPU-only hosts** | Configure with `-DKIMODO_ENABLE_VULKAN=OFF`; all tests and the Python pipeline run on CPU. The GGML CPU backend uses the host's NEON/FMA (aarch64) or AVX (x86) kernels. |
+| **RAM** | The 8B text encoder (Q8_0 monolith) is ~8.1 GB of weights; the library/CLI default streams it in bounded 8-layer GGML graphs (~2–4 GB resident) and `KIMODO_TEXT_LAYER_CHUNK=1..32` tunes that on small hosts. Motion models need ~1–2 GB. Constraint conditioning, parity fixtures and the Python post-processing stack need no text model at all. |
+
+## Status and limitations
+
+Implemented and verified on this branch:
+
+- Constraint conditioning: **C++ vs upstream Python parity**. Four skeletons ×
+  the 10 upstream demo constraint files + synthetic all-7-type cases, SOMA
+  30↔77 conversion, duplicate-frame semantics, normalization: observed/mask
+  compared element-wise against the vendored upstream stack and an independent
+  numpy oracle. The parity harness reports **83/83 checks PASS** (30
+  conditioning cases with observed raw ≤ 4.77e-07 and bit-identical masks,
+  forced T5-golden recomputation, CLI error/edge paths, Python pipeline,
+  phase-2 static parity and the real-GGUF feature pipeline). Harness:
+  [tests/parity/](tests/parity/) — generated evidence in
+  [tests/parity/REPORT.md](tests/parity/REPORT.md).
+- C++ unit/integration tests for the constraint module and the new sampler
+  features (`ctest -R 'constraint|integration'`: 25/25 pass on the verified
+  aarch64 host, including the T8b multi-prompt sequence/CLI tests).
+- C++ → Python feature contract: a C++ `--constraints --condition-out` run
+  produced conditioning buffers **bit-identical** to `kmd-constraint-dump`
+  for the same input, and the Python bridge decoded/exported C++ features
+  end-to-end.
+- Host-real-model runs (local converted GGUFs, real 8B text encoder): the
+  **text-prompt path** was validated end-to-end with constraints, post-processing
+  and exports; a SOMA-RP demo case produced Kimodo NPZ, SOMA BVH and a demo
+  example dir (post-process constraint error 136 mm → 1.97 mm before/after);
+  the SMPL-X model produced Kimodo NPZ + AMASS NPZ (root2d error 284 mm →
+  36.5 mm after post-processing); G1 produced Kimodo NPZ + MuJoCo CSV. Multi-
+  prompt (text and embedding, with user constraints) also verified. Full numbers,
+  commands and residuals: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
+- Vendored Python stack + bridge suite (inverse / postprocess / 30→77 / all
+  exports / CLIs): **192 passed, 5 skipped** with
+  `python -m pytest python/tests -q` on the verified aarch64 host (the skips
+  are optional-dependency degradation cases, e.g. the extension-missing path).
+  Numeric evidence: [python/SMOKE_TEST.md](python/SMOKE_TEST.md); bridge test
+  map: [python/README_BRIDGE.md](python/README_BRIDGE.md) §10.
+
+Remaining gaps / known limitations (full list in
+[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §9):
+
+- **Text-encoder (LLM2Vec 8B) reference parity is not feasible on the
+  CPU-only 11 GB development host** — capturing the upstream 8B forward
+  fixtures needs ≥ 16 GB RAM / a GPU/CI machine. The native text path is
+  nevertheless exercised end-to-end against the real monolithic text bundle
+  (see above); model-free C++/Python parity and all constraint/post-processing
+  parity are unaffected.
+- **Per-segment post-processing** of multi-prompt runs is Python-only: the C++
+  flag mode runs upstream `_multiprompt` with `post_processing=False`
+  semantics, and the Python pipeline post-processes the whole stitched
+  sequence. Multi-prompt with user constraints itself is implemented in C++.
+- **Vulkan/GPU and x86_64 acceptance** were not verified on the aarch64
+  CPU-only host; the x86 sources are unchanged and the CPU backend is fully
+  tested.
+- **Weight-dependent C++ tests** (`kimodo-*-parity`, `kmd-generate` smoke)
+  require local GGUFs/fixtures and are skipped/omitted when those are absent;
+  they are not part of the model-free quickstart.
+- Not-upstream extras from kimodo.cpp (skeleton-only GLB viewer demo, text
+  quantization tooling, Go demo) are retained but are not counted as upstream
+  parity.
+
+## Documentation map
+
+| Document | Contents |
+|---|---|
+| [docs/USAGE.md](docs/USAGE.md) | User guide: constraints JSON schema + examples, skeleton keys, `kmd-constraint-dump`, feature-file format, C++/C API examples, Python pipeline, troubleshooting |
+| [docs/BUILD.md](docs/BUILD.md) | Prerequisites, ggml pin/mirror recipe, CMake options/presets, CPU/aarch64 notes, optional `MotionCorrection` build, Python env, test matrix, model downloads |
+| [docs/CONSTRAINT_INPUT_SPEC.md](docs/CONSTRAINT_INPUT_SPEC.md) | Normative C++ port spec (exact upstream semantics, layouts, formulas) + final implementation status |
+| [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) | Final acceptance report: test matrix, real-model E2E numbers, parity evidence, residuals/limitations |
+| [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md) | Upstream feature inventory → implementation location → status → test evidence |
+| [docs/PARITY.md](docs/PARITY.md) | Vendored-code policy + summary of every vendored change |
+| [docs/PARITY_VENDOR_LOG.md](docs/PARITY_VENDOR_LOG.md) | Detailed vendoring audit trail (hashes, shims, repairs) |
+| [docs/PLAN.md](docs/PLAN.md) | Architecture, task ownership, final task status |
+| [python/README.md](python/README.md) | Vendored Python package layout/provenance |
+| [python/README_BRIDGE.md](python/README_BRIDGE.md) | Python bridge architecture, CLI contract, bridge tests |
+| [python/SMOKE_TEST.md](python/SMOKE_TEST.md) | Vendored Python numeric evidence report |
+| [tests/parity/README.md](tests/parity/README.md) | One-command parity harness documentation |
+| Baseline docs | [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md), [docs/PROFILING.md](docs/PROFILING.md), [docs/QUANTIZATION.md](docs/QUANTIZATION.md), [docs/docker_portainer.md](docs/docker_portainer.md), [PORTING.md](PORTING.md) |
+
+## The original kimodo.cpp demo and tooling (retained)
+
+After building the release/debug preset and downloading the native GGUF bundle:
+
+```sh
+go run ./demo -addr 0.0.0.0:8094
+```
+
+Open `http://localhost:8094`. The left sidebar contains the prompt and a
+persistent history plus motion-model and text-encoder-quantization selectors;
+choosing a previous animation restores its prompt and encoder choice for a new
+generation. Every successful animation also writes a standalone
+`animation.glb` beside its raw streams, for example
+`demo-output/<animation-id>/animation.glb` (selected animated node hierarchy,
+no mesh), ready to copy into a Three.js project. It is also available from
+`/api/animations/<animation-id>/animation.glb` while the demo is running.
+
+The demo keeps all 32 layers of its default Q8 text encoder in VRAM for maximum
+throughput, while executing them as bounded eight-layer GGML graphs; library
+and command-line callers retain the lower-memory eight-layer default. Set
+`KIMODO_TEXT_LAYER_CHUNK=1..32` to tune VRAM use and
+`KIMODO_TEXT_RESIDENT_LIMIT_MIB` to enforce a VRAM-safe bundle-size ceiling.
+Profiling controls and optimization targets: [docs/PROFILING.md](docs/PROFILING.md).
+Quantisation comparisons: [docs/QUANTIZATION.md](docs/QUANTIZATION.md) and the
+demo's `--comparisons` option (comparison view at
+`http://localhost:8094/compare`). Docker deployment:
+`docker compose up --build` (see [docs/docker_portainer.md](docs/docker_portainer.md)).
+
+The text encoder is still LLM2Vec Llama-3 8B, quantized with the same tooling
+as before (`kmd-quantize-text`, `kmd-pack-text`); the motion denoiser now also
+accepts user constraints and can emit raw features for the Python stage.
+
+## Repository layout (plus additions)
+
+```text
+src/constraint/          C++ constraint module (skeleton data, FK, JSON, conditioning, dump CLI)
+src/denoiser.cpp …       constraint-conditioned sampling, CFG modes, padding mask (extended)
+python/kimodo/           vendored upstream Python subset (post-process/inverse/exports)
+python/MotionCorrection/ vendored upstream C++ post-processing extension (aarch64 shim)
+python/kimodo_plus/      new bridge: generate/convert CLIs + pipeline orchestration
+assets/skeletons/        vendored Apache-2.0 skeleton data (4 skeletons)
+assets/demo/examples/    vendored upstream demo cases (constraints/meta/motion)
+tests/constraint/        pure C++ unit tests for the constraint module
+tests/integration/       weight-free sampler/CFG/padding/CLI tests
+tests/parity/            independent C++ vs upstream-Python parity harness
+docs/                    this documentation set
+```
 
 ## License
 
 The C++ port and its original tooling are licensed under Apache-2.0; see
 [LICENSE](LICENSE). GGML and the model weights retain their respective
 licences.
+
+Vendored upstream code (Python subset, `MotionCorrection` extension, skeleton
+and demo assets) is Apache-2.0 licensed NVIDIA Kimodo code, copied with SPDX
+headers preserved; see [NOTICE](NOTICE), [assets/README.md](assets/README.md) and
+[docs/PARITY_VENDOR_LOG.md](docs/PARITY_VENDOR_LOG.md). The aarch64 portability
+header `python/MotionCorrection/src/cpp/Math/sse2neon.h` is MIT licensed
+(DLTcollab/sse2neon v1.9.1) with its license text retained.
 
 | Motion checkpoint | Upstream terms | Commercial use |
 | --- | --- | --- |
@@ -183,39 +525,6 @@ internal-R&D licence; treat those restrictive terms as controlling even though
 an apparently inconsistent `LICENSE` file has also appeared in that upstream
 repository.
 
-### Regenerating the bundle
-
-This is only needed to reproduce a conversion. The SMPL-X checkpoint and Llama
-base model are gated. After accepting their Hugging Face licences and
-authenticating, download the exact revisions and hash manifests with:
-
-```sh
-nix develop path:. --command hf auth login
-scripts/download_weights.sh --output "$PWD/models" --with-text \
-  --model smplx-rp-v1 --model soma-rp-v1.1 --model soma-seed-v1.1 \
-  --model g1-rp-v1 --model g1-seed-v1
-```
-
-Convert the local LLM2Vec model to the native component bundle with:
-
-```sh
-nix develop path:. --command scripts/convert_llm2vec_bundle.sh \
-  "$PWD/models/llama3-8b-instruct-base" "$PWD/generated/llm2vec-text-bundle"
-```
-
-Quantize and pack the release variants as described in
-[`docs/QUANTIZATION.md`](docs/QUANTIZATION.md). `kmd-pack-text` streams tensor
-payloads between files, so creating the BF16 monolith does not require enough
-RAM to hold the complete encoder.
-
-Validate a prospective release without network access, then explicitly upload
-it from an account allowed to publish to `LocalAI-io`:
-
-```sh
-nix develop path:. --command python scripts/publish_gguf.py --component motion \
-  --motion-model soma-rp-v1.1
-nix develop path:. --command python scripts/publish_gguf.py --component motion \
-  --motion-model soma-rp-v1.1 --upload --confirm-upstream-licences
-nix develop path:. --command python scripts/publish_gguf.py --component text \
-  --upload --confirm-upstream-licences
-```
+The text bundle includes converted Meta Llama 3 material and retains its
+separate terms. Review every selected model card before downloading or
+redistributing.

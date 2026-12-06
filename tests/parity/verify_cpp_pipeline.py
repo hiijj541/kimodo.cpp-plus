@@ -1,0 +1,1326 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""T9 Phase-2 C++ feature-pipeline parity (real GGUF models, no text weights needed).
+
+Validates the contract between the C++ sampler/constraint integration and the
+vendored upstream Python post-processing stack, using the real released motion
+GGUF files when available (SMPLX and/or SOMA f32).  The text encoder is NOT
+required: the C++ CLI is driven through its precomputed-embedding route and
+sampling is made deterministic with --noise-file.
+
+Sections (each skipped when the binary/model it needs is absent):
+
+  A. --condition-out parity (C++ model integration vs the reference stack)
+     The C++ generation CLI writes the normalized observed/mask built with the
+     REAL model statistics (GGUF).  Those bytes are compared with
+       * kmd-constraint-dump --normalize --stats <stats taken from the model>,
+       * the vendored upstream Python create_conditions with the same stats,
+       * the independent numpy oracle with the same stats,
+     and the condition meta.json contract is validated.  Also covers multi-sample
+     (--num-frames) and the external --observed/--mask input path.
+
+  B. features.f32/meta.json -> Python pipeline (the T8 <-> T7 contract)
+     Deterministic generation (--embedding + --noise-file, --steps 2) for every
+     available model skeleton; then:
+       * determinism: two runs produce byte-identical features,
+       * features meta.json contract (dims, fps, is_normalized=false, stats,
+         constraints sha256),
+       * vendored KimodoMotionRep.inverse(is_normalized=False) -> shapes/finite,
+       * post_process_motion on the same constraints with before/after
+         constraint errors,
+       * exports for the model skeleton (Kimodo NPZ always; SOMA 30->77 + BVH;
+         SMPLX AMASS NPZ; G1 CSV) with reload round-trips,
+       * the kimodo_plus bridge decodes the same features to the same motion,
+       * the C++ legacy --out decode agrees with the Python inverse of features,
+       * multi-sample / variable-length batches (--num-frames 6,4).
+
+  C. CFG flag handling (resolved cfg in the features meta matches the upstream
+     generate.py rules; nocfg/separated samples actually differ) and the C++
+     feature-pipeline error paths.
+
+Output: tests/parity/out/cpp_pipeline_verification.json.
+Exit code 0 when no check failed (all-skipped when no model/binary).
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+import parity_common as pc
+
+FORMAT = "kimodo-parity-cpp-pipeline-verification-v1"
+RUN_DIR = pc.OUT_DIR / "cpp_pipeline"
+
+OBSERVED_TOLERANCE = 1e-5
+ORACLE_TOLERANCE = 2e-5
+POSTPROCESS_FK_TOL = 1e-4
+ROTATION_ORTHO_TOL = 1e-4
+EXPORT_TOL = 1e-4
+LEGACY_ROOT_TOL = 2e-3
+LEGACY_ROTATION_TOL = 2e-2
+CONSTRAINT_SLACK = 1e-3
+BRIDGE_TOL = 1e-6
+
+SKELETON_FROM_NAME = (
+    ("soma", "somaskel30"),
+    ("smplx", "smplx22"),
+    ("g1", "g1skel34"),
+)
+
+
+class Checker:
+    def __init__(self) -> None:
+        self.checks: list[dict[str, Any]] = []
+
+    def add(self, name: str, status: str, detail: str = "", measured: Any = "", data: Any = None) -> None:
+        entry: dict[str, Any] = {
+            "name": name,
+            "status": status,
+            "detail": detail,
+            "measured": measured if isinstance(measured, str) else str(measured),
+        }
+        if data is not None:
+            entry["data"] = data
+        self.checks.append(entry)
+        print(f"[cpp] {status:4s} {name}: {entry['measured']}", flush=True)
+
+    def ok(self, name: str, passed: bool, detail: str = "", measured: Any = "", data: Any = None) -> bool:
+        self.add(name, "PASS" if passed else "FAIL", detail, measured, data)
+        return bool(passed)
+
+    def skip(self, name: str, reason: str) -> None:
+        self.add(name, "SKIPPED", reason, "n/a")
+
+    def fail(self, name: str, reason: str) -> None:
+        self.add(name, "FAIL", reason, "n/a")
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "passed": sum(1 for check in self.checks if check["status"] == "PASS"),
+            "failed": sum(1 for check in self.checks if check["status"] == "FAIL"),
+            "skipped": sum(1 for check in self.checks if check["status"] == "SKIPPED"),
+            "total": len(self.checks),
+        }
+
+    def status(self) -> str:
+        if any(check["status"] == "FAIL" for check in self.checks):
+            return "FAIL"
+        if all(check["status"] == "SKIPPED" for check in self.checks):
+            return "SKIPPED"
+        return "PASS"
+
+
+def max_abs_diff(a: Any, b: Any) -> float:
+    def to_numpy(value: Any) -> np.ndarray:
+        if hasattr(value, "detach"):
+            value = value.detach().cpu().numpy()
+        return np.asarray(value, dtype=np.float64)
+
+    left = to_numpy(a)
+    right = to_numpy(b)
+    if left.shape != right.shape:
+        return float("inf")
+    if left.size == 0:
+        return 0.0
+    return float(np.abs(left - right).max())
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_f32(path: Path, values: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.ascontiguousarray(np.asarray(values, np.float32)).tofile(path)
+
+
+def read_f32(path: Path) -> np.ndarray:
+    return np.fromfile(str(path), dtype="<f4")
+
+
+# ===========================================================================
+# Discovery.
+# ===========================================================================
+def discover_generate_binary() -> Path | None:
+    candidates: list[Path] = []
+    env = os.environ.get("KMD_GENERATE")
+    if env:
+        candidates.append(Path(env))
+    candidates.append(pc.OUT_DIR / "build" / "kmd-generate")
+    candidates.append(pc.OUT_DIR / "ggml-build" / "kmd-generate")
+    for build_dir in sorted(pc.REPO_ROOT.glob("build*")):
+        candidates.append(build_dir / "kmd-generate")
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def discover_constraint_dump() -> Path | None:
+    candidates: list[Path] = []
+    env = os.environ.get("KMD_CONSTRAINT_DUMP")
+    if env:
+        candidates.append(Path(env))
+    candidates.append(pc.OUT_DIR / "build" / "src" / "constraint" / "kmd-constraint-dump")
+    for build_dir in sorted(pc.REPO_ROOT.glob("build*")):
+        candidates.append(build_dir / "src" / "constraint" / "kmd-constraint-dump")
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def discover_models() -> list[dict[str, Any]]:
+    models: list[dict[str, Any]] = []
+    env = os.environ.get("PARITY_MOTION_GGUF")
+    candidates: list[Path] = []
+    if env:
+        candidates.extend(Path(part) for part in env.split(":") if part)
+    # Model locations are host-agnostic: explicit env override first, then
+    # repo-relative and workspace-relative data directories.
+    model_dirs: list[Path] = []
+    env_dir = os.environ.get("PARITY_MOTION_MODEL_DIR")
+    if env_dir:
+        model_dirs.extend(Path(part) for part in env_dir.split(":") if part)
+    model_dirs.append(pc.REPO_ROOT / "models")
+    model_dirs.append(pc.REPO_ROOT.parents[1] / "kimodo-data" / "models")
+    model_dirs.append(pc.REPO_ROOT.parents[1] / "models")
+    for directory in model_dirs:
+        if directory.is_dir():
+            candidates.extend(sorted(directory.glob("*.gguf")))
+    seen: set[str] = set()
+    for candidate in candidates:
+        candidate = Path(candidate)
+        if not candidate.is_file():
+            continue
+        name = candidate.name.lower()
+        skeleton = None
+        for token, key in SKELETON_FROM_NAME:
+            if token in name:
+                skeleton = key
+                break
+        if skeleton is None or name in seen:
+            continue
+        seen.add(name)
+        models.append({"path": candidate, "skeleton_guess": skeleton, "name": candidate.name})
+    order = {"somaskel30": 0, "smplx22": 1, "g1skel34": 2}
+    models.sort(key=lambda entry: order.get(entry["skeleton_guess"], 9))
+    return models
+
+
+def run_generate(cli: Path, model: Path, args: Sequence[str], *, timeout: float = 1800.0) -> dict[str, Any]:
+    command = [str(cli), str(model), "-", *[str(arg) for arg in args]]
+    started = datetime.datetime.now()
+    result = pc.run_command(command, timeout=timeout)
+    return {
+        "command": command,
+        "command_line": " ".join(command),
+        "returncode": result.returncode,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "elapsed_seconds": (datetime.datetime.now() - started).total_seconds(),
+    }
+
+
+# ===========================================================================
+# Deterministic fixtures.
+# ===========================================================================
+def _axis_angle(frame: int, joint: int, component: int) -> float:
+    return float(0.04 * (((frame * 13 + joint * 7 + component * 3) % 21) - 10))
+
+
+def _root_position(frame: int) -> list[float]:
+    return [
+        round(-0.2 + 0.05 * frame, 6),
+        round(0.9 + 0.01 * (frame % 3), 6),
+        round(0.3 - 0.04 * frame, 6),
+    ]
+
+
+def joint_rotations(frames: Sequence[int], joints: int) -> list:
+    return [
+        [[_axis_angle(frame, joint, component) for component in range(3)] for joint in range(joints)]
+        for frame in frames
+    ]
+
+
+def make_constraints(joints: int, frames: int) -> list[dict[str, Any]]:
+    mid = max(1, frames // 2)
+    last = frames - 1
+    return [
+        {
+            "type": "root2d",
+            "frame_indices": [0, last],
+            "smooth_root_2d": [
+                [_root_position(0)[0], _root_position(0)[2]],
+                [_root_position(last)[0], _root_position(last)[2]],
+            ],
+        },
+        {
+            "type": "fullbody",
+            "frame_indices": [mid],
+            "local_joints_rot": joint_rotations([mid], joints),
+            "root_positions": [_root_position(mid)],
+            "smooth_root_2d": [[_root_position(mid)[0], _root_position(mid)[2]]],
+        },
+        {
+            "type": "end-effector",
+            "frame_indices": [1],
+            "local_joints_rot": joint_rotations([1], joints),
+            "root_positions": [_root_position(1)],
+            "smooth_root_2d": [[_root_position(1)[0], _root_position(1)[2]]],
+            "joint_names": ["LeftHand", "Hips"],
+        },
+    ]
+
+
+def write_embedding(path: Path) -> np.ndarray:
+    values = np.asarray([0.02 * np.sin(0.01 * i) for i in range(4096)], dtype=np.float32)
+    write_f32(path, values)
+    return values
+
+
+def write_noise(path: Path, samples: int, max_frames: int, dimension: int) -> np.ndarray:
+    values = np.asarray(
+        [0.01 * (((i * 37) % 17) - 8) for i in range(samples * max_frames * dimension)], dtype=np.float32
+    )
+    write_f32(path, values)
+    return values
+
+
+def model_stats(meta: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    stats = meta["stats"]
+    mean = np.asarray(
+        np.concatenate([stats["global_root"]["mean"], stats["body"]["mean"]]), dtype=np.float32
+    )
+    std = np.asarray(
+        np.concatenate([stats["global_root"]["std"], stats["body"]["std"]]), dtype=np.float32
+    )
+    return mean, std
+
+
+def write_stats_json(path: Path, meta: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
+    stats = meta["stats"]
+    pc.write_json(
+        path,
+        {
+            "global_root": {"mean": stats["global_root"]["mean"], "std": stats["global_root"]["std"]},
+            "body": {"mean": stats["body"]["mean"], "std": stats["body"]["std"]},
+            "local_root": {"mean": stats["local_root"]["mean"], "std": stats["local_root"]["std"]},
+        },
+    )
+    return model_stats(meta)
+
+
+# ===========================================================================
+# Section A: --condition-out parity.
+# ===========================================================================
+def detect_skeleton(checker: Checker, cli: Path, model: Mapping[str, Any], work: Path) -> str | None:
+    """Read the model skeleton from a root2d-only condition dump (no joint count needed)."""
+    detection_dir = work / "detect"
+    if detection_dir.exists():
+        shutil.rmtree(detection_dir)
+    constraints_path = work / "detect_constraints.json"
+    pc.write_json(
+        constraints_path,
+        [{"type": "root2d", "frame_indices": [0], "smooth_root_2d": [[0.1, -0.2]]}],
+    )
+    result = run_generate(
+        cli,
+        model["path"],
+        ["--constraints", str(constraints_path), "--frames", "2", "--condition-out", str(detection_dir)],
+    )
+    if result["returncode"] != 0 or not (detection_dir / "meta.json").is_file():
+        checker.fail(
+            f"model_load[{model['name']}]",
+            f"condition-out probe failed: exit={result['returncode']} {result['stderr'].strip()[:400]}",
+        )
+        return None
+    meta = pc.read_json(detection_dir / "meta.json")
+    return pc.canonical_skeleton_key(meta["skeleton"])
+
+
+def section_condition_out(
+    checker: Checker,
+    cli: Path,
+    dump: Path | None,
+    model: Mapping[str, Any],
+    work: Path,
+    skeleton: str,
+) -> bool:
+    label = model["name"]
+    frames = 12
+    joints = pc.SKELETON_JOINTS[skeleton]
+    dimension = pc.motion_dim(joints)
+    constraints = make_constraints(joints, frames)
+    constraints_path = work / "constraints.json"
+    pc.write_json(constraints_path, constraints)
+    output_dir = work / "condition"
+    if output_dir.exists():
+        shutil.rmtree(output_dir)
+    result = run_generate(
+        cli,
+        model["path"],
+        ["--constraints", str(constraints_path), "--frames", str(frames), "--condition-out", str(output_dir)],
+    )
+    success = result["returncode"] == 0 and (output_dir / "observed.f32").is_file()
+    checker.ok(
+        f"condition_out[{label}]",
+        success,
+        "C++ generate --condition-out runs on the real model GGUF (constraint integration)",
+        f"skeleton={skeleton} exit={result['returncode']} elapsed={result['elapsed_seconds']:.1f}s",
+        data={"stderr_tail": result["stderr"][-1500:]},
+    )
+    if not success:
+        return False
+    meta = pc.read_json(output_dir / "meta.json")
+    observed = read_f32(output_dir / "observed.f32")
+    mask = read_f32(output_dir / "mask.f32")
+    mean, std = write_stats_json(work / "stats.json", meta)
+    checker.ok(
+        f"condition_out_meta[{label}]",
+        meta.get("format") == "kimodo-constraint-condition-v1"
+        and meta.get("skeleton") == skeleton
+        and int(meta.get("joints", -1)) == joints
+        and int(meta.get("motion_dim", -1)) == dimension
+        and int(meta.get("frames", -1)) == frames
+        and meta.get("normalized") is True
+        and int(meta.get("mask_true", -1)) == int(np.count_nonzero(mask))
+        and meta.get("observed_sha256") == sha256_bytes(observed.astype(np.float32).tobytes())
+        and meta.get("mask_sha256") == sha256_bytes(mask.astype(np.float32).tobytes())
+        and meta.get("constraints", {}).get("sha256") == sha256_bytes(constraints_path.read_bytes()),
+        "condition-out meta.json contract (dims/normalized/mask count/sha256/stats)",
+        f"J={joints} D={dimension} mask_true={meta.get('mask_true')}",
+    )
+    if dump is not None:
+        reference_dir = work / "constraint_dump"
+        dump_result = pc.run_command(
+            [
+                str(dump), "--skeleton", skeleton, "--constraints", str(constraints_path),
+                "--frames", str(frames), "--normalize", "--stats", str(work / "stats.json"),
+                "--out", str(reference_dir),
+            ],
+            timeout=600.0,
+        )
+        if dump_result.returncode != 0:
+            checker.fail(f"condition_out_vs_dump[{label}]", dump_result.stderr.strip()[:400])
+        else:
+            dump_observed = read_f32(reference_dir / "observed.f32")
+            dump_mask = read_f32(reference_dir / "mask.f32")
+            observed_error = max_abs_diff(observed, dump_observed)
+            mask_mismatch = int(np.count_nonzero(mask != dump_mask))
+            checker.ok(
+                f"condition_out_vs_dump[{label}]",
+                observed_error <= OBSERVED_TOLERANCE and mask_mismatch == 0,
+                "C++ model condition integration vs kmd-constraint-dump with the same model stats",
+                f"observed_max_abs={observed_error:.3e} mask_mismatch={mask_mismatch}",
+            )
+    try:
+        modules = pc.vendored_modules()
+        rep = pc.build_vendored_rep(skeleton, mean=mean, std=std)
+        constraints_objects = modules["load_constraints_lst"](constraints, rep.skeleton)
+        upstream_observed, upstream_mask = rep.create_conditions_from_constraints(
+            constraints_objects, frames, True, "cpu"
+        )
+        upstream_error = max_abs_diff(observed.reshape(frames, dimension), upstream_observed.numpy())
+        upstream_mask_mismatch = int(
+            np.count_nonzero(mask.reshape(frames, dimension).astype(bool) != upstream_mask.numpy())
+        )
+        checker.ok(
+            f"condition_out_vs_upstream[{label}]",
+            upstream_error <= OBSERVED_TOLERANCE and upstream_mask_mismatch == 0,
+            "C++ condition integration vs vendored upstream create_conditions (real GGUF stats)",
+            f"observed_max_abs={upstream_error:.3e} mask_mismatch={upstream_mask_mismatch}",
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail(f"condition_out_vs_upstream[{label}]", f"{type(error).__name__}: {error}")
+    try:
+        oracle = pc.oracle_create_conditions(constraints, skeleton, frames, mean=mean, std=std)
+        oracle_error = max_abs_diff(
+            observed.reshape(frames, dimension), np.asarray(oracle.observed_norm, np.float32)
+        )
+        oracle_mask_mismatch = int(
+            np.count_nonzero(mask.reshape(frames, dimension).astype(bool) != np.asarray(oracle.mask))
+        )
+        checker.ok(
+            f"condition_out_vs_oracle[{label}]",
+            oracle_error <= ORACLE_TOLERANCE and oracle_mask_mismatch == 0,
+            "C++ condition integration vs the independent numpy oracle (real GGUF stats)",
+            f"observed_max_abs={oracle_error:.3e} mask_mismatch={oracle_mask_mismatch}",
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail(f"condition_out_vs_oracle[{label}]", f"{type(error).__name__}: {error}")
+
+    # Multi-sample condition (shared constraints require equal per-sample frame counts).
+    batch_frames = [8, 8]
+    batch_constraints_path = work / "constraints_batch.json"
+    pc.write_json(batch_constraints_path, make_constraints(joints, max(batch_frames)))
+    batch_dir = work / "condition_batch"
+    if batch_dir.exists():
+        shutil.rmtree(batch_dir)
+    batch_result = run_generate(
+        cli,
+        model["path"],
+        [
+            "--constraints", str(batch_constraints_path),
+            "--num-frames", ",".join(str(value) for value in batch_frames),
+            "--num-samples", str(len(batch_frames)),
+            "--condition-out", str(batch_dir),
+        ],
+    )
+    if batch_result["returncode"] == 0 and (batch_dir / "observed.f32").is_file() and dump is not None:
+        batch_meta = pc.read_json(batch_dir / "meta.json")
+        batch_observed = read_f32(batch_dir / "observed.f32")
+        batch_mask = read_f32(batch_dir / "mask.f32")
+        reference_dir = work / "constraint_dump_batch"
+        lengths_path = work / "lengths.txt"
+        lengths_path.write_text(chr(10).join(str(value) for value in batch_frames) + chr(10), encoding="utf-8")
+        dump_result = pc.run_command(
+            [
+                str(dump), "--skeleton", skeleton, "--constraints", str(batch_constraints_path),
+                "--frames", str(max(batch_frames)), "--batch", str(lengths_path),
+                "--normalize", "--stats", str(work / "stats.json"), "--out", str(reference_dir),
+            ],
+            timeout=600.0,
+        )
+        if dump_result.returncode != 0:
+            checker.fail(f"condition_out_batch[{label}]", dump_result.stderr.strip()[:400])
+        else:
+            batch_observed_error = max_abs_diff(batch_observed, read_f32(reference_dir / "observed.f32"))
+            batch_mask_mismatch = int(np.count_nonzero(batch_mask != read_f32(reference_dir / "mask.f32")))
+            checker.ok(
+                f"condition_out_batch[{label}]",
+                batch_meta.get("batch") == len(batch_frames)
+                and batch_meta.get("frames") == max(batch_frames)
+                and batch_observed_error <= OBSERVED_TOLERANCE
+                and batch_mask_mismatch == 0,
+                "multi-sample condition-out (--num-frames a,b) vs batched kmd reference",
+                f"batch={batch_meta.get('batch')} frames={batch_meta.get('frames')} "
+                f"observed_max_abs={batch_observed_error:.3e} mask_mismatch={batch_mask_mismatch}",
+            )
+    else:
+        checker.skip(
+            f"condition_out_batch[{label}]",
+            f"batch condition-out unavailable (exit {batch_result['returncode']})",
+        )
+
+    # External --observed/--mask input path.
+    if dump is not None:
+        raw_dir = work / "constraint_dump_raw"
+        pc.run_command(
+            [
+                str(dump), "--skeleton", skeleton, "--constraints", str(constraints_path),
+                "--frames", str(frames), "--out", str(raw_dir),
+            ],
+            timeout=600.0,
+        )
+        external_dir = work / "condition_external"
+        if external_dir.exists():
+            shutil.rmtree(external_dir)
+        external_result = run_generate(
+            cli,
+            model["path"],
+            [
+                "--observed", str(raw_dir / "observed.f32"), "--mask", str(raw_dir / "mask.f32"),
+                "--observed-raw", "--frames", str(frames), "--condition-out", str(external_dir),
+            ],
+        )
+        if external_result["returncode"] == 0 and (external_dir / "observed.f32").is_file():
+            external_error = max_abs_diff(read_f32(external_dir / "observed.f32"), observed)
+            checker.ok(
+                f"condition_out_external_raw[{label}]",
+                external_error <= OBSERVED_TOLERANCE,
+                "external --observed-raw/--mask input normalized with the model stats",
+                f"observed_max_abs={external_error:.3e}",
+            )
+        else:
+            checker.fail(
+                f"condition_out_external_raw[{label}]",
+                f"exit={external_result['returncode']} {external_result['stderr'].strip()[:300]}",
+            )
+        normalized_dir = work / "condition_external_normalized"
+        if normalized_dir.exists():
+            shutil.rmtree(normalized_dir)
+        normalized_result = run_generate(
+            cli,
+            model["path"],
+            [
+                "--observed", str(output_dir / "observed.f32"), "--mask", str(output_dir / "mask.f32"),
+                "--observed-normalized", "--frames", str(frames), "--condition-out", str(normalized_dir),
+            ],
+        )
+        checker.ok(
+            f"condition_out_external_normalized[{label}]",
+            normalized_result["returncode"] == 0
+            and np.array_equal(read_f32(normalized_dir / "observed.f32"), observed.astype(np.float32)),
+            "external --observed-normalized input passes through unchanged",
+            f"exit={normalized_result['returncode']}",
+        )
+    return True
+
+
+# ===========================================================================
+# Section B: features.f32/meta.json -> Python pipeline.
+# ===========================================================================
+def manual_pipeline(
+    features: np.ndarray,
+    meta: Mapping[str, Any],
+    skeleton_object: Any,
+    constraints: Sequence[Any],
+    *,
+    postprocess: bool,
+) -> dict[str, Any]:
+    modules = pc.vendored_modules()
+    torch = modules["torch"]
+    rep = modules["KimodoMotionRep"](skeleton_object, fps=float(meta.get("fps", 30.0)))
+    output = rep.inverse(torch.from_numpy(np.asarray(features, np.float32)), is_normalized=False)
+    if postprocess:
+        from kimodo.postprocess import post_process_motion
+
+        corrected = post_process_motion(
+            output["local_rot_mats"][None],
+            output["root_positions"][None],
+            output["foot_contacts"].float()[None],
+            skeleton_object,
+            list(constraints),
+        )
+        for key in ("local_rot_mats", "root_positions", "posed_joints", "global_rot_mats"):
+            output[key] = corrected[key][0]
+    return output
+
+
+def constraint_errors(posed_joints: Any, root_positions: Any, constraints: Sequence[Any]) -> dict[str, dict[str, float]]:
+    torch = pc.vendored_modules()["torch"]
+    errors: dict[str, dict[str, float]] = {}
+    frames_total = int(posed_joints.shape[0])
+    for index, constraint in enumerate(constraints):
+        frames = constraint.frame_indices
+        if not hasattr(frames, "numel"):
+            frames = torch.tensor(list(frames), dtype=torch.long)
+        valid = frames < frames_total
+        if int(valid.sum()) == 0:
+            continue
+        frames = frames[valid]
+        label = f"{constraint.name}[{index}]"
+        if constraint.name == "root2d":
+            target = constraint.smooth_root_2d[valid]
+            diff = root_positions[frames][:, [0, 2]] - target
+            errors[label] = {"error": float(torch.linalg.vector_norm(diff, dim=-1).mean())}
+        elif hasattr(constraint, "pos_indices"):
+            indices = constraint.pos_indices
+            target = constraint.global_joints_positions[valid][:, indices]
+            diff = posed_joints[frames][:, indices] - target
+            errors[label] = {"error": float(torch.linalg.vector_norm(diff, dim=-1).mean())}
+    return errors
+
+
+def section_features_e2e(
+    checker: Checker,
+    cli: Path,
+    model: Mapping[str, Any],
+    work: Path,
+    skeleton: str,
+) -> dict[str, Any] | None:
+    label = model["name"]
+    joints = pc.SKELETON_JOINTS[skeleton]
+    dimension = pc.motion_dim(joints)
+    frames = 8
+    constraints_path = work / "constraints_features.json"
+    pc.write_json(constraints_path, make_constraints(joints, frames))
+    embedding_path = work / "embedding.f32"
+    write_embedding(embedding_path)
+    noise_path = work / "noise.f32"
+    write_noise(noise_path, 1, frames, dimension)
+    features_dir = work / "features"
+    second_dir = work / "features_second"
+    legacy_dir = work / "legacy"
+    for directory in (features_dir, second_dir, legacy_dir):
+        if directory.exists():
+            shutil.rmtree(directory)
+    base_arguments = [
+        "--embedding", str(embedding_path),
+        "--constraints", str(constraints_path),
+        "--frames", str(frames),
+        "--steps", "2",
+        "--seed", "20261205",
+        "--noise-file", str(noise_path),
+        "--stats-out", str(work / "model_stats.json"),
+    ]
+    first = run_generate(
+        cli,
+        model["path"],
+        [*base_arguments, "--features-out", str(features_dir), "--out", str(legacy_dir)],
+    )
+    checker.ok(
+        f"features_run[{label}]",
+        first["returncode"] == 0
+        and (features_dir / "features.f32").is_file()
+        and (features_dir / "meta.json").is_file(),
+        "deterministic C++ generation (embedding + noise file) emits features.f32/meta.json",
+        f"exit={first['returncode']} elapsed={first['elapsed_seconds']:.1f}s "
+        f"stdout={first['stdout'].strip()[:200]}",
+        data={"stderr_tail": first["stderr"][-1500:]},
+    )
+    if first["returncode"] != 0 or not (features_dir / "features.f32").is_file():
+        return None
+    meta = pc.read_json(features_dir / "meta.json")
+    features = read_f32(features_dir / "features.f32")
+    checker.ok(
+        f"features_meta[{label}]",
+        meta.get("format") == "kimodo-motion-features-v1"
+        and int(meta.get("frames", -1)) == frames
+        and int(meta.get("motion_dim", -1)) == dimension
+        and int(meta.get("joints", -1)) == joints
+        and meta.get("skeleton") == skeleton
+        and abs(float(meta.get("fps", 0.0)) - 30.0) < 1e-9
+        and meta.get("is_normalized") is False
+        and meta.get("seed") == 20261205
+        and meta.get("diffusion_steps") == 2
+        and isinstance(meta.get("stats"), dict)
+        and meta.get("constraints", {}).get("sha256") == sha256_bytes(constraints_path.read_bytes()),
+        "features meta.json contract (T8 <-> T7 interface)",
+        f"frames={meta.get('frames')} motion_dim={meta.get('motion_dim')} "
+        f"skeleton={meta.get('skeleton')} is_normalized={meta.get('is_normalized')}",
+    )
+    second = run_generate(
+        cli,
+        model["path"],
+        [*base_arguments, "--features-out", str(second_dir)],
+    )
+    deterministic = (
+        second["returncode"] == 0
+        and (second_dir / "features.f32").is_file()
+        and np.array_equal(read_f32(second_dir / "features.f32"), features)
+    )
+    checker.ok(
+        f"features_determinism[{label}]",
+        deterministic,
+        "two runs with --noise-file produce byte-identical features (deterministic sampling)",
+        f"features_sha256={sha256_bytes(features.astype(np.float32).tobytes())[:16]} exit={second['returncode']}",
+    )
+    checker.ok(
+        f"features_finite[{label}]",
+        bool(np.isfinite(features).all()) and features.size == frames * dimension,
+        "emitted features are finite and exactly [frames*motion_dim] F32",
+        f"count={features.size} expected={frames * dimension}",
+    )
+
+    modules = pc.vendored_modules()
+    torch = modules["torch"]
+    skeleton_object = pc.build_vendored_skeleton(skeleton)
+    constraints = modules["load_constraints_lst"](str(constraints_path), skeleton_object)
+    features_2d = features.reshape(frames, dimension)
+    decoded = manual_pipeline(features_2d, meta, skeleton_object, constraints, postprocess=False)
+    checker.ok(
+        f"features_inverse[{label}]",
+        bool(torch.isfinite(decoded["local_rot_mats"]).all())
+        and tuple(decoded["local_rot_mats"].shape) == (frames, joints, 3, 3)
+        and tuple(decoded["posed_joints"].shape) == (frames, joints, 3)
+        and tuple(decoded["foot_contacts"].shape) == (frames, 4),
+        "vendored KimodoMotionRep.inverse(is_normalized=False) on the C++ features",
+        f"local={tuple(decoded['local_rot_mats'].shape)} posed={tuple(decoded['posed_joints'].shape)}",
+    )
+    corrected = manual_pipeline(features_2d, meta, skeleton_object, constraints, postprocess=True)
+    rot = corrected["local_rot_mats"].reshape(-1, 3, 3)
+    eye = torch.eye(3, dtype=rot.dtype).expand(rot.shape[0], 3, 3)
+    ortho_error = max_abs_diff(rot.transpose(-1, -2) @ rot, eye)
+    _, fk_posed, _ = skeleton_object.fk(corrected["local_rot_mats"], corrected["root_positions"])
+    fk_error = max_abs_diff(fk_posed, corrected["posed_joints"])
+    before = constraint_errors(decoded["posed_joints"], decoded["root_positions"], constraints)
+    after = constraint_errors(corrected["posed_joints"], corrected["root_positions"], constraints)
+    constraint_rows: dict[str, Any] = {}
+    failures: list[str] = []
+    for constraint_label, before_value in before.items():
+        after_value = after.get(constraint_label, {}).get("error")
+        constraint_rows[constraint_label] = {"before": before_value["error"], "after": after_value}
+        if after_value is None:
+            continue
+        name = constraint_label.split("[")[0]
+        if name in {"left-hand", "right-hand", "left-foot", "right-foot", "end-effector"}:
+            if after_value > before_value["error"] + CONSTRAINT_SLACK:
+                failures.append(f"{constraint_label} regressed {before_value['error']:.3e}->{after_value:.3e}")
+        elif name == "root2d":
+            if after_value > before_value["error"] + 1e-6:
+                failures.append(f"{constraint_label} regressed {before_value['error']:.3e}->{after_value:.3e}")
+    checker.ok(
+        f"features_postprocess[{label}]",
+        ortho_error <= ROTATION_ORTHO_TOL and fk_error <= POSTPROCESS_FK_TOL and not failures,
+        "post_process_motion on the C++ features: finite/orthonormal/FK + constraint error before/after",
+        f"ortho={ortho_error:.3e} fk={fk_error:.3e} "
+        + ("; ".join(failures) if failures else "constraints_ok"),
+        data={"constraint_errors": constraint_rows},
+    )
+
+    # ---- exports ---------------------------------------------------------
+    from kimodo.exports.bvh import bvh_to_kimodo_motion, save_motion_bvh
+    from kimodo.exports.motion_io import complete_motion_dict, load_amass_npz, load_g1_csv, load_motion_file, save_kimodo_npz
+
+    export_root = work / "exports"
+    export_root.mkdir(parents=True, exist_ok=True)
+    try:
+        motion_dict = complete_motion_dict(
+            corrected["local_rot_mats"], corrected["root_positions"], skeleton_object, 30.0
+        )
+        npz_path = export_root / "kimodo.npz"
+        save_kimodo_npz(str(npz_path), motion_dict)
+        reloaded, reloaded_joints = load_motion_file(str(npz_path))
+        local_error = max_abs_diff(reloaded["local_rot_mats"], corrected["local_rot_mats"])
+        root_error = max_abs_diff(reloaded["root_positions"], corrected["root_positions"])
+        checker.ok(
+            f"features_export_kimodo_npz[{label}]",
+            reloaded_joints == joints and local_error <= EXPORT_TOL and root_error <= EXPORT_TOL,
+            "complete_motion_dict -> save_kimodo_npz -> load_motion_file",
+            f"J={reloaded_joints} local={local_error:.3e} root={root_error:.3e}",
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail(f"features_export_kimodo_npz[{label}]", f"{type(error).__name__}: {error}")
+
+    if skeleton == "somaskel30":
+        try:
+            expanded = skeleton_object.output_to_SOMASkeleton77(corrected)
+            skeleton77 = skeleton_object.somaskel77
+            bvh_path = export_root / "motion.bvh"
+            save_motion_bvh(
+                str(bvh_path),
+                expanded["local_rot_mats"],
+                expanded["root_positions"],
+                skeleton=skeleton77,
+                fps=30.0,
+                standard_tpose=True,
+            )
+            reloaded_bvh, bvh_fps = bvh_to_kimodo_motion(
+                str(bvh_path), skeleton=skeleton77, standard_tpose=True
+            )
+            local_error = max_abs_diff(reloaded_bvh["local_rot_mats"], expanded["local_rot_mats"])
+            root_error = max_abs_diff(reloaded_bvh["root_positions"], expanded["root_positions"])
+            checker.ok(
+                f"features_export_soma_bvh[{label}]",
+                abs(bvh_fps - 30.0) < 1e-6 and local_error <= EXPORT_TOL * 2 and root_error <= EXPORT_TOL,
+                "SOMA 30->77 expansion + save_motion_bvh + bvh_to_kimodo_motion",
+                f"fps={bvh_fps:.4f} J={int(reloaded_bvh['local_rot_mats'].shape[1])} "
+                f"local={local_error:.3e} root={root_error:.3e}",
+            )
+        except Exception as error:  # noqa: BLE001
+            checker.fail(f"features_export_soma_bvh[{label}]", f"{type(error).__name__}: {error}")
+    elif skeleton == "smplx22":
+        try:
+            from kimodo.exports.smplx import AMASSConverter
+
+            amass_path = export_root / "motion.amass.npz"
+            AMASSConverter(fps=30.0, skeleton=skeleton_object).convert_save_npz(
+                {
+                    "local_rot_mats": corrected["local_rot_mats"],
+                    "root_positions": corrected["root_positions"],
+                },
+                str(amass_path),
+            )
+            amass_motion = load_amass_npz(str(amass_path), source_fps=30.0)
+            local_error = max_abs_diff(amass_motion["local_rot_mats"], corrected["local_rot_mats"])
+            root_error = max_abs_diff(amass_motion["root_positions"], corrected["root_positions"])
+            checker.ok(
+                f"features_export_amass_npz[{label}]",
+                local_error <= EXPORT_TOL and root_error <= EXPORT_TOL,
+                "SMPL-X 22-joint AMASS NPZ export + reload",
+                f"local={local_error:.3e} root={root_error:.3e}",
+            )
+        except Exception as error:  # noqa: BLE001
+            checker.fail(f"features_export_amass_npz[{label}]", f"{type(error).__name__}: {error}")
+    elif skeleton == "g1skel34":
+        try:
+            from kimodo.exports.mujoco import MujocoQposConverter
+
+            converter = MujocoQposConverter(skeleton_object)
+            qpos = converter.dict_to_qpos(
+                {
+                    "local_rot_mats": corrected["local_rot_mats"],
+                    "root_positions": corrected["root_positions"],
+                },
+                numpy=True,
+            )
+            csv_path = export_root / "motion.csv"
+            converter.save_csv(qpos, str(csv_path))
+            reloaded_csv = load_g1_csv(str(csv_path))
+            root_error = max_abs_diff(reloaded_csv["root_positions"], corrected["root_positions"])
+            checker.ok(
+                f"features_export_g1_csv[{label}]",
+                bool(np.isfinite(np.asarray(qpos)).all()) and root_error <= EXPORT_TOL,
+                "G1 34-joint MuJoCo qpos CSV export + reload",
+                f"qpos_shape={tuple(np.asarray(qpos).shape)} root={root_error:.3e}",
+            )
+        except Exception as error:  # noqa: BLE001
+            checker.fail(f"features_export_g1_csv[{label}]", f"{type(error).__name__}: {error}")
+
+    # ---- legacy C++ decode path -----------------------------------------
+    try:
+        root_path = legacy_dir / "root_positions.f32"
+        rotations_path = legacy_dir / "local_rotations_xyzw.f32"
+        if root_path.is_file() and rotations_path.is_file():
+            legacy_root = read_f32(root_path).reshape(frames, 3)
+            legacy_rot = read_f32(rotations_path).reshape(frames, joints, 4)
+            root_error = max_abs_diff(legacy_root, decoded["root_positions"])
+            quat = torch.from_numpy(legacy_rot.astype(np.float32))
+            wxyz = quat[..., [3, 0, 1, 2]]
+            from kimodo.geometry import quaternion_to_matrix
+
+            legacy_matrices = quaternion_to_matrix(wxyz)
+            rotation_error = max_abs_diff(legacy_matrices, decoded["local_rot_mats"])
+            checker.ok(
+                f"features_legacy_decode[{label}]",
+                root_error <= LEGACY_ROOT_TOL and rotation_error <= LEGACY_ROTATION_TOL,
+                "C++ legacy --out decode vs Python inverse of the emitted features",
+                f"root={root_error:.3e} local_rotation={rotation_error:.3e}",
+            )
+        else:
+            checker.skip(f"features_legacy_decode[{label}]", "legacy --out files missing")
+    except Exception as error:  # noqa: BLE001
+        checker.fail(f"features_legacy_decode[{label}]", f"{type(error).__name__}: {error}")
+
+    # ---- kimodo_plus bridge contract ------------------------------------
+    try:
+        from kimodo_plus import motion as plus_motion
+
+        bridge_sample = plus_motion.process_sample(
+            features_2d,
+            meta,
+            session_skeleton=skeleton,
+            constraints_path=str(constraints_path),
+            postprocess=True,
+        )
+        reference_output = corrected
+        compare_skeleton = skeleton_object
+        if skeleton == "somaskel30":
+            reference_output = skeleton_object.output_to_SOMASkeleton77(corrected)
+            compare_skeleton = skeleton_object.somaskel77
+        bridge_errors = {
+            key: max_abs_diff(bridge_sample.output[key], reference_output[key])
+            for key in ("local_rot_mats", "global_rot_mats", "posed_joints", "root_positions")
+        }
+        checker.ok(
+            f"features_bridge[{label}]",
+            all(value <= BRIDGE_TOL for value in bridge_errors.values())
+            and int(bridge_sample.output["local_rot_mats"].shape[1]) == compare_skeleton.nbjoints,
+            "kimodo_plus.motion.process_sample(features, meta) vs manual inverse + postprocess + expansion",
+            " ".join(f"{key}={value:.3e}" for key, value in bridge_errors.items()),
+        )
+        formats = ["kimodo"]
+        if skeleton == "somaskel30":
+            formats.append("bvh")
+        elif skeleton == "g1skel34":
+            formats.append("g1-csv")
+        stem = work / "bridge_out"
+        save_result = plus_motion.save_outputs(
+            [bridge_sample], str(stem), formats=formats, bvh_standard_tpose=True, verbose=False
+        )
+        written = save_result.all_paths()
+        existence_ok = all(Path(path).is_file() for path in written) and len(written) >= len(formats)
+        reload_errors: dict[str, float] = {}
+        reload_ok = existence_ok
+        for written_path in written:
+            written_path = Path(written_path)
+            suffix = written_path.suffix.lower()
+            if suffix == ".npz":
+                reloaded_bridge, _joints = load_motion_file(str(written_path))
+                reload_errors["npz_local"] = max_abs_diff(
+                    reloaded_bridge["local_rot_mats"], bridge_sample.output["local_rot_mats"]
+                )
+                reload_ok = reload_ok and reload_errors["npz_local"] <= EXPORT_TOL
+            elif suffix == ".bvh":
+                reloaded_bvh, _fps = bvh_to_kimodo_motion(
+                    str(written_path), skeleton=bridge_sample.skeleton, standard_tpose=True
+                )
+                reload_errors["bvh_local"] = max_abs_diff(
+                    reloaded_bvh["local_rot_mats"], bridge_sample.output["local_rot_mats"]
+                )
+                reload_ok = reload_ok and reload_errors["bvh_local"] <= EXPORT_TOL * 2
+        checker.ok(
+            f"features_bridge_save_outputs[{label}]",
+            reload_ok,
+            f"kimodo_plus save_outputs formats={formats} + reload",
+            f"files={[Path(path).name for path in written]} "
+            + " ".join(f"{key}={value:.3e}" for key, value in reload_errors.items()),
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail(f"features_bridge[{label}]", f"{type(error).__name__}: {error}")
+    return {
+        "features": features,
+        "meta": meta,
+        "constraints": constraints_path,
+        "work": work,
+        "skeleton": skeleton,
+    }
+
+
+# ===========================================================================
+# Section C: CFG flag handling + variable-length batches + error paths.
+# ===========================================================================
+def upstream_resolve_cfg(
+    cfg_type: str | None, cfg_weight: Sequence[float] | None
+) -> dict[str, Any]:
+    """Transcription of kimodo/scripts/generate.py resolve_cfg_kwargs (explicit CLI part)."""
+    has_type = cfg_type is not None
+    has_wflag = cfg_weight is not None
+    weights = list(cfg_weight) if cfg_weight is not None else []
+    if has_wflag and not weights:
+        raise ValueError("cfg_weight requires values")
+    if has_type and cfg_type == "nocfg":
+        if has_wflag:
+            raise ValueError("cfg_weight is not used with nocfg")
+        return {"cfg_type": "nocfg"}
+    if has_type or has_wflag:
+        if has_type:
+            effective = cfg_type
+        else:
+            effective = "regular" if len(weights) == 1 else "separated"
+        if effective == "regular":
+            return {"cfg_type": "regular", "text_weight": float(weights[0]), "constraint_weight": float(weights[0])}
+        return {
+            "cfg_type": "separated",
+            "text_weight": float(weights[0]),
+            "constraint_weight": float(weights[1]),
+        }
+    return {"cfg_type": "separated", "text_weight": 2.0, "constraint_weight": 2.0}
+
+
+def section_cfg_and_var_length(
+    checker: Checker,
+    cli: Path,
+    model: Mapping[str, Any],
+    work: Path,
+    skeleton: str,
+) -> None:
+    label = model["name"]
+    joints = pc.SKELETON_JOINTS[skeleton]
+    dimension = pc.motion_dim(joints)
+    frames = 4
+    embedding_path = work / "embedding.f32"
+    write_embedding(embedding_path)
+    noise_path = work / "noise_cfg.f32"
+    write_noise(noise_path, 1, frames, dimension)
+    constraints_path = work / "constraints_cfg.json"
+    pc.write_json(constraints_path, make_constraints(joints, frames))
+    cases = [
+        ("default", [], None, None),
+        ("regular", ["--cfg-type", "regular", "--cfg-weight", "3.5"], "regular", [3.5]),
+        ("separated", ["--cfg-weight", "1.5,4.0"], None, [1.5, 4.0]),
+        ("nocfg", ["--cfg-type", "nocfg"], "nocfg", None),
+    ]
+    shas: dict[str, str] = {}
+    for case_name, extra, cfg_type, cfg_weight in cases:
+        output_dir = work / f"cfg_{case_name}"
+        if output_dir.exists():
+            shutil.rmtree(output_dir)
+        result = run_generate(
+            cli,
+            model["path"],
+            [
+                "--embedding", str(embedding_path),
+                "--constraints", str(constraints_path),
+                "--frames", str(frames),
+                "--steps", "1",
+                "--seed", "7",
+                "--noise-file", str(noise_path),
+                "--features-out", str(output_dir),
+                *extra,
+            ],
+        )
+        if result["returncode"] != 0 or not (output_dir / "features.f32").is_file():
+            checker.fail(
+                f"cfg_resolution[{label}][{case_name}]",
+                f"exit={result['returncode']} {result['stderr'].strip()[:400]}",
+            )
+            continue
+        meta = pc.read_json(output_dir / "meta.json")
+        cfg_meta = meta.get("cfg", {})
+        try:
+            expected = upstream_resolve_cfg(cfg_type, cfg_weight)
+        except ValueError as error:
+            checker.fail(f"cfg_resolution[{label}][{case_name}]", f"bad expectation: {error}")
+            continue
+        matches = cfg_meta.get("type") == expected["cfg_type"]
+        if expected["cfg_type"] != "nocfg":
+            matches = (
+                matches
+                and abs(float(cfg_meta.get("text_weight", -999.0)) - expected["text_weight"]) <= 1e-6
+                and abs(float(cfg_meta.get("constraint_weight", -999.0)) - expected["constraint_weight"]) <= 1e-6
+            )
+        shas[case_name] = sha256_bytes((output_dir / "features.f32").read_bytes())
+        checker.ok(
+            f"cfg_resolution[{label}][{case_name}]",
+            matches,
+            "C++ resolved CFG flags vs upstream generate.py resolve_cfg_kwargs rules",
+            f"meta_cfg={cfg_meta} expected={expected}",
+        )
+    if "default" in shas and "nocfg" in shas:
+        checker.ok(
+            f"cfg_effect[{label}]",
+            shas["default"] != shas["nocfg"],
+            "separated CFG and nocfg produce different samples from the same deterministic noise",
+            f"separated_sha={shas['default'][:16]} nocfg_sha={shas['nocfg'][:16]}",
+        )
+
+    # Variable-length multi-sample features (no constraints allowed with differing lengths).
+    var_frames = [6, 4]
+    noise_var = work / "noise_var.f32"
+    write_noise(noise_var, len(var_frames), max(var_frames), dimension)
+    var_dir = work / "var_length"
+    if var_dir.exists():
+        shutil.rmtree(var_dir)
+    var_result = run_generate(
+        cli,
+        model["path"],
+        [
+            "--embedding", str(embedding_path),
+            "--num-frames", ",".join(str(value) for value in var_frames),
+            "--num-samples", str(len(var_frames)),
+            "--steps", "1",
+            "--seed", "11",
+            "--noise-file", str(noise_var),
+            "--features-out", str(var_dir),
+        ],
+    )
+    try:
+        metas = []
+        shapes = []
+        finite = True
+        for index, expected_frames in enumerate(var_frames):
+            meta_path = var_dir / f"meta_{index:02d}.json"
+            features_path = var_dir / f"features_{index:02d}.f32"
+            if not meta_path.is_file() or not features_path.is_file():
+                raise FileNotFoundError(f"missing sample {index} outputs")
+            meta = pc.read_json(meta_path)
+            values = read_f32(features_path)
+            metas.append(meta)
+            shapes.append((int(meta.get("frames", -1)), values.size))
+            finite = finite and bool(np.isfinite(values).all())
+            skeleton_object = pc.build_vendored_skeleton(skeleton)
+            rep = pc.vendored_modules()["KimodoMotionRep"](skeleton_object, fps=30.0)
+            output = rep.inverse(
+                pc.vendored_modules()["torch"].from_numpy(values.reshape(int(meta["frames"]), dimension)),
+                is_normalized=False,
+            )
+            finite = finite and bool(pc.vendored_modules()["torch"].isfinite(output["posed_joints"]).all())
+        checker.ok(
+            f"var_length_batch[{label}]",
+            var_result["returncode"] == 0
+            and shapes == [(var_frames[index], var_frames[index] * dimension) for index in range(len(var_frames))]
+            and finite
+            and all(int(meta.get("num_samples", 0)) == 1 for meta in metas),
+            "multi-sample variable-length batch (--num-frames 6,4) features + Python decode",
+            f"shapes={shapes} exit={var_result['returncode']} finite={finite}",
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail(
+            f"var_length_batch[{label}]",
+            f"{type(error).__name__}: {error} exit={var_result['returncode']} "
+            f"stderr={var_result['stderr'].strip()[:300]}",
+        )
+
+
+def section_cli_errors(checker: Checker, cli: Path, model: Mapping[str, Any], work: Path, skeleton: str) -> None:
+    label = model["name"]
+    joints = pc.SKELETON_JOINTS[skeleton]
+    dimension = pc.motion_dim(joints)
+    frames = 4
+    embedding_path = work / "embedding.f32"
+    write_embedding(embedding_path)
+    noise_path = work / "noise_ok.f32"
+    write_noise(noise_path, 1, frames, dimension)
+    bad_noise = work / "noise_bad.f32"
+    write_noise(bad_noise, 1, frames, dimension)
+    with open(bad_noise, "ab") as stream:
+        stream.write(np.zeros(7, np.float32).tobytes())
+    constraints_path = work / "constraints_cfg.json"
+    pc.write_json(constraints_path, make_constraints(joints, frames))
+    out_of_range_path = work / "constraints_out_of_range.json"
+    pc.write_json(
+        out_of_range_path,
+        [
+            {
+                "type": "root2d",
+                "frame_indices": [frames + 5],
+                "smooth_root_2d": [[0.1, 0.2]],
+            }
+        ],
+    )
+    cases = [
+        (
+            "missing_prompt",
+            ["--frames", str(frames), "--features-out", str(work / "err_missing_prompt")],
+            ("prompt", "embedding", "text"),
+        ),
+        (
+            "bad_noise_size",
+            [
+                "--embedding", str(embedding_path),
+                "--frames", str(frames),
+                "--noise-file", str(bad_noise),
+                "--features-out", str(work / "err_bad_noise"),
+            ],
+            ("noise",),
+        ),
+        (
+            "frame_out_of_range",
+            [
+                "--embedding", str(embedding_path),
+                "--constraints", str(out_of_range_path),
+                "--frames", str(frames),
+                "--features-out", str(work / "err_out_of_range"),
+            ],
+            ("out of range",),
+        ),
+        (
+            "nocfg_with_weight",
+            [
+                "--embedding", str(embedding_path),
+                "--frames", str(frames),
+                "--cfg-type", "nocfg",
+                "--cfg-weight", "1.0",
+                "--features-out", str(work / "err_nocfg"),
+            ],
+            ("nocfg",),
+        ),
+        (
+            "separated_single_weight",
+            [
+                "--embedding", str(embedding_path),
+                "--frames", str(frames),
+                "--cfg-type", "separated",
+                "--cfg-weight", "2.0",
+                "--features-out", str(work / "err_separated"),
+            ],
+            ("separated",),
+        ),
+    ]
+    for case_name, extra, expected_tokens in cases:
+        result = run_generate(cli, model["path"], extra)
+        combined = (result["stdout"] + result["stderr"]).lower()
+        checker.ok(
+            f"cli_error[{label}][{case_name}]",
+            result["returncode"] != 0
+            and any(token.lower() in combined for token in expected_tokens),
+            f"C++ feature-pipeline error path: {case_name}",
+            f"exit={result['returncode']} "
+            f"message={result['stderr'].strip().splitlines()[-1][:200] if result['stderr'].strip() else ''}",
+        )
+
+
+# ===========================================================================
+# Driver.
+# ===========================================================================
+def main(argv: Sequence[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="T9 Phase-2 C++ feature-pipeline parity")
+    parser.add_argument("--json-out", type=Path, default=pc.OUT_DIR / "cpp_pipeline_verification.json")
+    args = parser.parse_args(argv)
+
+    started = datetime.datetime.now(datetime.timezone.utc)
+    pc.OUT_DIR.mkdir(parents=True, exist_ok=True)
+    if RUN_DIR.exists():
+        shutil.rmtree(RUN_DIR)
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+
+    checker = Checker()
+    cli = discover_generate_binary()
+    if cli is None:
+        checker.skip("kmd_generate_binary", "no built kmd-generate binary discoverable (Phase 2 C++ CLI)")
+    else:
+        checker.ok(
+            "kmd_generate_binary",
+            True,
+            "located the C++ generation CLI",
+            f"{cli} sha256={pc.sha256_file(cli)[:16]}",
+        )
+    dump = discover_constraint_dump()
+    if dump is None:
+        checker.skip("kmd_constraint_dump", "no kmd-constraint-dump binary discoverable")
+    else:
+        checker.ok("kmd_constraint_dump", True, "located the constraint parity CLI", str(dump))
+    models = discover_models()
+    checker.ok(
+        "motion_gguf_models",
+        bool(models),
+        "discovered released motion GGUF models for end-to-end parity",
+        f"{[entry['name'] for entry in models]}",
+    )
+    if cli is not None and models:
+        for index, model in enumerate(models):
+            work = RUN_DIR / model["name"].replace(".gguf", "")
+            work.mkdir(parents=True, exist_ok=True)
+            # The GGUF filename determines the skeleton; only fall back to a
+            # condition-out probe when the guessed skeleton does not fit.
+            skeleton = model["skeleton_guess"]
+            try:
+                condition_ok = section_condition_out(checker, cli, dump, model, work, skeleton)
+            except Exception as error:  # noqa: BLE001
+                checker.fail(f"section_condition_out[{model['name']}]", f"{type(error).__name__}: {error}")
+                condition_ok = False
+            if not condition_ok:
+                detected = detect_skeleton(checker, cli, model, work)
+                if detected is not None and detected != skeleton:
+                    checker.add(
+                        f"model_skeleton[{model['name']}]",
+                        "PASS",
+                        "detected skeleton from the model GGUF",
+                        f"{skeleton} -> {detected}",
+                    )
+                    skeleton = detected
+                    try:
+                        condition_ok = section_condition_out(checker, cli, dump, model, work, skeleton)
+                    except Exception as error:  # noqa: BLE001
+                        checker.fail(
+                            f"section_condition_out[{model['name']}]",
+                            f"{type(error).__name__}: {error}",
+                        )
+                        condition_ok = False
+            if not condition_ok:
+                continue
+            try:
+                section_features_e2e(checker, cli, model, work, skeleton)
+            except Exception as error:  # noqa: BLE001
+                checker.fail(f"section_features_e2e[{model['name']}]", f"{type(error).__name__}: {error}")
+            if index == 0:
+                try:
+                    section_cfg_and_var_length(checker, cli, model, work, skeleton)
+                except Exception as error:  # noqa: BLE001
+                    checker.fail(f"section_cfg[{model['name']}]", f"{type(error).__name__}: {error}")
+                try:
+                    section_cli_errors(checker, cli, model, work, skeleton)
+                except Exception as error:  # noqa: BLE001
+                    checker.fail(f"section_cli_errors[{model['name']}]", f"{type(error).__name__}: {error}")
+    elif cli is not None:
+        checker.skip("cpp_pipeline_e2e", "no motion GGUF model available (waiting on downloads)")
+
+    result = {
+        "format": FORMAT,
+        "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "elapsed_seconds": (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds(),
+        "environment": pc.environment_manifest(),
+        "binary": str(cli) if cli is not None else None,
+        "models": [entry["name"] for entry in models],
+        "status": checker.status(),
+        "summary": checker.summary(),
+        "checks": checker.checks,
+    }
+    pc.write_json(args.json_out, result)
+    summary = result["summary"]
+    print(
+        f"[cpp] {result['status']}: {summary['passed']} passed, {summary['failed']} failed, "
+        f"{summary['skipped']} skipped -> {args.json_out}",
+        flush=True,
+    )
+    return 0 if result["status"] in {"PASS", "SKIPPED"} else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

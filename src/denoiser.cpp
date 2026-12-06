@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <ggml.h>
 #include <ggml-alloc.h>
@@ -56,6 +57,9 @@ int motion_layer_chunk_size() noexcept {
 }
 ggml_tensor *input(ggml_context *ctx, std::span<const float> values, int a, int b, int c) {
     auto *r=ggml_new_tensor_3d(ctx,GGML_TYPE_F32,a,b,c); inputs.emplace_back(r, values); return r;
+}
+ggml_tensor *input4(ggml_context *ctx, std::span<const float> values, int a, int b, int c, int d) {
+    auto *r=ggml_new_tensor_4d(ctx,GGML_TYPE_F32,a,b,c,d); inputs.emplace_back(r, values); return r;
 }
 ggml_tensor *linear(ggml_context *ctx, ggml_tensor *x, ggml_tensor *w, ggml_tensor *bias) {
     auto *y=ggml_mul_mat(ctx,w,x);
@@ -211,10 +215,10 @@ cached_motion_transformer *transformer_cache(const ggml_motion_weights &weights,
     return value;
 }
 ggml_tensor *weight(const ggml_motion_weights&w,std::string_view n) { auto*t=w.tensor(n); if(!t) throw std::runtime_error("missing GGML tensor: "+std::string(n)); return t; }
-ggml_tensor *layer(ggml_context *ctx,ggml_tensor*x,const ggml_motion_weights&w,std::string_view p,int seq,int batch) {
+ggml_tensor *layer(ggml_context *ctx,ggml_tensor*x,const ggml_motion_weights&w,std::string_view p,int seq,int batch,bool packed,ggml_tensor *attention_bias) {
     const std::string s(p); auto*qkv=linear(ctx,x,weight(w,s+"self_attn.in_proj_weight"),weight(w,s+"self_attn.in_proj_bias"));
     ggml_tensor *a = nullptr;
-    if (packed_motion_attention()) {
+    if (packed) {
         auto pack = [&](int index) {
             auto *value = ggml_view_4d(ctx, qkv, head_width, heads, seq, batch,
                                       static_cast<size_t>(head_width) * sizeof(float),
@@ -225,7 +229,14 @@ ggml_tensor *layer(ggml_context *ctx,ggml_tensor*x,const ggml_motion_weights&w,s
         auto *q = pack(0), *k = pack(1), *v = pack(2);
         auto *scores = ggml_mul_mat(ctx, k, q);
         ggml_mul_mat_set_prec(scores, GGML_PREC_F32);
-        auto *probability = ggml_soft_max(ctx, ggml_scale(ctx, scores, 1.f/std::sqrt(float(head_width))));
+        // With an x_pad_mask the upstream TransformerEncoder adds the negated
+        // padding mask to the attention logits before softmax (all heads,
+        // every query).  ggml_soft_max_ext applies the same additive bias and
+        // fuses the 1/sqrt(head_width) scale, so the unmasked value is
+        // unchanged.  The bias is [seq_keys, seq_queries, 1, batch].
+        ggml_tensor *probability = attention_bias
+            ? ggml_soft_max_ext(ctx, scores, attention_bias, 1.f/std::sqrt(float(head_width)), 0.f)
+            : ggml_soft_max(ctx, ggml_scale(ctx, scores, 1.f/std::sqrt(float(head_width))));
         auto *values = ggml_mul_mat(ctx, probability, ggml_cont(ctx, ggml_transpose(ctx, v)));
         ggml_mul_mat_set_prec(values, GGML_PREC_F32);
         values = ggml_cont(ctx, ggml_transpose(ctx, values));
@@ -263,14 +274,12 @@ ggml_tensor *layer(ggml_context *ctx,ggml_tensor*x,const ggml_motion_weights&w,s
     a=linear(ctx,a,weight(w,s+"self_attn.out_proj.weight"),weight(w,s+"self_attn.out_proj.bias")); x=norm(ctx,ggml_add(ctx,x,a),weight(w,s+"norm1.weight"),weight(w,s+"norm1.bias")); auto*ff=linear(ctx,x,weight(w,s+"linear1.weight"),weight(w,s+"linear1.bias")); ff=ggml_gelu_erf(ctx,ff); ff=linear(ctx,ff,weight(w,s+"linear2.weight"),weight(w,s+"linear2.bias")); return norm(ctx,ggml_add(ctx,x,ff),weight(w,s+"norm2.weight"),weight(w,s+"norm2.bias"));
 }
 }
-std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser_conditioned(
-    const ggml_motion_weights &, std::span<const float>, std::span<const float>,
-    std::span<const float>, std::span<const float>, float, float, float, float, std::size_t);
 std::expected<std::vector<float>, std::string> run_motion_transformer(
     const ggml_motion_weights &w, std::string_view prefix,
     std::span<const float> motion, size_t motion_dim,
     std::span<const float> embedding, std::span<const float> timesteps,
-    std::span<const float> headings, size_t batch, size_t frames) try {
+    std::span<const float> headings, size_t batch, size_t frames,
+    std::span<const float> pad_mask) try {
     const auto profile_started = std::chrono::steady_clock::now();
     execution_profile profile;
     active_profile_guard profile_guard(profile_enabled() ? &profile : nullptr);
@@ -278,14 +287,34 @@ std::expected<std::vector<float>, std::string> run_motion_transformer(
         embedding.size() != batch*4096 || timesteps.size() != batch ||
         headings.size() != batch)
         return std::unexpected("invalid Transformer input dimensions");
+    if (!pad_mask.empty() && pad_mask.size() != batch*frames)
+        return std::unexpected("invalid Transformer attention padding mask dimensions");
+    const bool mask_active = !pad_mask.empty() && !pad_mask_all_valid(pad_mask, batch, frames);
+    std::vector<float> attention_bias;
+    if (mask_active) {
+        if (auto valid = validate_pad_mask(pad_mask, batch, frames); !valid)
+            return std::unexpected(valid.error());
+        // The byte-stable non-packed reference path has no masked attention
+        // formulation; padded batches require the packed attention graph.
+        if (!packed_motion_attention())
+            return std::unexpected("attention padding masks require packed motion attention "
+                                   "(unset KIMODO_MOTION_PACKED_ATTENTION)");
+        auto bias = build_attention_padding_bias(pad_mask, batch, frames, prefix_tokens);
+        if (!bias) return std::unexpected(bias.error());
+        attention_bias = std::move(*bias);
+    }
+    const bool packed = packed_motion_attention();
 
     const int seq = prefix_tokens + static_cast<int>(frames);
     const std::string p(prefix);
     const int layer_chunk = motion_layer_chunk_size();
     cached_motion_transformer *cached = nullptr;
-    if (motion_graph_cache_enabled()) {
+    // Cached graphs are built for one (batch, frames) graph shape; a masked
+    // batch would have to add a per-call mask input, so it uses the uncached
+    // graph instead.  Uniform-length batches keep the cached path.
+    if (motion_graph_cache_enabled() && !mask_active) {
         cached = transformer_cache(w, prefix, motion_dim, batch, frames, layer_chunk);
-    } else if (w.graph_cache()) {
+    } else if (!mask_active && w.graph_cache()) {
         w.graph_cache({});
     }
 
@@ -333,18 +362,27 @@ std::expected<std::vector<float>, std::string> run_motion_transformer(
             return execute(*cached->stages[stage], w);
         }
         inputs.clear();
-        auto *ctx = ggml_init({context_bytes, nullptr, true});
-        if (!ctx) return std::unexpected("GGML context allocation failed");
+        auto *raw = ggml_init({context_bytes, nullptr, true});
+        if (!raw) return std::unexpected("GGML context allocation failed");
+        // Owner guard: build()/cache_graph()/execute() can throw (memory,
+        // tensor lookup), and the outer catch below clears the thread-local
+        // input list but has no context handle.  The guard frees the GGML
+        // metadata context on every non-cached return and exception path.
+        std::unique_ptr<ggml_context, void (*)(ggml_context *)> owner(raw, ggml_free);
+        auto *ctx = owner.get();
         auto *out = build(ctx);
         if (cached) {
+            // cache_graph takes ownership of ctx: it frees the context itself
+            // on its retention-count error path, and the cached_motion_graph
+            // destructor frees it on the remaining failure paths.
+            owner.release();
             auto built = cache_graph(ctx, out, output_values, retain, w);
             if (!built) return std::unexpected(built.error());
             cached->stages[stage] = std::move(*built);
             return execute(*cached->stages[stage], w);
         }
         auto result = execute(ctx, out, output_values, w);
-        ggml_free(ctx);
-        return result;
+        return result;  // owner frees the context, including on throw
     };
 
     const size_t setup_context = cached ? cached_context_bytes : 128ULL*1024*1024;
@@ -384,8 +422,11 @@ std::expected<std::vector<float>, std::string> run_motion_transformer(
             {state}, {true}, {false},
             [&](ggml_context *ctx) {
                 auto *x = input(ctx,state,width,seq,int(batch));
+                ggml_tensor *bias = nullptr;
+                if (mask_active)
+                    bias = input4(ctx, attention_bias, seq, seq, 1, int(batch));
                 for (int i=first; i<std::min(first+layer_chunk,16); ++i)
-                    x=layer(ctx,x,w,p+"seqTransEncoder.layers."+std::to_string(i)+".",seq,int(batch));
+                    x=layer(ctx,x,w,p+"seqTransEncoder.layers."+std::to_string(i)+".",seq,int(batch),packed,bias);
                 return x;
             });
         if (!next) return std::unexpected(next.error());
@@ -422,7 +463,11 @@ std::expected<std::vector<float>, std::string> run_two_stage_denoiser(
     const size_t dim=weights.motion_dim(), root_input_dim=2*dim, body_input_dim=2*dim-1;
     if (!batch || !frames || !dim || x.size()!=batch*frames*root_input_dim || mask.size()!=batch*frames)
         return std::unexpected("invalid two-stage denoiser input dimensions");
-    auto root=run_motion_transformer(weights,"root_model.",x,root_input_dim,embedding,timesteps,headings,batch,frames);
+    // Upstream twostage_denoiser.forward passes x_pad_mask to both stages and
+    // uses lengths = x_pad_mask.sum(-1) for global_root_to_local_root.
+    if (auto valid = validate_pad_mask(mask, batch, frames); !valid)
+        return std::unexpected(valid.error());
+    auto root=run_motion_transformer(weights,"root_model.",x,root_input_dim,embedding,timesteps,headings,batch,frames,mask);
     if(!root)return std::unexpected(root.error());
     auto gm=weights.f32_values("stats.global_root.mean"), gs=weights.f32_values("stats.global_root.std"), lm=weights.f32_values("stats.local_root.mean"), ls=weights.f32_values("stats.local_root.std");
     if(!gm)return std::unexpected(gm.error());
@@ -437,20 +482,56 @@ std::expected<std::vector<float>, std::string> run_two_stage_denoiser(
         std::memcpy(body_input.data()+dst,local->data()+(b*frames+t)*4,4*sizeof(float));
         std::memcpy(body_input.data()+dst+4,x.data()+src+5,(root_input_dim-5)*sizeof(float));
     }
-    auto body=run_motion_transformer(weights,"body_model.",body_input,body_input_dim,embedding,timesteps,headings,batch,frames);
+    auto body=run_motion_transformer(weights,"body_model.",body_input,body_input_dim,embedding,timesteps,headings,batch,frames,mask);
     if(!body)return std::unexpected(body.error());
     std::vector<float> output(batch*frames*dim);
     for(std::size_t b=0;b<batch;++b)for(std::size_t t=0;t<frames;++t){const auto r=(b*frames+t)*5, q=(b*frames+t)*(dim-5), o=(b*frames+t)*dim;std::memcpy(output.data()+o,root->data()+r,5*sizeof(float));std::memcpy(output.data()+o+5,body->data()+q,(dim-5)*sizeof(float));}
     return output;
 }
 
+std::expected<std::vector<float>, std::string> run_cfg_denoiser_conditioned(
+    const ggml_motion_weights &weights, cfg_type mode,
+    std::span<const float> motion, std::span<const float> embeddings,
+    std::span<const float> observed, std::span<const float> observed_mask,
+    std::span<const float> timesteps, std::span<const float> headings,
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    float text_weight, float constraint_weight) {
+    const std::size_t dim = weights.motion_dim();
+    if (!dim || !batch || !frames || motion.size() != batch*frames*dim ||
+        (!embeddings.empty() && embeddings.size() != batch*4096) ||
+        (!observed.empty() && observed.size() != batch*frames*dim) ||
+        (!observed_mask.empty() && observed_mask.size() != batch*frames*dim) ||
+        timesteps.size() != batch || headings.size() != batch)
+        return std::unexpected("invalid CFG denoiser input dimensions");
+    if (!pad_mask.empty() && pad_mask.size() != batch*frames)
+        return std::unexpected("invalid CFG denoiser padding mask dimensions");
+    for (std::size_t b=0;b<batch;++b)
+        if (!std::isfinite(timesteps[b]) || !std::isfinite(headings[b]))
+            return std::unexpected("non-finite CFG timestep or heading");
+    if (mode != cfg_type::nocfg && (!std::isfinite(text_weight) || !std::isfinite(constraint_weight)))
+        return std::unexpected("invalid CFG guidance weights");
+    auto prepared = build_cfg_batch(mode, motion, embeddings, observed, observed_mask,
+                                    headings, pad_mask, batch, frames, dim);
+    if (!prepared) return std::unexpected(prepared.error());
+    const std::size_t rows = prepared->multiplier * batch;
+    std::vector<float> per_row_timesteps(rows);
+    for (std::size_t row=0;row<rows;++row) per_row_timesteps[row] = timesteps[row % batch];
+    auto prediction = run_two_stage_denoiser(weights, prepared->motion_and_mask, prepared->text,
+                                             per_row_timesteps, prepared->headings,
+                                             prepared->pad_mask, rows, frames);
+    if (!prediction) return std::unexpected(prediction.error());
+    return reduce_cfg(mode, *prediction, text_weight, constraint_weight, batch, frames, dim);
+}
+
 std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser(
     const ggml_motion_weights &weights, std::span<const float> motion,
     std::span<const float> embedding, float timestep, float text_weight,
     float constraint_weight, std::size_t frames) {
-    const std::vector<float> empty(frames*weights.motion_dim(), 0.f);
-    return run_separated_cfg_denoiser_conditioned(weights, motion, embedding, empty, empty,
-                                                  timestep, 0.f, text_weight, constraint_weight, frames);
+    const float times[1] = {timestep};
+    const float headings[1] = {0.f};
+    return run_cfg_denoiser_conditioned(weights, cfg_type::separated, motion, embedding,
+                                        {}, {}, times, headings, {}, 1, frames,
+                                        text_weight, constraint_weight);
 }
 
 std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser_conditioned(
@@ -458,40 +539,41 @@ std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser_condit
     std::span<const float> embedding, std::span<const float> observed,
     std::span<const float> observed_mask, float timestep, float heading,
     float text_weight, float constraint_weight, std::size_t frames) {
-    const size_t dim=weights.motion_dim();
-    if (!dim || motion.size()!=frames*dim || embedding.size()!=4096 || !std::isfinite(timestep) || !std::isfinite(text_weight) || !std::isfinite(constraint_weight))
-        return std::unexpected("invalid separated CFG denoiser input");
-    if (observed.size()!=frames*dim || observed_mask.size()!=frames*dim || !std::isfinite(heading))
-        return std::unexpected("invalid separated CFG condition dimensions");
-    constexpr size_t cfg_batch=3; std::vector<float> extended(cfg_batch*frames*2*dim), text(cfg_batch*4096), times(cfg_batch,timestep), headings(cfg_batch,heading), mask(cfg_batch*frames,1.f);
-    for(size_t b=0;b<cfg_batch;++b) for(size_t t=0;t<frames;++t) {
-        auto *dst=extended.data()+(b*frames+t)*2*dim;
-        std::memcpy(dst,motion.data()+t*dim,dim*sizeof(float));
-        // Upstream separated CFG is [text, constraint, unconditional]. Only
-        // the constraint branch receives observed motion and its feature mask.
-        if (b==1) for (size_t d=0;d<dim;++d) dst[d]=motion[t*dim+d]*(1.f-observed_mask[t*dim+d])+observed[t*dim+d]*observed_mask[t*dim+d];
-        if (b==1) std::memcpy(dst+dim,observed_mask.data()+t*dim,dim*sizeof(float));
-    }
-    // Only branch zero has text. Branch one is constraint-only; branch two is
-    // unconditional. This is the upstream separated-CFG batch order.
-    std::memcpy(text.data(),embedding.data(),4096*sizeof(float));
-    auto all=run_two_stage_denoiser(weights,extended,text,times,headings,mask,cfg_batch,frames);
-    if(!all)return std::unexpected(all.error());
-    std::vector<float> result(frames*dim);
-    for(size_t i=0;i<result.size();++i) result[i]=(*all)[2*result.size()+i]+text_weight*((*all)[i]-(*all)[2*result.size()+i])+constraint_weight*((*all)[result.size()+i]-(*all)[2*result.size()+i]);
-    return result;
+    const float times[1] = {timestep};
+    const float headings[1] = {heading};
+    return run_cfg_denoiser_conditioned(weights, cfg_type::separated, motion, embedding,
+                                        observed, observed_mask, times, headings, {},
+                                        1, frames, text_weight, constraint_weight);
 }
 
-std::expected<std::vector<float>, std::string> sample_motion_from_noise(
-    const ggml_motion_weights &weights, std::span<const float> initial,
-    std::span<const float> embedding, std::size_t frames, unsigned steps,
-    float text_weight, float constraint_weight) {
-    if(initial.size()!=frames*weights.motion_dim()) return std::unexpected("invalid initial motion noise dimensions");
+std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned_batch(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embeddings, std::span<const float> observed,
+    std::span<const float> observed_mask, std::span<const float> headings,
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    unsigned steps, cfg_type mode, float text_weight, float constraint_weight) {
+    const std::size_t dim = weights.motion_dim();
+    if (!dim || !batch || !frames || initial_noise.size() != batch*frames*dim)
+        return std::unexpected("invalid initial motion noise dimensions");
+    if (!embeddings.empty() && embeddings.size() != batch*4096)
+        return std::unexpected("invalid motion embedding dimensions");
+    if (!observed.empty() && observed.size() != batch*frames*dim)
+        return std::unexpected("invalid observed motion dimensions");
+    if (!observed_mask.empty() && observed_mask.size() != batch*frames*dim)
+        return std::unexpected("invalid observed motion mask dimensions");
+    if (headings.size() != batch)
+        return std::unexpected("invalid first heading angle dimensions");
+    if (!pad_mask.empty() && pad_mask.size() != batch*frames)
+        return std::unexpected("invalid attention padding mask dimensions");
     auto schedule=make_cosine_schedule(1000,steps); if(!schedule)return std::unexpected(schedule.error());
-    std::vector<float> state(initial.begin(),initial.end()), next(state.size());
+    std::vector<float> state(initial_noise.begin(),initial_noise.end()), next(state.size());
+    std::vector<float> timesteps(batch);
     for(unsigned i=steps;i-->0;) {
         const auto step_started = std::chrono::steady_clock::now();
-        auto clean=run_separated_cfg_denoiser(weights,state,embedding,float(schedule->use_timesteps[i]),text_weight,constraint_weight,frames);
+        std::fill(timesteps.begin(), timesteps.end(), float(schedule->use_timesteps[i]));
+        auto clean=run_cfg_denoiser_conditioned(weights, mode, state, embeddings, observed,
+                                                observed_mask, timesteps, headings, pad_mask,
+                                                batch, frames, text_weight, constraint_weight);
         if(!clean)return std::unexpected(clean.error());
         auto stepped=ddim_step(*schedule,i,state.data(),clean->data(),next.data(),state.size());
         if(!stepped)return std::unexpected(stepped.error());
@@ -502,23 +584,25 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise(
     return state;
 }
 
+std::expected<std::vector<float>, std::string> sample_motion_from_noise(
+    const ggml_motion_weights &weights, std::span<const float> initial,
+    std::span<const float> embedding, std::size_t frames, unsigned steps,
+    float text_weight, float constraint_weight) {
+    const float headings[1] = {0.f};
+    return sample_motion_from_noise_conditioned_batch(weights, initial, embedding, {}, {}, headings, {},
+                                                      1, frames, steps, cfg_type::separated,
+                                                      text_weight, constraint_weight);
+}
+
 std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned(
     const ggml_motion_weights &weights, std::span<const float> initial,
     std::span<const float> embedding, std::span<const float> observed,
     std::span<const float> observed_mask, float heading, std::size_t frames,
     unsigned steps, float text_weight, float constraint_weight) {
-    if(initial.size()!=frames*weights.motion_dim() || observed.size()!=initial.size() || observed_mask.size()!=initial.size())
-        return std::unexpected("invalid conditioned motion noise dimensions");
-    auto schedule=make_cosine_schedule(1000,steps); if(!schedule)return std::unexpected(schedule.error());
-    std::vector<float> state(initial.begin(),initial.end()), next(state.size());
-    for(unsigned i=steps;i-->0;) {
-        auto clean=run_separated_cfg_denoiser_conditioned(weights,state,embedding,observed,observed_mask,
-                                                           float(schedule->use_timesteps[i]),heading,text_weight,constraint_weight,frames);
-        if(!clean)return std::unexpected(clean.error());
-        auto stepped=ddim_step(*schedule,i,state.data(),clean->data(),next.data(),state.size());
-        if(!stepped)return std::unexpected(stepped.error());
-        state.swap(next);
-    }
-    return state;
+    const float headings[1] = {heading};
+    return sample_motion_from_noise_conditioned_batch(weights, initial, embedding, observed,
+                                                      observed_mask, headings, {}, 1, frames,
+                                                      steps, cfg_type::separated, text_weight,
+                                                      constraint_weight);
 }
 }

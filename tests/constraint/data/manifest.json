@@ -1,0 +1,841 @@
+{
+ "generator": "tools/gen_fk_golden.py",
+ "format_version": 1,
+ "f32_byte_order": "little-endian",
+ "frames": 8,
+ "math_samples": 32,
+ "seeds": {
+  "fk_seed_base": 1263095119,
+  "math_seed": 1296127048,
+  "rotation_component_scale": 1.5,
+  "root_translation_range": 1.5
+ },
+ "provenance": {
+  "upstream_version": "1.0.0",
+  "upstream_files": {
+   "kimodo/skeleton/definitions.py": "fafe12b5f82ca24096241932d9773b1d3d8c080da1197e74c77cfce8ce3a19fc",
+   "kimodo/skeleton/base.py": "22a4772dc8c38601d9b7e1ccfadcc0a9bb4680d1169c7d75049e80973b51309e",
+   "kimodo/skeleton/kinematics.py": "887ad65341669f6c6ee24031529f2cb86c35020892aba255fa3f4bfd2265101e",
+   "kimodo/skeleton/transforms.py": "af0662a962d4674ed4723bdcb56592210c698076af6f8069a54a39d1e3ea2bff",
+   "kimodo/geometry.py": "9218c72ad39a478f23bdf6b010e4e3b1165f16dbd480168d0e358dee539f3169",
+   "kimodo/motion_rep/feature_utils.py": "5abbed7aa0cad06cc125ff542c8e22bf16bf7cb4f3543720ccf90763302946b8"
+  },
+  "assets_substitutions": [],
+  "torch_version": "2.2.0",
+  "reference": "unmodified upstream kimodo python (CPU f32), see REPO/python or upstream-src/kimodo copy"
+ },
+ "files": {
+  "skeleton_smplx22_parents.i32": {
+   "bytes": 88,
+   "dtype": "i32-le",
+   "shape": [
+    22
+   ],
+   "sha256": "87b82fa222ab1ed09e17a8596e9bfe9ca74beafe598d99129b6e865e03373ba5",
+   "description": "parent joint index per joint (-1 root)"
+  },
+  "skeleton_smplx22_neutral.f32": {
+   "bytes": 264,
+   "dtype": "f32-le",
+   "shape": [
+    22,
+    3
+   ],
+   "sha256": "cb16356d42dfa69f2049062c41ce5f538e33a25655ff70c3d7f5631a49a3e32f",
+   "description": "upstream neutral_joints cast to f32"
+  },
+  "skeleton_smplx22_hip_indices.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "7b2ed67587fcbc411fcb4b71b1cef1ef6cd9edf948148414cf5f0ab21362b9aa",
+   "description": "hip indices [right, left]"
+  },
+  "skeleton_smplx22_root_idx.i32": {
+   "bytes": 4,
+   "dtype": "i32-le",
+   "shape": [
+    1
+   ],
+   "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+   "description": "root joint index"
+  },
+  "skeleton_smplx22_left_foot_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "f255c93387bdf3a779e90824f09c87490aa3367914ff982a1e8f13c321b06217",
+   "description": "position constraint chain indices for left foot (left_ankle, left_foot)"
+  },
+  "skeleton_smplx22_left_hand_pos.i32": {
+   "bytes": 4,
+   "dtype": "i32-le",
+   "shape": [
+    1
+   ],
+   "sha256": "447e12701a0d03cf90a4ad7f02f1a045b35d284e26fe520440edb116d76bf700",
+   "description": "position constraint chain indices for left hand (left_wrist)"
+  },
+  "skeleton_smplx22_right_foot_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "758f289b56a0175b3de55082743634861eeb14389e07caf5d8b33d823dade2cb",
+   "description": "position constraint chain indices for right foot (right_ankle, right_foot)"
+  },
+  "skeleton_smplx22_right_hand_pos.i32": {
+   "bytes": 4,
+   "dtype": "i32-le",
+   "shape": [
+    1
+   ],
+   "sha256": "44b34ba1e158565cd98b8b42da82ab3da3855b9828ef66847eed4a66a20c22b4",
+   "description": "position constraint chain indices for right hand (right_wrist)"
+  },
+  "fk_smplx22_axis_angle.f32": {
+   "bytes": 2112,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    22,
+    3
+   ],
+   "sha256": "5b709b5807debe7fd144ba4d7d1de92166c55d08ec7aa7c5f44c51a15f610754",
+   "description": "deterministic local axis-angle input"
+  },
+  "fk_smplx22_local_rots.f32": {
+   "bytes": 6336,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    22,
+    9
+   ],
+   "sha256": "3b185c6bbe11582ba0a438dc6e58566aac6faa331b2ffe1862965c6675d57c42",
+   "description": "upstream axis_angle_to_matrix(local axis-angle)"
+  },
+  "fk_smplx22_root_positions.f32": {
+   "bytes": 96,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    3
+   ],
+   "sha256": "f8e057a48f8be5a04e442dac2f5add0d935a8a3c3fe416eeec6433e6b1ed5bd6",
+   "description": "deterministic root translations"
+  },
+  "fk_smplx22_global_rots.f32": {
+   "bytes": 6336,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    22,
+    9
+   ],
+   "sha256": "69a4f2c38c92feb7cb42e3967a6120089a16c4e2af7a04996b0619e0149d00d7",
+   "description": "upstream fk() global joint rotations"
+  },
+  "fk_smplx22_posed.f32": {
+   "bytes": 2112,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    22,
+    3
+   ],
+   "sha256": "b27f5e56242107c4787d40e95ca36f99409edfdae2d57e0837133b7bc170419f",
+   "description": "upstream fk() posed joints (world)"
+  },
+  "fk_smplx22_posed_noroot.f32": {
+   "bytes": 2112,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    22,
+    3
+   ],
+   "sha256": "0a4864f8bc482613b69dff0ed1c691e70262c1cd479cca79452d813f42ae6574",
+   "description": "upstream fk() posed joints without root translation"
+  },
+  "fk_smplx22_heading.f32": {
+   "bytes": 32,
+   "dtype": "f32-le",
+   "shape": [
+    8
+   ],
+   "sha256": "9223698995b5ea902b2d3bc9c25c1c88732cde9a9e7e92ad957de99bdb74a939",
+   "description": "upstream compute_heading_angle(posed joints)"
+  },
+  "fk_smplx22_heading_cos_sin.f32": {
+   "bytes": 64,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    2
+   ],
+   "sha256": "c89f5935de4d4d8ba6d724424f68946fa00fb461698aa81b183fc23fb7e9e8ea",
+   "description": "cos/sin of upstream heading"
+  },
+  "fk_smplx22_local_rots_back.f32": {
+   "bytes": 6336,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    22,
+    9
+   ],
+   "sha256": "c1dd14010b099bc559be48ae41393bfbf8bc27c9991ebf24573527a4b05310c1",
+   "description": "upstream global_rots_to_local_rots(fk_global_rots)"
+  },
+  "skeleton_somaskel30_parents.i32": {
+   "bytes": 120,
+   "dtype": "i32-le",
+   "shape": [
+    30
+   ],
+   "sha256": "2d0ef815062ccf42bfe15585af7e07f1a3513cd356da02a6795b9a07f8847971",
+   "description": "parent joint index per joint (-1 root)"
+  },
+  "skeleton_somaskel30_neutral.f32": {
+   "bytes": 360,
+   "dtype": "f32-le",
+   "shape": [
+    30,
+    3
+   ],
+   "sha256": "c50953a8becb66b44c07e5d9712acbb8f1066a567e912d409394d625f4284cda",
+   "description": "upstream neutral_joints cast to f32"
+  },
+  "skeleton_somaskel30_hip_indices.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "35db2d0e709a369c501c694fa14d942e0c6d9ae846f4afdae252a0f6279a7d84",
+   "description": "hip indices [right, left]"
+  },
+  "skeleton_somaskel30_root_idx.i32": {
+   "bytes": 4,
+   "dtype": "i32-le",
+   "shape": [
+    1
+   ],
+   "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+   "description": "root joint index"
+  },
+  "skeleton_somaskel30_left_foot_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "f2f74c27eb1a7d551ddc408a7394a31cda0e64a845e6285fb8141ca821e0c617",
+   "description": "position constraint chain indices for left foot (LeftFoot, LeftToeBase)"
+  },
+  "skeleton_somaskel30_left_hand_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "9c376f72ca4041328618bfb75ac0928609a94bc0a9b651507aa2628c562af916",
+   "description": "position constraint chain indices for left hand (LeftHand, LeftHandMiddleEnd)"
+  },
+  "skeleton_somaskel30_right_foot_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "9a25345febcf7e818be6f1237615baaa55039e093a16505e135e0209a0fe49a6",
+   "description": "position constraint chain indices for right foot (RightFoot, RightToeBase)"
+  },
+  "skeleton_somaskel30_right_hand_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "f0caceaf294dfd31bc94a6fcbcc838fcb9e36eaa4515f64c8b48825db54e9ac3",
+   "description": "position constraint chain indices for right hand (RightHand, RightHandMiddleEnd)"
+  },
+  "fk_somaskel30_axis_angle.f32": {
+   "bytes": 2880,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    30,
+    3
+   ],
+   "sha256": "744438aa413664c0734d6224878d94cd4fa5d86cff9b465906d437979da753ed",
+   "description": "deterministic local axis-angle input"
+  },
+  "fk_somaskel30_local_rots.f32": {
+   "bytes": 8640,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    30,
+    9
+   ],
+   "sha256": "d7e29af4fbe78e9c293d4f130b59f8be0e94333ca9f028da297332304d3009ba",
+   "description": "upstream axis_angle_to_matrix(local axis-angle)"
+  },
+  "fk_somaskel30_root_positions.f32": {
+   "bytes": 96,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    3
+   ],
+   "sha256": "2036a7df6b62a7f7ace4abfad255881dddd659b0b13c2bf182f440e6ef35d9b1",
+   "description": "deterministic root translations"
+  },
+  "fk_somaskel30_global_rots.f32": {
+   "bytes": 8640,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    30,
+    9
+   ],
+   "sha256": "ee4c5f538473ed82457e5eec01bc3499b1255effc609ba04fa9b8fe5de83678c",
+   "description": "upstream fk() global joint rotations"
+  },
+  "fk_somaskel30_posed.f32": {
+   "bytes": 2880,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    30,
+    3
+   ],
+   "sha256": "22be7abf3cf4317748b7fead5fffe169cce671c0e8819e29be338b38c30ab1eb",
+   "description": "upstream fk() posed joints (world)"
+  },
+  "fk_somaskel30_posed_noroot.f32": {
+   "bytes": 2880,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    30,
+    3
+   ],
+   "sha256": "3dd56615266695c7efd290cbc87f9465ba07256f47cc53ac22c4f1971907f262",
+   "description": "upstream fk() posed joints without root translation"
+  },
+  "fk_somaskel30_heading.f32": {
+   "bytes": 32,
+   "dtype": "f32-le",
+   "shape": [
+    8
+   ],
+   "sha256": "d8f256ac8634ac5946b318ce3dc2c26acf96ae232e5e1698388ca0484db909fc",
+   "description": "upstream compute_heading_angle(posed joints)"
+  },
+  "fk_somaskel30_heading_cos_sin.f32": {
+   "bytes": 64,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    2
+   ],
+   "sha256": "5946c310ef8cdc99656be89448858751fdf7fedf1c22155e55c46c87e4fead9e",
+   "description": "cos/sin of upstream heading"
+  },
+  "fk_somaskel30_local_rots_back.f32": {
+   "bytes": 8640,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    30,
+    9
+   ],
+   "sha256": "8200c1809101e90fc533e20a51309415cd820930f101e03fee0a8dd6175f6ead",
+   "description": "upstream global_rots_to_local_rots(fk_global_rots)"
+  },
+  "skeleton_somaskel77_parents.i32": {
+   "bytes": 308,
+   "dtype": "i32-le",
+   "shape": [
+    77
+   ],
+   "sha256": "64070e7d7c8c8cd9ca37e49cbc83caccdeab542a60f1ee291fad84f9d5dc3e70",
+   "description": "parent joint index per joint (-1 root)"
+  },
+  "skeleton_somaskel77_neutral.f32": {
+   "bytes": 924,
+   "dtype": "f32-le",
+   "shape": [
+    77,
+    3
+   ],
+   "sha256": "ddf82b34eb184ca49437889a889060a05f6d9388fc8404fbfce840becc6d6fa8",
+   "description": "upstream neutral_joints cast to f32"
+  },
+  "skeleton_somaskel77_hip_indices.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "9fca050211228e7ad68a84a47d3e84da18ab61b44603b2e91a67f67be3900107",
+   "description": "hip indices [right, left]"
+  },
+  "skeleton_somaskel77_root_idx.i32": {
+   "bytes": 4,
+   "dtype": "i32-le",
+   "shape": [
+    1
+   ],
+   "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+   "description": "root joint index"
+  },
+  "skeleton_somaskel77_left_foot_pos.i32": {
+   "bytes": 12,
+   "dtype": "i32-le",
+   "shape": [
+    3
+   ],
+   "sha256": "8013e24aa24a00556d58d0267b1fd91212842e32d8b9d667f2fd0432c5297ce3",
+   "description": "position constraint chain indices for left foot (LeftFoot, LeftToeBase, LeftToeEnd)"
+  },
+  "skeleton_somaskel77_left_hand_pos.i32": {
+   "bytes": 100,
+   "dtype": "i32-le",
+   "shape": [
+    25
+   ],
+   "sha256": "98acac6fe888c6571bb565eb11c0e62a639ea294bd110511a65c45a5925b0cd6",
+   "description": "position constraint chain indices for left hand (LeftHand, LeftHandThumb1, LeftHandThumb2, LeftHandThumb3, LeftHandThumbEnd, LeftHandIndex1, LeftHandIndex2, LeftHandIndex3, LeftHandIndex4, LeftHandIndexEnd, LeftHandMiddle1, LeftHandMiddle2, LeftHandMiddle3, LeftHandMiddle4, LeftHandMiddleEnd, LeftHandRing1, LeftHandRing2, LeftHandRing3, LeftHandRing4, LeftHandRingEnd, LeftHandPinky1, LeftHandPinky2, LeftHandPinky3, LeftHandPinky4, LeftHandPinkyEnd)"
+  },
+  "skeleton_somaskel77_right_foot_pos.i32": {
+   "bytes": 12,
+   "dtype": "i32-le",
+   "shape": [
+    3
+   ],
+   "sha256": "d30f777e9f3c068400153a1f2af2fc9dc4f50a62be482b7eb57e5efb4da56ca5",
+   "description": "position constraint chain indices for right foot (RightFoot, RightToeBase, RightToeEnd)"
+  },
+  "skeleton_somaskel77_right_hand_pos.i32": {
+   "bytes": 100,
+   "dtype": "i32-le",
+   "shape": [
+    25
+   ],
+   "sha256": "279cf2589c683e772f34e92475ecee4295a6e702e1e0ad5b1054c37ca2f1d8f7",
+   "description": "position constraint chain indices for right hand (RightHand, RightHandThumb1, RightHandThumb2, RightHandThumb3, RightHandThumbEnd, RightHandIndex1, RightHandIndex2, RightHandIndex3, RightHandIndex4, RightHandIndexEnd, RightHandMiddle1, RightHandMiddle2, RightHandMiddle3, RightHandMiddle4, RightHandMiddleEnd, RightHandRing1, RightHandRing2, RightHandRing3, RightHandRing4, RightHandRingEnd, RightHandPinky1, RightHandPinky2, RightHandPinky3, RightHandPinky4, RightHandPinkyEnd)"
+  },
+  "skeleton_somaskel77_relaxed_hands_rest_pose.f32": {
+   "bytes": 2772,
+   "dtype": "f32-le",
+   "shape": [
+    77,
+    9
+   ],
+   "sha256": "22f047c3049775e8862c33dd1737d51acefea06bfe7292d051d7762636482a83",
+   "description": "SOMA-77 relaxed-hands rest pose used by 30 -> 77 expansion"
+  },
+  "fk_somaskel77_axis_angle.f32": {
+   "bytes": 7392,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    77,
+    3
+   ],
+   "sha256": "d7b824b199d7188e383bd7f7e3c05a98095211eec7ef6c511c980a200cdfdf4e",
+   "description": "deterministic local axis-angle input"
+  },
+  "fk_somaskel77_local_rots.f32": {
+   "bytes": 22176,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    77,
+    9
+   ],
+   "sha256": "893eefe0058eac4e07cc677579845cd06c693f15838e7d0c71c2b7c879d8516a",
+   "description": "upstream axis_angle_to_matrix(local axis-angle)"
+  },
+  "fk_somaskel77_root_positions.f32": {
+   "bytes": 96,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    3
+   ],
+   "sha256": "d6ca71dd725d154ab3316cecdcc5d5b89f34561cac02fe32d0a53c8c02f085e4",
+   "description": "deterministic root translations"
+  },
+  "fk_somaskel77_global_rots.f32": {
+   "bytes": 22176,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    77,
+    9
+   ],
+   "sha256": "c6ce66b89445869f8ce8ac91e16ba9c69a8a64914949fbd93066ce53e2475191",
+   "description": "upstream fk() global joint rotations"
+  },
+  "fk_somaskel77_posed.f32": {
+   "bytes": 7392,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    77,
+    3
+   ],
+   "sha256": "8fcecc60aaa32f19601ab259359aa6acf905a531e22ef7abed305b8192e84699",
+   "description": "upstream fk() posed joints (world)"
+  },
+  "fk_somaskel77_posed_noroot.f32": {
+   "bytes": 7392,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    77,
+    3
+   ],
+   "sha256": "9308848d6d0c7ecb31d255e5c26da6e45ab3a4ca483e30dcd8d3d6f32dd3acff",
+   "description": "upstream fk() posed joints without root translation"
+  },
+  "fk_somaskel77_heading.f32": {
+   "bytes": 32,
+   "dtype": "f32-le",
+   "shape": [
+    8
+   ],
+   "sha256": "47ddbb3f5c6c2bb8d5479cf7fc979bbce2ec36a41621fb0759409389e829b56d",
+   "description": "upstream compute_heading_angle(posed joints)"
+  },
+  "fk_somaskel77_heading_cos_sin.f32": {
+   "bytes": 64,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    2
+   ],
+   "sha256": "f129f89fee4c26e7d27202c17c49c32c2e27e5b9d95c6437ea79f387cd7c4074",
+   "description": "cos/sin of upstream heading"
+  },
+  "fk_somaskel77_local_rots_back.f32": {
+   "bytes": 22176,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    77,
+    9
+   ],
+   "sha256": "f48feffad2ba565815ff75d96568cdbc0b488451658de4f2c39d35fa7ae7dd3f",
+   "description": "upstream global_rots_to_local_rots(fk_global_rots)"
+  },
+  "skeleton_g1skel34_parents.i32": {
+   "bytes": 136,
+   "dtype": "i32-le",
+   "shape": [
+    34
+   ],
+   "sha256": "273c7ae045087ca2f0737351a1194a914e9a1d4f2b863968358806c6d5c0bcd0",
+   "description": "parent joint index per joint (-1 root)"
+  },
+  "skeleton_g1skel34_neutral.f32": {
+   "bytes": 408,
+   "dtype": "f32-le",
+   "shape": [
+    34,
+    3
+   ],
+   "sha256": "e989d608a4f2b44b2ae947cfd320fbb332f8e6a8c5a0457d6c88aac59972a003",
+   "description": "upstream neutral_joints cast to f32"
+  },
+  "skeleton_g1skel34_hip_indices.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "db49223a2cf9616171322e5325816a7a579582ebdce91c2f89df8df7aa8aac01",
+   "description": "hip indices [right, left]"
+  },
+  "skeleton_g1skel34_root_idx.i32": {
+   "bytes": 4,
+   "dtype": "i32-le",
+   "shape": [
+    1
+   ],
+   "sha256": "df3f619804a92fdb4057192dc43dd748ea778adc52bc498ce80524c014b81119",
+   "description": "root joint index"
+  },
+  "skeleton_g1skel34_left_foot_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "f93c02b5f5d56a0edffc031e151384f69347ea69470dd130cf0b3f20ff7d016b",
+   "description": "position constraint chain indices for left foot (left_ankle_roll_skel, left_toe_base)"
+  },
+  "skeleton_g1skel34_left_hand_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "f2f74c27eb1a7d551ddc408a7394a31cda0e64a845e6285fb8141ca821e0c617",
+   "description": "position constraint chain indices for left hand (left_wrist_yaw_skel, left_hand_roll_skel)"
+  },
+  "skeleton_g1skel34_right_foot_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "ef8a4f53997f38fb7d0caa8ceb92716e794b69877afade98e2f40fed50bf9bdc",
+   "description": "position constraint chain indices for right foot (right_ankle_roll_skel, right_toe_base)"
+  },
+  "skeleton_g1skel34_right_hand_pos.i32": {
+   "bytes": 8,
+   "dtype": "i32-le",
+   "shape": [
+    2
+   ],
+   "sha256": "b9b490a4cf6d0519174885fdd1388961dc102c8c9690adbf2e892653e79ca8bf",
+   "description": "position constraint chain indices for right hand (right_wrist_yaw_skel, right_hand_roll_skel)"
+  },
+  "skeleton_g1skel34_rest_pose_local.f32": {
+   "bytes": 1224,
+   "dtype": "f32-le",
+   "shape": [
+    34,
+    9
+   ],
+   "sha256": "aee164f4f50af59b0fb88e97dea3ebd870d1a18c79e3a3c40fe09adc1658959b",
+   "description": "g1 baked rest-pose local rotations (NOT applied by upstream FK)"
+  },
+  "fk_g1skel34_axis_angle.f32": {
+   "bytes": 3264,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    34,
+    3
+   ],
+   "sha256": "2e3b781a0c169bc9ade7e0b6dda6cac28ef4903cab8eeb66256410de3e43f570",
+   "description": "deterministic local axis-angle input"
+  },
+  "fk_g1skel34_local_rots.f32": {
+   "bytes": 9792,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    34,
+    9
+   ],
+   "sha256": "a4d2cf0977a603d4ea9bbb4eb3c606edad714153f9a10ad36af56bbb87d1497d",
+   "description": "upstream axis_angle_to_matrix(local axis-angle)"
+  },
+  "fk_g1skel34_root_positions.f32": {
+   "bytes": 96,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    3
+   ],
+   "sha256": "c19430d3ad4de15165e58ab1b6d4eabd83f40fa09eb6c6ab4a0b0b3fe1f0d9af",
+   "description": "deterministic root translations"
+  },
+  "fk_g1skel34_global_rots.f32": {
+   "bytes": 9792,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    34,
+    9
+   ],
+   "sha256": "a7f9a387c572d51cdca7d2f4627d186da79895e6b45338c8e0dc4673c8e31e5b",
+   "description": "upstream fk() global joint rotations"
+  },
+  "fk_g1skel34_posed.f32": {
+   "bytes": 3264,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    34,
+    3
+   ],
+   "sha256": "417239a0c99ef7206cd0dafb46bc0b0eb8cae811c4671d251b62b5fb9e67f984",
+   "description": "upstream fk() posed joints (world)"
+  },
+  "fk_g1skel34_posed_noroot.f32": {
+   "bytes": 3264,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    34,
+    3
+   ],
+   "sha256": "b73a5ef44ec06aa6ac6998338e3489dfc2427b5a9abccba66f6ae2f3dab28180",
+   "description": "upstream fk() posed joints without root translation"
+  },
+  "fk_g1skel34_heading.f32": {
+   "bytes": 32,
+   "dtype": "f32-le",
+   "shape": [
+    8
+   ],
+   "sha256": "91774b381a55213d44a82e12c4d94c5b2b961f157482f8e02e559842a783558c",
+   "description": "upstream compute_heading_angle(posed joints)"
+  },
+  "fk_g1skel34_heading_cos_sin.f32": {
+   "bytes": 64,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    2
+   ],
+   "sha256": "09403e93bdd4c1f238a9f316600eacfe3601ba2c58233e047182fb7b67234b39",
+   "description": "cos/sin of upstream heading"
+  },
+  "fk_g1skel34_local_rots_back.f32": {
+   "bytes": 9792,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    34,
+    9
+   ],
+   "sha256": "14e5781bb3780cfd7ab09bfbcaa6fbe958d0930478d0472cc87cedb337af49ab",
+   "description": "upstream global_rots_to_local_rots(fk_global_rots)"
+  },
+  "soma30_to_soma77_slice.i32": {
+   "bytes": 120,
+   "dtype": "i32-le",
+   "shape": [
+    30
+   ],
+   "sha256": "08478e54560b7d4d4be27d5106e58d1bf821a7ffee2c89dd8d4789902c155092",
+   "description": "upstream SOMASkeleton30.get_skel_slice(somaskel77): index in 77 for each 30 joint"
+  },
+  "conv_30to77_local_rots.f32": {
+   "bytes": 22176,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    77,
+    9
+   ],
+   "sha256": "da7e7502f537b1af889e78283fc5806236cdf6f6f4c65d8feaa1937dc8735d13",
+   "description": "upstream SOMASkeleton30.to_SOMASkeleton77 applied to fk_somaskel30_local_rots.f32"
+  },
+  "conv_77to30_local_rots.f32": {
+   "bytes": 8640,
+   "dtype": "f32-le",
+   "shape": [
+    8,
+    30,
+    9
+   ],
+   "sha256": "97c0fadad6fd8a17b17c24896cea28cc72d80f146f4e92e17be588b8f259b6aa",
+   "description": "upstream SOMASkeleton30.from_SOMASkeleton77 applied to fk_somaskel77_local_rots.f32"
+  },
+  "math_axis_angle.f32": {
+   "bytes": 384,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    3
+   ],
+   "sha256": "fdcc4b1d7b4b5c59ad1e0b1c78b2ef3811a7c7592caa24c64943257d7b938564",
+   "description": "random axis-angle input"
+  },
+  "math_rot_from_aa.f32": {
+   "bytes": 1152,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    9
+   ],
+   "sha256": "27242de1a0837dc365e1c06f6cf05cc848c1c10b385929b39ed6204c70d757a5",
+   "description": "upstream axis_angle_to_matrix"
+  },
+  "math_axis_angle_back.f32": {
+   "bytes": 384,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    3
+   ],
+   "sha256": "dbc6bae8e4df3309fc6b300dbccd8757f9aa1eefb7a48b260d443e989a187293",
+   "description": "upstream matrix_to_axis_angle(rot_from_aa)"
+  },
+  "math_cont6d.f32": {
+   "bytes": 768,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    6
+   ],
+   "sha256": "72890d067d5483bab113bc36c1d73f5a71b17dacc690b71acc39df9f1920afd9",
+   "description": "upstream matrix_to_cont6d(rot_from_aa)"
+  },
+  "math_rot_from_cont6d.f32": {
+   "bytes": 1152,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    9
+   ],
+   "sha256": "e8dd2dfbd3f3f7da797da0a1ba9452fff11c3d810128ec3c01e05e5a3414d7de",
+   "description": "upstream cont6d_to_matrix(cont6d)"
+  },
+  "math_quat.f32": {
+   "bytes": 512,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    4
+   ],
+   "sha256": "e6276d88db99f5145d931aaa2003bb062e326435ab48f83dcbbea08e1ea1f459",
+   "description": "upstream matrix_to_quaternion(rot_from_aa)"
+  },
+  "math_rot_from_quat.f32": {
+   "bytes": 1152,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    9
+   ],
+   "sha256": "a7ae972cb7c92ea7cfda59187e9acb1f31745fe6fd3782e8ac73885ce65c5f55",
+   "description": "upstream quaternion_to_matrix(quat)"
+  },
+  "math_yrot_angle.f32": {
+   "bytes": 128,
+   "dtype": "f32-le",
+   "shape": [
+    32
+   ],
+   "sha256": "556c3808e3c58102327b69192f4f7a2281dd27c009bfcec296a17f9ab557e3d9",
+   "description": "random Y-rotation angles"
+  },
+  "math_yrot_mat.f32": {
+   "bytes": 1152,
+   "dtype": "f32-le",
+   "shape": [
+    32,
+    9
+   ],
+   "sha256": "e6c6ab7ca0f92909c4ea7b7fc66e426f5a74c5a7cc2121a7ece516856a13bb3c",
+   "description": "upstream angle_to_Y_rotation_matrix"
+  }
+ }
+}

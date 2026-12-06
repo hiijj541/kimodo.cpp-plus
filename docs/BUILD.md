@@ -1,0 +1,326 @@
+# Build and environment guide (kimodo.cpp-plus)
+
+Status: current for the plus branch. This document covers everything needed to
+go from a clean checkout to (a) the model-free constraint/parity stack, (b) the
+full GGML sampler with downloaded weights, and (c) the Python
+post-processing/export pipeline. It intentionally contains **no credentials**;
+download steps assume the user's own Hugging Face authentication where
+required.
+
+## 1. Prerequisites
+
+| Component | Minimum / tested version | Needed for |
+|---|---|---|
+| C++ compiler | GCC 13.3 / Clang 16+ (C++23) | C++ library, CLIs, tests |
+| CMake | 3.25 (tested 4.5.1) | all builds |
+| Ninja | 1.11 (tested 1.13.2) | recommended generator |
+| Git | any recent | checkout + ggml submodule |
+| Python | 3.10+ (tested 3.12.3) | Python post-processing/export stack and tests |
+| numpy | **1.24 – 1.x** (tested 1.26.4) | Python stack |
+| torch | 2.2 CPU (tested 2.2.0) | Python stack |
+| scipy | **≥ 1.14** (tested 1.14.1) | Python stack (MuJoCo export) |
+| einops | ≥ 0.7 (tested 0.8.2) | vendored motion-rep modules |
+| pybind11 | ≥ 2.10 (tested 3.1.0) | optional `MotionCorrection` extension |
+| Eigen3 | 3.4 (apt `libeigen3-dev`) | optional `MotionCorrection` extension |
+| bvhio (+PyGLM, SpatialTransform) | tested 1.5.4 | optional SOMA BVH export |
+| Vulkan loader/headers | optional | Vulkan backend (CPU-only hosts skip it) |
+
+**Python version pins are not cosmetic.** torch 2.2.0 CPU wheels are built
+against numpy 1.x: with numpy ≥ 2, `torch.from_numpy()` raises
+`TypeError: expected np.ndarray (got numpy.ndarray)`. The editable install
+declares `numpy>=1.24,<2` so a plain `pip install -e python/` cannot upgrade
+it. scipy must be ≥ 1.14 because vendored upstream
+`kimodo/exports/mujoco.py` calls
+`scipy.spatial.transform.Rotation.from_quat(..., scalar_first=True)`, an API
+added in 1.14 (upstream's `scipy>=1.10` is too loose). On aarch64 CPU hosts
+these are the wheels verified in
+[docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §5.
+
+## 2. GGML submodule (pinned commit, mirror recipe)
+
+The superproject pins GGML as a gitlink:
+
+```text
+path  = ggml
+url   = https://github.com/ggml-org/ggml.git
+commit= 8c63e70982c95ceb862e3a1073a2c1beef75d60a   (tree 0193983b8b3cfaf1c3355e270b4e508cd49ffc93)
+```
+
+Normal initialization:
+
+```sh
+git submodule update --init --recursive
+git -C ggml rev-parse HEAD    # must be 8c63e70982c95ceb862e3a1073a2c1beef75d60a
+```
+
+If `github.com` is unreachable or too slow, populate the **same commit** from a
+mirror. The superproject gitlink remains authoritative; do not edit
+`.gitmodules` or commit the mirror URL.
+
+```sh
+# a) clone a mirror without blobs, then check out the pinned commit
+git clone --filter=blob:none --no-checkout https://gitee.com/mirrors/ggml.git "$HOME/ggml-mirror"
+git -C "$HOME/ggml-mirror" checkout 8c63e70982c95ceb862e3a1073a2c1beef75d60a
+
+# b) wire it into the repository's submodule machinery
+mkdir -p .git/modules
+mv "$HOME/ggml-mirror/.git" .git/modules/ggml
+printf 'gitdir: ../.git/modules/ggml\n' > ggml/.git
+git -C ggml remote set-url origin https://github.com/ggml-org/ggml.git
+
+# c) verify path-for-path consistency with the pinned tree
+git submodule status ggml      # " 8c63e70982c95ceb862e3a1073a2c1beef75d60a ggml"
+git -C ggml rev-parse 'HEAD^{tree}'
+git status --porcelain ggml    # must be empty
+```
+
+If the mirror does not advertise the pinned commit, fetch it from any host that
+does (`git fetch <url> 8c63e70982c95ceb862e3a1073a2c1beef75d60a`) and repeat
+step (b). `KIMODO_GGML_SOURCE_DIR` (CMake cache variable) can point the build at
+a GGML source tree outside `ggml/` without touching the submodule.
+
+**Why the pin matters:** GGML is compiled into the runtime and its CMake
+options are forced by the superproject (`GGML_BUILD_TESTS=OFF`,
+`GGML_BUILD_EXAMPLES=OFF`, `GGML_NATIVE=OFF`, `GGML_VULKAN=${KIMODO_ENABLE_VULKAN}`,
+`GGML_BACKEND_DL=OFF`). Mixing GGML versions produces graph/layout mismatches
+that the parity tests will catch.
+
+## 3. C++ build
+
+### 3.1 CPU-only release build (recommended)
+
+```sh
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DKIMODO_ENABLE_VULKAN=OFF
+cmake --build build -j4
+```
+
+Artifacts: `build/libkimodo.a`, `build/libkimodo.so`, `build/kmd-generate`,
+`build/kmd-encode`, `build/kmd-inspect`, `build/kmd-quantize-text`,
+`build/kmd-pack-text`, `build/kmd-sample-*`,
+`build/src/constraint/kmd-constraint-dump`, plus the test executables.
+
+`KIMODO_ENABLE_VULKAN=OFF` is required on hosts without the Vulkan SDK/loader;
+the default is `ON`, but the Vulkan backend is only built when GGML provides the
+`ggml-vulkan` target.
+
+### 3.2 Presets
+
+```sh
+cmake --preset release && cmake --build --preset release
+cmake --preset debug   && cmake --build --preset debug
+cmake --preset asan-ubsan && cmake --build --preset asan-ubsan
+```
+
+Presets write to `build/<preset>/` inside the source tree (git-ignored).
+`fuzz` exists but requires Clang/libFuzzer and `KIMODO_BUILD_TESTS=OFF`.
+See `CMakePresets.json`.
+
+### 3.3 Constraint-only build (no GGML, no weights)
+
+`src/constraint/` is a pure C++23 module added **unconditionally** by the root
+`CMakeLists.txt`, before the `if(EXISTS ggml/CMakeLists.txt)` block. With an
+empty/absent `ggml` directory, this still configures and builds the constraint
+library, `kmd-constraint-dump`, `kmd-inspect`, the base `kimodo` library, and
+all weight-free tests:
+
+```sh
+cmake -S . -B build-constraint -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-constraint -j4 --target kmd-constraint-dump
+cmake --build build-constraint -j4
+ctest --test-dir build-constraint --output-on-failure
+```
+
+This is the recommended CI configuration for constraint/conditioning changes:
+no model downloads, no GPU, no text bundle.
+
+### 3.4 CMake options (cache variables)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `KIMODO_BUILD_TESTS` | `ON` | build/register tests |
+| `KIMODO_ENABLE_VULKAN` | `ON` | build the GGML Vulkan backend when GGML provides it |
+| `KIMODO_ENABLE_FUZZERS` | `OFF` | libFuzzer parser targets (Clang only) |
+| `KIMODO_GGML_SOURCE_DIR` | `<repo>/ggml` | GGML source tree |
+| `KIMODO_ROOT_PARITY_MODEL` | `models/kimodo-smplx-rp-v1-f32.gguf` | F32 motion GGUF used by weight-dependent parity tests |
+| `KIMODO_ROOT_PARITY_FIXTURE` | `fixtures/smplx-zero-embedding` | extracted reference fixture directory |
+| `KIMODO_LLM_TEXT_BUNDLE` | `generated/llm2vec-text-bundle` | native LLM2Vec text bundle (legacy component dir) |
+| `KIMODO_LLM_TEXT_FIXTURE` | `fixtures/llm2vec-real-prompt` | captured 8B text-encoder fixture |
+| `KIMODO_MULTIPROMPT_FIXTURE` | empty | optional extracted multi-prompt fixture directory (raw trajectory parity) |
+| `KIMODO_MULTIPROMPT_E2E_MODEL` | `models/kimodo-soma-rp-v1.1-f32.gguf` | SOMA f32 motion GGUF used by the gated multi-prompt E2E test (`KIMODO_ROOT_PARITY_MODEL` = SMPLX also enables its single-prompt regression leg) |
+
+## 4. aarch64 / ARM64 notes
+
+- CPU-only: configure with `-DKIMODO_ENABLE_VULKAN=OFF`; GGML detects ARM
+  NEON/FMA kernels at build time.
+- **MotionCorrection** (Python post-processing extension) is x86-SSE C++
+  upstream. The vendored copy adds an aarch64 branch:
+  `src/cpp/Math/SIMD.h` includes the MIT-licensed `sse2neon.h` (v1.9.1) and
+  defines the single missing AVX intrinsic `_mm_permutevar_ps`; the
+  `CMakeLists.txt` uses `-Wall -Wextra -O3` instead of `-msse4.1 -mavx` on
+  aarch64. The extension builds, imports and passes upstream `run_test.py` on
+  the verified aarch64 host. See
+  [python/MotionCorrection/AARCH64.md](../python/MotionCorrection/AARCH64.md)
+  and [docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §3.6–3.8.
+- The native `MotionCorrection` build needs Eigen 3.4
+  (`apt-get install -y libeigen3-dev`) and pybind11.
+
+## 5. Python environment and optional dependencies
+
+```sh
+# required: vendored upstream post-processing stack + kimodo_plus bridge
+pip install -e python/
+
+# optional: C++ motion correction (post-processing); also installable from its dir
+pip install -e python/MotionCorrection
+
+# optional: BVH export/import
+pip install bvhio
+```
+
+- Installed console scripts: `kimodo-plus-generate`, `kimodo-plus-convert`
+  (plus the vendored `kimodo_convert`).
+- Assets resolve from `<repo>/assets` automatically; override with
+  `KIMODO_ASSETS_DIR=/path/to/assets`.
+- Verification:
+  `python -c "from kimodo.skeleton import build_skeleton; print(build_skeleton(30).nbjoints)"`
+  → `30`.
+- Without the `MotionCorrection` extension, `post_process_motion()` raises the
+  upstream `RuntimeError`; pass `--no-postprocess` (or use the library check
+  `kimodo_plus.motion.postprocess_available()`) to run inverse+exports only.
+- Without `bvhio`, BVH export is unavailable; NPZ/AMASS/CSV still work.
+
+## 6. Running tests
+
+### 6.1 Weight-free (always runnable)
+
+A bare `ctest` also runs the weight-dependent fixture tests below, and those
+fail on a checkout without downloaded GGUFs/fixtures. Use the model-free filter
+for a clean checkout:
+
+```sh
+ctest --test-dir build --output-on-failure -R 'constraint|integration'
+# plus the baseline model-free unit tests:
+ctest --test-dir build --output-on-failure -R 'diffusion|converter|quantization'
+```
+
+Weight-free coverage:
+
+| Group | ctest names |
+|---|---|
+| Constraint module (pure C++) | `kimodo-constraint-math-test`, `kimodo-constraint-skeleton-test`, `kimodo-constraint-fk-test`, `kimodo-constraint-json-test`, `kimodo-constraint-conditioning-test`, `kimodo-constraint-conditioning-golden-test`, `kimodo-constraint-dump-test` |
+| Sampler/CFG/padding/feature contract | `kimodo-integration-cfg-test`, `kimodo-integration-schedule-test`, `kimodo-integration-padding-test`, `kimodo-integration-features-json-test`, `kimodo-integration-gguf-metadata-test`, `kimodo-integration-capi-features-test`, `kimodo-integration-constraint-features-test`, `kimodo-integration-cli-constraint-test`, `kimodo-integration-sequence-test` (T8b transition-blend alpha math) |
+| CLI argument/CFG rules | `kimodo-integration-cli-help-test`, `kimodo-integration-cli-bad-cfg-type-test`, `kimodo-integration-cli-nocfg-weights-test`, `kimodo-integration-cli-separated-single-weight-test`, `kimodo-integration-cli-multiprompt-help-test`, `kimodo-integration-cli-multiprompt-frames-test`, `kimodo-integration-cli-multiprompt-observed-test`, `kimodo-integration-cli-multiprompt-noise-test`, `kimodo-integration-cli-multiprompt-promptsfile-mix-test`, `kimodo-integration-cli-multiprompt-embedding-mix-test` |
+| Baseline unit tests | `kimodo-diffusion-test`, `kimodo-converter-test`, `kimodo-quantization-metrics-test` |
+
+The integration tests are compiled with `-UNDEBUG` so `assert()` stays active in
+Release builds.
+
+### 6.2 Weight-dependent (need local artifacts)
+
+These are registered only when the corresponding CMake paths exist and the GGML
+backend is built:
+
+| Test(s) | Requires |
+|---|---|
+| `kimodo-llm-text-session-cpu` (and `-vulkan`) | `KIMODO_LLM_TEXT_BUNDLE` + `KIMODO_LLM_TEXT_FIXTURE` |
+| `kimodo-root-parity`, `kimodo-body-parity`, `kimodo-fixture-sampler-parity`, `kimodo-denoiser-runtime-{root,body,full}`, `kimodo-decode-test`, `kimodo-generate-smoke` | `KIMODO_ROOT_PARITY_MODEL` + `KIMODO_ROOT_PARITY_FIXTURE` |
+| `kimodo-ggml-weights-test`, `kimodo-capi-test` | `KIMODO_ROOT_PARITY_MODEL` (+ `KIMODO_LLM_TEXT_BUNDLE` for `kimodo-capi-test`) |
+| `kimodo-multiprompt-fixture-parity` | `KIMODO_MULTIPROMPT_FIXTURE` |
+| `kimodo-integration-multiprompt-e2e` | `KIMODO_MULTIPROMPT_E2E_MODEL` (SOMA); optional `KIMODO_ROOT_PARITY_MODEL` (SMPLX) for the single-prompt regression leg; skips (ctest SKIP) when SOMA is missing. Real run (5 CLI generations incl. the single-prompt regression) takes ~90-140 s CPU under load and needs ~2 GB RAM |
+| `kimodo-llm-{tokenizer,layer,final-norm,embedding}-parity` | text bundle + captured 8B fixtures (not feasible on a CPU-only ≤ 11 GB RAM host; needs a larger-memory/GPU CI machine) |
+
+```sh
+# debug build keeps assert() enabled for the fixture-based tests
+cmake -S . -B build-debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DKIMODO_ENABLE_VULKAN=OFF \
+  -DKIMODO_ROOT_PARITY_MODEL=/abs/path/kimodo-smplx-rp-v1-f32.gguf \
+  -DKIMODO_ROOT_PARITY_FIXTURE=/abs/path/fixtures/smplx-zero-embedding
+cmake --build build-debug -j4
+ctest --test-dir build-debug --output-on-failure
+```
+
+### 6.3 Parity harness (C++ vs upstream Python)
+
+Needs no GGUF weights and no GGML rebuild — it builds only
+`kmd-constraint-dump` (or accepts a prebuilt one):
+
+```sh
+tests/parity/run_parity.sh                        # one command: build + run + REPORT.md
+tests/parity/run_parity.sh --regen                # force reference regeneration
+PARITY_SKIP_BUILD=1 KMD_CONSTRAINT_DUMP=/path/to/kmd-constraint-dump tests/parity/run_parity.sh
+```
+
+The generated report is `tests/parity/REPORT.md`; machine-readable results are
+in `tests/parity/out/results.json`. See `tests/parity/README.md`.
+
+### 6.4 Python tests
+
+```sh
+python -m pytest python/tests -q          # vendored stack + bridge tests
+python python/tests/run_all.py            # same without pytest
+python python/tests/evidence.py           # numeric evidence report
+```
+
+## 7. Model and weight downloads
+
+GGUF weights are published by the LocalAI team on Hugging Face under
+`LocalAI-io`:
+
+- text encoder: `LocalAI-io/Llama-3-Kimodo-GGML` (monolithic quantizations +
+  `tokenizer.gguf`);
+- motion models: `Kimodo-SOMA-RP-v1.1-GGML`, `Kimodo-SOMA-SEED-v1.1-GGML`,
+  `Kimodo-G1-RP-v1-GGML`, `Kimodo-G1-SEED-v1-GGML`.
+
+```sh
+scripts/download_gguf_weights.sh --output "$PWD" \
+  --model soma-rp-v1.1 --model g1-rp-v1            # add all four if wanted
+# other text levels: --text-quantization bf16|q8_0|q6_k|q5_k|q4_k|q4_k_m
+# embedding-only workflow: --motion-only
+```
+
+The script verifies each published `MANIFEST.json` and SHA-256 hashes before
+installing files. When `huggingface.co` is blocked, set
+`HF_ENDPOINT=https://hf-mirror.com` (the Hugging Face CLI and script honour the
+environment variable); no tokens are needed for the public redistributable
+repositories.
+
+For the **SMPLX** checkpoint (NVIDIA internal-R&D terms):
+`LocalAI-io/Kimodo-SMPLX-RP-v1-GGML` intentionally contains no weights
+(derivative redistribution is prohibited), so take the checkpoint from NVIDIA's
+gated repository under its terms and convert it locally with the existing
+conversion tooling (`scripts/convert_motion_to_gguf.py`); do not commit
+weights or converted derivatives.
+
+The baseline regression fixtures used by the weight-dependent C++ tests are
+generated from the upstream PyTorch reference implementation and are **not**
+checked in (`KIMODO_ROOT_PARITY_FIXTURE`, `KIMODO_LLM_TEXT_FIXTURE`); see
+`reference/README.md` for the capture procedure and
+[docs/PLAN.md](PLAN.md) for the current fixture-generation status.
+
+## 8. Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `TypeError: expected np.ndarray (got numpy.ndarray)` from `torch.from_numpy` | numpy ≥ 2 installed. `pip install 'numpy<2'` (torch 2.2 CPU requires numpy 1.x). |
+| `TypeError`/`AttributeError` in `Rotation.from_quat(..., scalar_first=True)` | scipy < 1.14. Upgrade: `pip install 'scipy>=1.14'`. |
+| `c++: error: unrecognized command-line option '-msse4.1'` / `<immintrin.h> not found` | building upstream/unpatched MotionCorrection on aarch64. Use the vendored copy (already carries the sse2neon shim) or see `python/MotionCorrection/AARCH64.md`. |
+| `torch.compiler has no attribute is_compiling` on torch < 2.3 | use the vendored `kimodo/motion_rep/stats.py` (one-line fallback) — do not run upstream's unpatched file on torch 2.2. |
+| Configure fails / GGML targets missing | `ggml/` is empty: run `git submodule update --init --recursive` or the mirror recipe in §2. The constraint-only build intentionally works without it. |
+| `RuntimeError` from `post_process_motion` | `motion_correction` extension not installed. `pip install -e python/MotionCorrection` or pass `--no-postprocess`. |
+| BVH export fails | `bvhio` not installed (`pip install bvhio`); NPZ/AMASS/CSV exports are unaffected. |
+| `kmd-generate: unknown option` | the plus flags exist only on the plus branch — rebuild `kmd-generate`; check `kmd-generate --help`. |
+| OOM while loading the text encoder | the 8B Q8_0 monolith needs ~9 GB. Use a smaller quantization (`q4_k_m`), the embedding path (`--embedding`), or a machine with more RAM (see `KIMODO_TEXT_LAYER_CHUNK` / `KIMODO_TEXT_RESIDENT_LIMIT_MIB` for the demo). |
+
+## 9. Reproducibility notes
+
+- The C++ skeleton tables are generated from the vendored upstream assets by
+  `tools/gen_skeleton_data.py`; the generated `skeleton_data_gen.inc` is checked
+  in, so builds do not require Python.
+- The parity goldens (`tests/constraint/data/`, `tests/parity/out/reference/`)
+  are generated by `tools/gen_fk_golden.py`, `tools/gen_conditioning_golden.py`
+  and `tests/parity/gen_reference.py` from the vendored upstream code; their
+  provenance hashes are listed in [docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md)
+  Appendix E and in [docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §5.
+- Vendored file hashes can be re-checked with
+  `sha256sum -c python/VENDOR_MANIFEST.sha256` (from `python/`).

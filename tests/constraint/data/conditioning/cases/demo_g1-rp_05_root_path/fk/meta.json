@@ -1,0 +1,17 @@
+{
+  "format": "kimodo-constraint-fk-dump-v1",
+  "skeleton": "g1skel34",
+  "joints": 34,
+  "constraints": [
+    {
+      "index": 0,
+      "type": "root2d",
+      "frames": 181,
+      "has_fk": false,
+      "files": [
+        "frame_indices.i32",
+        "smooth_root_2d.f32"
+      ]
+    }
+  ]
+}

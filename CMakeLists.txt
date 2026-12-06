@@ -24,6 +24,12 @@ if(MSVC)
 else()
   target_compile_options(kimodo PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 endif()
+# Constraint-conditioning module: pure C++23, no GGML. Added unconditionally so
+# it configures and builds on checkouts where the ggml submodule is empty.
+add_subdirectory(src/constraint)
+# T8: constraint-conditioned generation lives in the kimodo integration layer
+# (model.cpp) and consumes the pure constraint module.
+target_link_libraries(kimodo PRIVATE kimodo_constraint)
 if(EXISTS "${KIMODO_GGML_SOURCE_DIR}/CMakeLists.txt")
   # GGML is a pinned submodule: portable outside Nix, patchable, and kept
   # current independently of a distribution package.
@@ -110,6 +116,8 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   target_include_directories(kimodo-diffusion-test PRIVATE src)
   target_link_libraries(kimodo-diffusion-test PRIVATE kimodo)
   add_test(NAME kimodo-diffusion-test COMMAND kimodo-diffusion-test)
+  # T8 integration unit tests (pure C++; no GGML weights required).
+  add_subdirectory(tests/integration)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME kimodo-converter-test

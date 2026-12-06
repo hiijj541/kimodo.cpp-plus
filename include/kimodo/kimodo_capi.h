@@ -105,6 +105,113 @@ KIMODO_API int kimodo_motion_joints(const kimodo_motion *motion);
 KIMODO_API const float *kimodo_motion_local_rotations_xyzw(const kimodo_motion *motion);
 KIMODO_API const float *kimodo_motion_root_positions(const kimodo_motion *motion);
 
+/* ------------------------------------------------------------------------
+ * kimodo.cpp-plus T8 additions.  Purely additive: the ABI version above and
+ * every existing struct/function keep their v1 layout and semantics.
+ * ------------------------------------------------------------------------ */
+
+/* Upstream kimodo/model/cfg.py CFG_TYPES. */
+typedef enum kimodo_cfg_type {
+    KIMODO_CFG_NOCFG = 0,
+    KIMODO_CFG_REGULAR = 1,
+    KIMODO_CFG_SEPARATED = 2,
+} kimodo_cfg_type;
+
+/* Parameters for the raw-feature generation entry points.  All pointers stay
+ * owned by the caller and are only read during the call. */
+typedef struct kimodo_feature_options {
+    uint32_t size;              /* caller sets sizeof(kimodo_feature_options) */
+    uint64_t seed;
+    uint32_t frames;            /* per-sample length unless num_frames is set */
+    uint32_t diffusion_steps;
+    uint32_t num_samples;       /* ignored when num_frames is set */
+    kimodo_cfg_type cfg_type;
+    float text_cfg_weight;
+    float constraint_cfg_weight;
+    float first_heading_angle;
+    uint32_t has_first_heading_angle; /* nonzero: use first_heading_angle */
+    const uint32_t *num_frames;       /* optional [num_frames_count] */
+    uint32_t num_frames_count;
+    const char *constraints_json;     /* optional NUL-terminated JSON document */
+    const float *initial_noise;       /* optional [num_samples, max_frames, motion_dim] */
+    uint32_t initial_noise_values;
+    /* Externally built normalized condition (spec sections 7 and 9.4).
+     * observed and observed_mask must be supplied together; condition_values is
+     * num_samples * max_frames * motion_dim.  first_heading is optional [num_samples]. */
+    const float *observed;
+    const float *observed_mask;
+    uint32_t condition_values;
+    const float *first_heading;
+    uint32_t first_heading_count;
+} kimodo_feature_options;
+
+/* Owning batch of UNNORMALIZED motion-representation features [B,T,D]. */
+typedef struct kimodo_motion_features kimodo_motion_features;
+
+/* Embedding- and text-conditioned batched generation (CFG type/weights,
+ * first-heading angle, per-sample frames, constraints JSON, deterministic
+ * noise and externally built conditions are all read from options).
+ *
+ * kimodo_generate_features lends exactly ONE embedding; it is shared by every
+ * sample of the resolved batch (batch = num_frames_count when options->num_frames
+ * is set, otherwise max(1, options->num_samples)).  Per-sample embeddings are
+ * not part of ABI v1. */
+KIMODO_API kimodo_motion_features *kimodo_generate_features(
+    kimodo_model *model,
+    const kimodo_embedding *embedding,
+    const kimodo_feature_options *options,
+    char *err,
+    int err_len);
+KIMODO_API kimodo_motion_features *kimodo_generate_text_features(
+    kimodo_model *model,
+    const char *prompt,
+    const kimodo_feature_options *options,
+    char *err,
+    int err_len);
+/* Constraint-conditioned generation: requires options->constraints_json
+ * (non-empty).  options->size is validated first, so a wrong-size struct always
+ * reports "invalid kimodo_feature_options" instead of a constraints_json error.
+ * Otherwise equivalent to kimodo_generate_features. */
+KIMODO_API kimodo_motion_features *kimodo_generate_constraints(
+    kimodo_model *model,
+    const kimodo_embedding *embedding,
+    const kimodo_feature_options *options,
+    char *err,
+    int err_len);
+
+KIMODO_API void kimodo_motion_features_free(kimodo_motion_features *features);
+KIMODO_API int kimodo_motion_features_num_samples(const kimodo_motion_features *features);
+/* Valid frame count of the FIRST sample (0 for a null handle).  Equivalent to
+ * kimodo_motion_features_sample_frames(features, 0) for a non-empty batch;
+ * use max_frames() for the padded batch extent and sample_frames(i) for the
+ * per-sample counts. */
+KIMODO_API int kimodo_motion_features_frames(const kimodo_motion_features *features);
+/* Padded batch extent max(frames[i]); the data buffer is
+ * [num_samples, max_frames, motion_dim]. */
+KIMODO_API int kimodo_motion_features_max_frames(const kimodo_motion_features *features);
+KIMODO_API int kimodo_motion_features_motion_dim(const kimodo_motion_features *features);
+/* Per-sample valid frame count; -1 on invalid input. */
+KIMODO_API int kimodo_motion_features_sample_frames(const kimodo_motion_features *features,
+                                                    int sample);
+/* Borrowed row-major [num_samples, max_frames, motion_dim] buffer. */
+KIMODO_API const float *kimodo_motion_features_data(const kimodo_motion_features *features);
+/* Renormalize + decode one sample into the legacy local-quaternion/root output. */
+KIMODO_API kimodo_motion *kimodo_motion_from_features(
+    kimodo_model *model,
+    const kimodo_motion_features *features,
+    uint32_t sample,
+    char *err,
+    int err_len);
+
+/* Model metadata validated at load time. */
+KIMODO_API int kimodo_model_motion_dim(const kimodo_model *model);
+KIMODO_API int kimodo_model_joints(const kimodo_model *model);
+KIMODO_API const char *kimodo_model_skeleton(const kimodo_model *model);
+
+KIMODO_API const char *kimodo_cfg_type_name(kimodo_cfg_type type);
+/* Returns a kimodo_cfg_type or -1 for an unknown name. */
+KIMODO_API int kimodo_cfg_type_parse(const char *name);
+
 #ifdef __cplusplus
 }
 #endif

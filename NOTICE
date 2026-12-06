@@ -1,7 +1,38 @@
-kimodo.cpp
+kimodo.cpp-plus
+
+This project is derived from kimodo.cpp and adds a port of NVIDIA Kimodo's
+constraint-conditioning stack plus the vendored upstream post-processing stack.
+
+kimodo.cpp copyright the LocalAI authors.
+https://github.com/localai-org/kimodo.cpp
+
+Portions of this project are derived from NVIDIA Kimodo
+(https://github.com/nv-tlabs/kimodo), Copyright (c) 2026 NVIDIA CORPORATION &
+AFFILIATES, licensed under the Apache License, Version 2.0. The vendored
+Python post-processing/export subset (python/kimodo, python/MotionCorrection)
+and the vendored skeleton/demo assets (assets/) retain the upstream
+SPDX/Apache-2.0 headers. See docs/PARITY_VENDOR_LOG.md for the complete
+vendoring audit trail and assets/README.md for asset provenance.
 
 This project uses ggml, Copyright the ggml authors:
 https://github.com/ggml-org/ggml
 
+This project uses nlohmann/json, Copyright (c) 2013-2023 Niels Lohmann,
+licensed under the MIT License:
+https://github.com/nlohmann/json
+
+The aarch64 portability header
+python/MotionCorrection/src/cpp/Math/sse2neon.h is sse2neon
+(https://github.com/DLTcollab/sse2neon), Copyright (c) 2015-2026 SSE2NEON
+Contributors, licensed under the MIT License (license text retained in the
+file header).
+
 The demo displays the LocalAI logo from the LocalAI project:
 https://github.com/mudler/LocalAI
+
+Model checkpoints are not redistributed by this repository. See the "License"
+section of README.md for the per-checkpoint terms; the text encoder bundle
+retains Meta Llama 3 terms. The upstream Kimodo repository's ATTRIBUTIONS.md
+additionally credits LLM2Vec (MIT) and the Unitree G1 MuJoCo model lineage
+(BSD-3-Clause); those notices are retained with the corresponding vendored
+files (assets/skeletons/g1skel34/xml/g1.xml).

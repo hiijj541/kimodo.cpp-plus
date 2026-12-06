@@ -3,7 +3,9 @@
 #include "skeleton.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace kimodo::detail {
@@ -15,7 +17,7 @@ mat cont6(const float*x){double a[3]={x[0],x[1],x[2]},n=std::sqrt(a[0]*a[0]+a[1]
 void rotate(const mat&m,const std::array<float,3>&x,float*o){for(int i=0;i<3;++i)o[i]=static_cast<float>(m.v[i*3]*x[0]+m.v[i*3+1]*x[1]+m.v[i*3+2]*x[2]);}
 
 // Reconstruct the full-body/end-effector condition used by upstream
-// `_multiprompt`, generalized over the three released skeleton layouts.
+// _multiprompt, generalized over the three released skeleton layouts.
 float condition_row(const float *raw, const skeleton_spec &s, float *value) {
     const size_t D=s.motion_dim(),J=s.joints(),rotation_begin=5+3*J;
     std::copy_n(raw,D,value);
@@ -32,7 +34,22 @@ float condition_row(const float *raw, const skeleton_spec &s, float *value) {
     for(unsigned joint:s.end_effectors)for(int d=0;d<6;++d)value[rotation_begin+joint*6+static_cast<size_t>(d)]=static_cast<float>(global[joint].v[(d%3)*3+d/3]);
     return angle;
 }
+
+// Validate one sampled sequence segment before any graph work.
+std::expected<void, std::string> validate_segment(const sampled_sequence_segment &segment) {
+    if (segment.frames < 2 || segment.frames > 300)
+        return std::unexpected("each sequence segment must have 2..300 frames");
+    if (segment.embedding.size() != 4096)
+        return std::unexpected("sequence segment embedding must contain 4096 values");
+    if (!segment.observed.empty() || !segment.observed_mask.empty()) {
+        if (segment.observed.empty() || segment.observed_mask.empty())
+            return std::unexpected("sequence segment observed and observed_mask must be supplied together");
+        if (segment.observed.size() != segment.observed_mask.size())
+            return std::unexpected("sequence segment observed and observed_mask dimensions differ");
+    }
+    return {};
 }
+} // namespace
 
 std::expected<sequence_transition, std::string> prepare_sequence_transition(
     const ggml_motion_weights &weights, std::span<const float> previous,
@@ -56,17 +73,92 @@ std::expected<sequence_transition, std::string> prepare_sequence_transition(
 
 std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise(
     const ggml_motion_weights &weights, std::span<const sampled_sequence_segment> segments,
-    unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight) {
+    unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
+    cfg_type mode, float first_heading_angle) {
     const size_t D=weights.motion_dim(),body=D-5;
     if(segments.empty()||!transition_frames||!D)return std::unexpected("sequence requires segments and a transition");
+    if(!std::isfinite(first_heading_angle))return std::unexpected("sequence first heading angle must be finite");
     auto gm=weights.f32_values("stats.global_root.mean"),gs=weights.f32_values("stats.global_root.std");
     auto bm=weights.f32_values("stats.body.mean"),bs=weights.f32_values("stats.body.std");
     if(!gm||!gs||!bm||!bs||gm->size()!=5||gs->size()!=5||bm->size()!=body||bs->size()!=body)return std::unexpected("motion GGUF lacks compatible motion statistics");
     auto scale=[](float stddev){return std::sqrt(stddev*stddev+1.e-5F);};
     auto unnormalize=[&](std::vector<float>&motion){for(size_t row=0;row<motion.size()/D;++row){auto*v=motion.data()+row*D;for(size_t d=0;d<5;++d)v[d]=v[d]*scale((*gs)[d])+(*gm)[d];for(size_t d=0;d<body;++d)v[5+d]=v[5+d]*scale((*bs)[d])+(*bm)[d];}};
     auto normalize=[&](std::vector<float>&motion){for(size_t row=0;row<motion.size()/D;++row){auto*v=motion.data()+row*D;for(size_t d=0;d<5;++d)v[d]=(v[d]-(*gm)[d])/scale((*gs)[d]);for(size_t d=0;d<body;++d)v[5+d]=(v[5+d]-(*bm)[d])/scale((*bs)[d]);}};
+    auto sample_conditioned=[&](const sampled_sequence_segment &segment, std::span<const float> observed,
+                                std::span<const float> mask, float heading, std::size_t frames)
+        -> std::expected<std::vector<float>, std::string> {
+        const std::array<float,1> headings{heading};
+        return sample_motion_from_noise_conditioned_batch(weights, segment.initial_noise,
+            segment.embedding, observed, mask, headings, {}, 1, frames, steps, mode,
+            text_weight, constraint_weight);
+    };
     std::vector<float> joined,previous;
-    for(size_t index=0;index<segments.size();++index){const auto&segment=segments[index];const size_t sampled_frames=segment.frames+(index?transition_frames:0);if(segment.frames<2||segment.embedding.size()!=4096||segment.initial_noise.size()!=sampled_frames*D)return std::unexpected("invalid sampled sequence segment");std::vector<float>current;if(!index){auto sampled=sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight);if(!sampled)return std::unexpected(sampled.error());current=std::move(*sampled);unnormalize(current);}else{const size_t overlap=transition_frames;if(overlap>=segment.frames||previous.size()<overlap*D)return std::unexpected("transition must be shorter than every following segment");auto transition=prepare_sequence_transition(weights,previous,segment.frames,transition_frames);if(!transition)return std::unexpected(transition.error());const float origin_x=transition->origin_x,origin_z=transition->origin_z;normalize(transition->observed);auto sampled=sample_motion_from_noise_conditioned(weights,segment.initial_noise,segment.embedding,transition->observed,transition->observed_mask,transition->first_heading,sampled_frames,steps,text_weight,constraint_weight);if(!sampled)return std::unexpected(sampled.error());current=std::move(*sampled);unnormalize(current);for(size_t frame=0;frame<sampled_frames;++frame){auto*row=current.data()+frame*D;row[0]+=origin_x;row[2]+=origin_z;}const size_t start=joined.size()-overlap*D;for(size_t frame=0;frame<overlap;++frame){const float alpha=overlap==1?.5F:1.F-float(frame)/float(overlap-1);for(size_t d=0;d<D;++d)joined[start+frame*D+d]=alpha*joined[start+frame*D+d]+(1.F-alpha)*current[frame*D+d];}joined.insert(joined.end(),current.begin()+static_cast<std::ptrdiff_t>(overlap*D),current.end());}if(!index)joined=current;previous=std::move(current);}
+    for(size_t index=0;index<segments.size();++index){
+        const auto&segment=segments[index];
+        if(auto valid=validate_segment(segment); !valid)return std::unexpected(valid.error());
+        const size_t sampled_frames=segment.frames+(index?transition_frames:0);
+        if(segment.initial_noise.size()!=sampled_frames*D)return std::unexpected("invalid sampled sequence segment");
+        const bool has_user=!segment.observed.empty();
+        if(has_user&&segment.observed.size()!=segment.frames*D)return std::unexpected("sequence segment condition dimensions do not match its frame count");
+        std::vector<float>current;
+        if(!index){
+            if(!has_user&&mode==cfg_type::separated&&first_heading_angle==0.f){
+                // Preserve the byte-identical legacy unconstrained path.
+                auto sampled=sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight);
+                if(!sampled)return std::unexpected(sampled.error());
+                current=std::move(*sampled);
+                unnormalize(current);
+            }else{
+                std::vector<float> observed(sampled_frames*D,0.f),mask(sampled_frames*D,0.f);
+                if(has_user){std::copy(segment.observed.begin(),segment.observed.end(),observed.begin());std::copy(segment.observed_mask.begin(),segment.observed_mask.end(),mask.begin());}
+                normalize(observed);
+                auto sampled=sample_conditioned(segment,observed,mask,first_heading_angle,sampled_frames);
+                if(!sampled)return std::unexpected(sampled.error());
+                current=std::move(*sampled);
+                unnormalize(current);
+            }
+            joined=current;
+        }else{
+            const size_t overlap=transition_frames;
+            if(overlap>=segment.frames||previous.size()<overlap*D)return std::unexpected("transition must be shorter than every following segment");
+            auto transition=prepare_sequence_transition(weights,previous,segment.frames,transition_frames);
+            if(!transition)return std::unexpected(transition.error());
+            const float origin_x=transition->origin_x,origin_z=transition->origin_z;
+            std::vector<float> observed((overlap+segment.frames)*D,0.f),mask((overlap+segment.frames)*D,0.f);
+            std::copy(transition->observed.begin(),transition->observed.end(),observed.begin());
+            std::copy(transition->observed_mask.begin(),transition->observed_mask.end(),mask.begin());
+            if(has_user){
+                for(size_t frame=0;frame<segment.frames;++frame){
+                    const size_t destination=(overlap+frame)*D;
+                    std::memcpy(observed.data()+destination,segment.observed.data()+frame*D,D*sizeof(float));
+                    std::memcpy(mask.data()+destination,segment.observed_mask.data()+frame*D,D*sizeof(float));
+                }
+                // Upstream translate_2d(observed_motion, -last_smooth_root_2d)
+                // rebases the whole condition; the transition prefix is already
+                // rebased by prepare_sequence_transition.  Then the dummy
+                // values moved into unwritten cells are cleared with
+                // observed_motion *= motion_mask.
+                for(size_t frame=overlap;frame<overlap+segment.frames;++frame){
+                    auto*row=observed.data()+frame*D;
+                    row[0]-=origin_x;row[2]-=origin_z;
+                }
+                for(size_t i=0;i<observed.size();++i)observed[i]*=mask[i];
+            }
+            normalize(observed);
+            auto sampled=sample_conditioned(segment,observed,mask,transition->first_heading,sampled_frames);
+            if(!sampled)return std::unexpected(sampled.error());
+            current=std::move(*sampled);
+            unnormalize(current);
+            for(size_t frame=0;frame<sampled_frames;++frame){auto*row=current.data()+frame*D;row[0]+=origin_x;row[2]+=origin_z;}
+            const size_t start=joined.size()-overlap*D;
+            for(size_t frame=0;frame<overlap;++frame){
+                const float alpha=sequence_transition_alpha(frame,overlap);
+                for(size_t d=0;d<D;++d)joined[start+frame*D+d]=alpha*joined[start+frame*D+d]+(1.F-alpha)*current[frame*D+d];
+            }
+            joined.insert(joined.end(),current.begin()+static_cast<std::ptrdiff_t>(overlap*D),current.end());
+        }
+        previous=std::move(current);
+    }
     return joined;
 }
 } // namespace kimodo::detail

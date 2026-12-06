@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <fstream>
 #include <limits>
 #include <string>
@@ -57,6 +58,20 @@ std::expected<gguf_file, std::string> read_gguf_header(std::string_view path) {
             std::uint64_t value = 0;
             if (!read(in, value)) return std::unexpected("truncated GGUF integer metadata");
             result.uints.emplace(std::move(key), value);
+        } else if (type == 6) {
+            // GGUF scalar FLOAT32 (e.g. kimodo.normalization_epsilon).  GGUF is
+            // a little-endian format; hosts in scope are little-endian, which
+            // is the same assumption the existing integer reads make.
+            std::uint32_t bits = 0;
+            if (!read(in, bits)) return std::unexpected("truncated GGUF F32 metadata");
+            float value = 0.F;
+            std::memcpy(&value, &bits, sizeof(value));
+            result.floats.emplace(std::move(key), value);
+        } else if (type == 7) {
+            // GGUF scalar BOOL (1 byte).
+            std::uint8_t value = 0;
+            if (!read(in, value)) return std::unexpected("truncated GGUF bool metadata");
+            result.bools.emplace(std::move(key), value != 0);
         } else if (type == 9) {
             return std::unexpected("GGUF array metadata is not accepted by the minimal loader");
         } else if (!skip(in, type)) {

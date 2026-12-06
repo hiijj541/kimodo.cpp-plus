@@ -92,5 +92,5 @@ count and reports every iteration:
 ```sh
 KIMODO_BACKEND=vulkan KIMODO_TEXT_LAYER_CHUNK=32 KIMODO_PROFILE=1 \
   build/debug/kmd-encode generated/llm2vec-text-q8_0 \
-  benchmarks/quantization/prompts/seed-train/03-jump.txt /tmp/jump.f32 3
+  benchmarks/quantization/prompts/seed-train/03-jump.txt out/jump.f32 3
 ```

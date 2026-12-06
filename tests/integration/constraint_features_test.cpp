@@ -1,0 +1,222 @@
+// Phase 2 integration test: the model-level constraint-conditioned generation
+// surface (spec 9.4) wired to the T5 conditioning module.
+//
+// Uses the synthetic motion GGUF (with real normalization-statistics tensors)
+// so the whole condition-building path is exercised without the ~1 GB release
+// weights:
+//   model::build_constraint_condition -> model statistics -> T5
+//   build_constraint_condition(..., to_normalize=true) -> normalized
+//   observed/mask batch shared across num_samples.
+// The DDIM sampling itself is weight-shape dependent and covered by the
+// weight-dependent parity suite (T11).
+
+#include "synthetic_model.hpp"
+
+#include <kimodo/kimodo.hpp>
+
+#include "constraint/conditioning.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+const char *root2d_json =
+    "[{\"type\": \"root2d\", "
+    "\"frame_indices\": [0, 2], "
+    "\"smooth_root_2d\": [[0.0, 0.0], [1.0, 2.0]]}]";
+
+std::vector<float> combined_mean(const kimodo::motion_stats &stats, unsigned motion_dim) {
+    std::vector<float> mean(motion_dim);
+    std::copy_n(stats.global_root_mean.begin(), 5, mean.begin());
+    std::copy_n(stats.body_mean.begin(), motion_dim - 5, mean.begin() + 5);
+    return mean;
+}
+std::vector<float> combined_std(const kimodo::motion_stats &stats, unsigned motion_dim) {
+    std::vector<float> stddev(motion_dim);
+    std::copy_n(stats.global_root_std.begin(), 5, stddev.begin());
+    std::copy_n(stats.body_std.begin(), motion_dim - 5, stddev.begin() + 5);
+    return stddev;
+}
+} // namespace
+
+int main() {
+    const auto expected_stats = kimodo_test::default_synthetic_stats();
+    const auto path = kimodo_test::write_synthetic_motion_gguf(
+        "kimodo-constraint-features-test.gguf", kimodo_test::metadata_defaults(),
+        &expected_stats);
+    auto loaded = kimodo::model::load(path.string());
+    assert(loaded);
+    auto model = std::move(*loaded);
+    const unsigned motion_dim = model->info().motion_dim;
+    assert(motion_dim == 273);
+
+    // 1. Statistics come from the GGUF stats tensors.
+    auto stats = model->motion_statistics();
+    assert(stats);
+    assert(stats->global_root_mean == expected_stats.global_mean);
+    assert(stats->global_root_std == expected_stats.global_std);
+    assert(stats->local_root_mean == expected_stats.local_mean);
+    assert(stats->local_root_std == expected_stats.local_std);
+    assert(stats->body_mean == expected_stats.body_mean);
+    assert(stats->body_std == expected_stats.body_std);
+
+    // 2. Constraint conditions are built with the T5 module and emitted in
+    // normalized feature space, shared across the requested sample batch.
+    constexpr unsigned frames = 5;
+    constexpr unsigned samples = 3;
+    auto condition = model->build_constraint_condition(root2d_json, frames, samples);
+    assert(condition);
+    const auto values = static_cast<std::size_t>(frames) * motion_dim;
+    assert(condition->frames.size() == samples);
+    for (unsigned sample = 0; sample < samples; ++sample)
+        assert(condition->frames[sample] == frames);
+    assert(condition->observed.size() == values * samples);
+    assert(condition->mask.size() == values * samples);
+    const auto mean = combined_mean(*stats, motion_dim);
+    const auto stddev = combined_std(*stats, motion_dim);
+    auto direct = kimodo::detail::build_constraint_condition(
+        model->info().gguf_skeleton, mean, stddev, root2d_json, frames,
+        /*to_normalize=*/true);
+    assert(direct && direct->normalized);
+    assert(direct->frames == frames && direct->motion_dim == motion_dim);
+    for (std::size_t i = 0; i < values; ++i) {
+        assert(condition->observed[i] == direct->observed[i]);
+        assert(condition->mask[i] == direct->mask[i]);
+    }
+    for (unsigned sample = 1; sample < samples; ++sample) {
+        assert(std::memcmp(condition->observed.data() + sample * values,
+                           condition->observed.data(), values * sizeof(float)) == 0);
+        assert(std::memcmp(condition->mask.data() + sample * values,
+                           condition->mask.data(), values * sizeof(float)) == 0);
+    }
+    // The root2d constraint must set the smooth-root/root-y columns and leave
+    // the rest masked out.
+    std::size_t mask_true = 0;
+    for (float value : condition->mask) mask_true += value > 0.5f ? 1 : 0;
+    assert(mask_true > 0);
+    assert(mask_true != values * samples);  // sparse conditioning
+    assert(mask_true == samples * direct->mask_true_count());
+
+    // 3. to_normalize=true normalizes the WHOLE buffer: cells no constraint
+    // wrote become (0 - mean) / sqrt(std^2 + 1e-5), not zero (spec 7.2/7.5).
+    auto empty = model->build_constraint_condition("[]", frames, 1);
+    assert(empty);
+    for (float value : empty->mask) assert(value == 0.f);
+    for (unsigned t = 0; t < frames; ++t) {
+        for (unsigned d = 0; d < motion_dim; ++d) {
+            const float scale = std::sqrt(stddev[d] * stddev[d] + 1.e-5f);
+            const float expected = (0.f - mean[d]) / scale;
+            const float actual = empty->observed[static_cast<std::size_t>(t) * motion_dim + d];
+            assert(std::abs(actual - expected) <= 1e-6f * (1.f + std::abs(expected)));
+        }
+    }
+
+    // 4. Error handling: malformed documents and invalid frame counts fail
+    // loudly instead of falling back to unconstrained generation.
+    assert(!model->build_constraint_condition("not json", frames, 1));
+    assert(!model->build_constraint_condition("{}", frames, 1));
+    assert(!model->build_constraint_condition(root2d_json, 0, 1));
+    assert(!model->build_constraint_condition(root2d_json, 10001, 1));
+    assert(!model->build_constraint_condition(root2d_json, frames, 0));
+    assert(!model->build_constraint_condition(root2d_json, frames, 257));
+    // Unknown skeleton in the constraint JSON is rejected by the T5 module;
+    // a malformed body keeps the error path loud.
+    assert(!model->build_constraint_condition(
+        "[{\"type\": \"bogus\", \"frame_indices\": [0]}]", frames, 1));
+
+    // 5. Feature-generation argument validation happens before any denoiser
+    // work, so the public generation API can be exercised safely with the
+    // placeholder weights: every invalid input must produce a diagnostic, not
+    // a crash or a silent unconstrained fallback.
+    std::vector<std::array<float, kimodo::embedding_width>> embeddings(
+        1, std::array<float, kimodo::embedding_width>{});
+    kimodo::feature_options options;
+    options.frames = frames;
+    options.diffusion_steps = 1;
+    const auto expect_error = [&](const kimodo::feature_options &opts,
+                                  const kimodo::motion_condition *extra,
+                                  const char *needle) {
+        auto result = model->generate_embedding_features(embeddings, opts, extra);
+        assert(!result);
+        assert(result.error().find(needle) != std::string::npos);
+    };
+    {
+        auto opts = options;
+        opts.frames = 0;
+        expect_error(opts, nullptr, "frames");
+    }
+    {
+        auto opts = options;
+        opts.diffusion_steps = 0;
+        expect_error(opts, nullptr, "diffusion_steps");
+    }
+    {
+        auto opts = options;
+        opts.cfg = kimodo::cfg_type::regular;
+        opts.text_cfg_weight = 5.f;
+        opts.constraint_cfg_weight = 1.f;
+        expect_error(opts, nullptr, "single guidance weight");
+    }
+    {
+        auto opts = options;
+        opts.initial_noise.assign(3, 0.f);
+        expect_error(opts, nullptr, "initial noise");
+    }
+    {
+        auto opts = options;
+        opts.frames_per_sample = {frames, frames + 1};
+        expect_error(opts, nullptr, "embeddings");
+    }
+    {
+        auto opts = options;
+        opts.frames_per_sample = {0};
+        expect_error(opts, nullptr, "frames");
+    }
+    {
+        auto modified = embeddings;
+        modified[0][0] = std::numeric_limits<float>::infinity();
+        auto opts = options;
+        auto result = model->generate_embedding_features(modified, opts, nullptr);
+        assert(!result && result.error().find("non-finite") != std::string::npos);
+    }
+    {
+        kimodo::motion_condition bad;
+        bad.observed.assign(static_cast<std::size_t>(frames) * motion_dim, 0.f);
+        auto opts = options;
+        expect_error(opts, &bad, "together");
+    }
+    {
+        kimodo::motion_condition bad;
+        bad.observed.assign(3, 0.f);
+        bad.mask.assign(3, 0.f);
+        auto opts = options;
+        expect_error(opts, &bad, "dimensions");
+    }
+    {
+        kimodo::motion_condition bad;
+        bad.observed.assign(static_cast<std::size_t>(frames) * motion_dim, 0.f);
+        bad.mask.assign(static_cast<std::size_t>(frames) * motion_dim, 0.f);
+        bad.frames = {frames + 1};
+        auto opts = options;
+        expect_error(opts, &bad, "frames");
+    }
+    {
+        kimodo::motion_condition bad;
+        bad.observed.assign(static_cast<std::size_t>(frames) * motion_dim, 0.f);
+        bad.mask.assign(static_cast<std::size_t>(frames) * motion_dim, 0.f);
+        bad.first_heading = {std::numeric_limits<float>::quiet_NaN()};
+        auto opts = options;
+        expect_error(opts, &bad, "heading");
+    }
+
+    std::filesystem::remove(path);
+    std::printf("constraint features tests passed\n");
+    return 0;
+}

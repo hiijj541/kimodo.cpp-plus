@@ -1,0 +1,214 @@
+# PARITY.md: vendored upstream code policy and final change summary
+
+Status: **finalized by T10**. This is the policy + summary document for the
+vendored NVIDIA Kimodo Python/C++ post-processing code in `repo/python/`. The
+authoritative, file-by-file audit trail (hashes, repairs, every one-line
+change, build evidence) is
+[docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md); this file keeps the rules and
+the merged summary so a reviewer can see the whole vendoring decision in one
+place. Companion: [docs/FEATURE_PARITY.md](FEATURE_PARITY.md) (what is vendored
+and why), [docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md) (semantics
+that must not drift).
+
+## 1. Principle
+
+The plus project splits responsibilities deliberately:
+
+- C++ (`repo/src`) implements **only** the constraint → diffusion-input path,
+  the sampler extensions and the public C/C++ APIs.
+- Python (`repo/python`) is **vendored upstream code, byte-identical wherever
+  possible**, plus a thin new bridge package (`repo/python/kimodo_plus`).
+
+For every vendored file the default is: copy verbatim, keep the SPDX header,
+keep the math and default values identical. Any deviation must be minimal,
+mechanical, justified, tested, and recorded in the change log. If a deviation
+changes observed behaviour, it needs parity-fixture evidence. **No upstream
+math was rewritten**: inverse, normalization, FK, smooth root, foot contacts,
+post-processing and exporters are the upstream implementations.
+
+## 2. What may change
+
+Allowed change types (used in the change log):
+
+| code | change | examples |
+|---|---|---|
+| COPY | verbatim copy, no edits (preferred) | `kimodo/geometry.py`, `motion_rep/stats.py` (apart from the one-line shim) |
+| IMPORT | import path / relative-import fix caused by the vendored package layout | `kimodo/__init__.py` replaced with a light package init; submodules no longer re-export model code |
+| INIT | package `__init__` changes (do not re-export heavy subpackages) | `kimodo/__init__.py`, `kimodo/motion_rep/__init__.py` |
+| PATH | asset/path resolution changed from package-relative to the plus asset root | `kimodo/assets.py` (`$KIMODO_ASSETS_DIR` or `repo/assets`) |
+| DEPS | lazy/optional import of heavy or unavailable third-party deps, identical behaviour when present | `exports/bvh.py` lazy `bvhio`/`glm`/`SpatialTransform`; `postprocess.py` lazy `motion_correction` |
+| SHIM | small compatibility/version shim that does not alter math | `torch.compiler.is_compiling` fallback for torch < 2.3 |
+| OMIT | file intentionally not vendored (heavy model stack, demo, viz, metrics, benchmark, text encoder) | see FEATURE_PARITY §11 and PARITY_VENDOR_LOG §2.3 |
+| NAMING | package/module rename only where unavoidable (prefer COPY) | none: the package keeps the upstream `kimodo` name inside `repo/python` |
+| BUILD | build/packaging files for the vendored subset | `python/pyproject.toml`, `MotionCorrection/setup.py`, `MotionCorrection/CMakeLists.txt` |
+| REPAIR | corruption of the fetched upstream snapshot repaired with the real upstream bytes (verified against two independent CDNs) | `Math/Quaternion.h`, `AnimProcessing/TrajectoryCorrector.cpp` |
+
+NOT allowed without an explicit decision recorded here and in
+[docs/FEATURE_PARITY.md](FEATURE_PARITY.md):
+
+- re-implementing math (inverse, normalization, FK, smooth root, postprocess)
+  in Python "for simplicity";
+- changing default parameter values (contact thresholds 0.15/0.10,
+  `contact_threshold=0.5`, `root_margin=0.04`, eps 1e-5, fps 30, smooth-root
+  margins 0.06, ADMM parameters, CFG defaults 2.0/2.0, `num_transition_frames=5`);
+- changing the order of feature blocks / writes / tensor concatenations;
+- changing log/exception behaviour that tests rely on (the documented upstream
+  `ValueError` messages are part of the parity contract);
+- editing vendored data assets in place (`repo/assets` is verbatim; see
+  `repo/assets/README.md`).
+
+## 3. Headers and licensing
+
+Every vendored `.py`/`.cpp`/`.h` file keeps its upstream header:
+
+```python
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+```
+
+For C++ files the same SPDX lines are the first content lines of the file
+comment. Rules: keep the header as the first content lines; new plus code is
+Apache-2.0 and new files derived from upstream keep the NVIDIA SPDX header plus
+a derivation note; do not remove/alter NOTICE/ATTRIBUTIONS content (LLM2Vec
+MIT; Unitree MuJoCo BSD-3-Clause for the G1 XML lineage — see
+`repo/assets/README.md`); model weights are **not** redistributed (NVIDIA model
+licences).
+
+## 4. Vendored tree (final) and provenance manifest
+
+```text
+repo/python/
+  kimodo/                  vendored upstream package subset (same module paths)
+    __init__.py            INIT: light; imports no model code
+    assets.py              PATH
+    constraints.py         COPY
+    geometry.py            COPY
+    sanitize.py            COPY
+    tools.py               COPY
+    meta.py                COPY
+    postprocess.py         COPY (lazy MotionCorrection import)
+    optional_deps.py       NEW helper (extension availability probe)
+    skeleton/              COPY (base, definitions, kinematics, transforms, registry, bvh)
+    motion_rep/            COPY (conditioning, feature_utils, feet, stats[+shim], smooth_root, reps/**)
+    exports/               COPY (bvh, motion_convert_lib, motion_formats, motion_io, mujoco, smplx)
+    scripts/               COPY (motion_convert.py)
+  MotionCorrection/        COPY of upstream MotionCorrection/ (pybind11 extension)
+  kimodo_plus/             NEW bridge (not vendored): backend, motion, skeleton, generate, convert, models, errors
+  pyproject.toml           BUILD (packaging + dependency pins)
+  README.md                provenance + how to run
+  README_BRIDGE.md         bridge architecture & CLI contract
+  SMOKE_TEST.md            numeric smoke-test evidence report
+  VENDOR_MANIFEST.sha256   84-entry SHA-256 manifest of the vendored state
+  tests/                   vendored-stack + bridge tests
+```
+
+Files intentionally NOT vendored (OMIT): `kimodo/model/**` (the C++ sampler +
+`kimodo_plus.models` registry replace it), `kimodo/scripts/generate.py`
+(hard-imports the model stack; replaced by `kimodo_plus.generate` — see
+`README_BRIDGE.md`), `kimodo/demo/**`, `kimodo/viz/**`, `kimodo/metrics/**`,
+`benchmark/**`, upstream docs/Docker files, and the demo/ops scripts
+(`gradio_theme`, `lock_requirements`, `mujoco_load`, `run_text_encoder_server`).
+
+Data assets are **not duplicated** inside the Python package: the verbatim
+Apache-2.0 assets live in the shared repository tree `repo/assets/` (also used
+by the C++ side); `kimodo/assets.py` resolves them there.
+
+The exact upstream revision pin and the per-file SHA-256 bytes of the vendored
+state are recorded in [PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §1/§5 and
+`python/VENDOR_MANIFEST.sha256`; the minimum pinned reference for the constraint
+semantics is `kimodo/constraints.py` SHA-256
+`f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d`.
+
+## 5. Summary of every vendored change (merged from PARITY_VENDOR_LOG.md)
+
+### 5.1 `python/kimodo/` — 36 Python files
+
+| Group / file | Upstream state | Change | Reason | Evidence |
+|---|---|---|---|---|
+| Core: `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py`, `postprocess.py` | byte-identical upstream | COPY | — | SHA-256 vs upstream; python/tests/test_02–06 |
+| `skeleton/`: `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | byte-identical upstream | COPY | — | SHA-256; test_05_skeleton.py |
+| `motion_rep/`: `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `__init__.py`, `reps/**` | byte-identical upstream | COPY | — | SHA-256; test_06/07 |
+| `motion_rep/stats.py` | byte-identical + one line | SHIM | torch<2.3 fallback for `torch.compiler.is_compiling()` (host torch 2.2) | test_04_misc.py Stats normalize/unnormalize; PARITY_VENDOR_LOG §3.3 |
+| `exports/`: `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `bvh.py`, `mujoco.py`, `smplx.py`, `__init__.py` | byte-identical upstream | COPY | — | SHA-256; test_08_exports.py |
+| `scripts/motion_convert.py`, `scripts/__init__.py` | byte-identical upstream | COPY | — | test_08_exports/test_10_convert_cli |
+| `assets.py` | package-relative asset root | PATH | assets live in repo/assets or `$KIMODO_ASSETS_DIR` (shared with C++) | test_01_imports.py, test_02_assets.py; PARITY_VENDOR_LOG §3.2 |
+| `__init__.py` | imports the heavy model stack | INIT | importable with only torch/numpy/einops/scipy | test_01_imports.py; PARITY_VENDOR_LOG §3.1 |
+| `optional_deps.py` | new file (no upstream counterpart) | NEW | runtime extension-availability probe used by the bridge | test_09_postprocess.py; PARITY_VENDOR_LOG §3.4 |
+
+### 5.2 `python/MotionCorrection/` — 35 files (upstream layout preserved)
+
+| File | Upstream state | Change | Reason | Evidence |
+|---|---|---|---|---|
+| 33 upstream sources (`python/motion_correction/**`, `src/cpp/**`, `setup.py`, `MANIFEST.in`, `run_test.py`) | byte-identical upstream | COPY | — | SHA-256; extension build + run_test.py; PARITY_VENDOR_LOG §5.3 |
+| `python/MotionCorrection/src/cpp/Math/Quaternion.h`, `python/MotionCorrection/src/cpp/AnimProcessing/TrajectoryCorrector.cpp` | corrupt/truncated in the fetched snapshot | REPAIR | replaced with real upstream bytes (verified via two CDNs) | SHA-256 in PARITY_VENDOR_LOG §4 |
+| `python/MotionCorrection/src/cpp/Math/SIMD.h` | x86 `<immintrin.h>` only | SHIM | aarch64: include vendored sse2neon + `_mm_permutevar_ps` shim; x86 path unchanged | extension builds/imports, run_test.py passes; PARITY_VENDOR_LOG §3.6 |
+| `python/MotionCorrection/src/cpp/Math/sse2neon.h` | new third-party header (not upstream) | NEW | MIT, DLTcollab/sse2neon v1.9.1, license retained | hash in PARITY_VENDOR_LOG §3.6 |
+| `python/MotionCorrection/CMakeLists.txt` | x86 flags / FetchContent pybind11 | BUILD | aarch64 flags (-O3, no -msse4.1/-mavx) + pip-pybind11 discovery | build evidence; PARITY_VENDOR_LOG §3.7/3.8 |
+
+### 5.3 `python/` packaging and bridge
+
+| File | Change | Notes |
+|---|---|---|
+| `python/pyproject.toml` | NEW (upstream pyproject not vendored) | name `kimodo` 1.0.0; deps `numpy>=1.24,<2`, `scipy>=1.14`, `einops>=0.7`, `torch>=2.0`; optional `bvh`; scripts `kimodo_plus.generate/convert` + `kimodo_convert` |
+| `python/kimodo_plus/**` | NEW bridge (Apache-2.0, not vendored) | subprocess backend, orchestration, CLIs, model registry; contains no upstream math |
+| `python/README.md`, `SMOKE_TEST.md`, `VENDOR_MANIFEST.sha256` | NEW documentation/evidence | provenance, numeric evidence, 84-entry hash manifest |
+
+All other vendored files are byte-identical to upstream. The full per-file
+SHA-256 audit trail, repair evidence and build logs are in
+[PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §2–§5.
+
+## 6. Approved shims / known deviations (final status)
+
+| # | Deviation | Final status |
+|---|---|---|
+| 1 | SHIM torch<2.3: `stats.py` `torch.compiler.is_compiling` fallback | implemented, eager numerics unchanged; evidence test_04_misc + PARITY_VENDOR_LOG §3.3 |
+| 2 | INIT `kimodo/__init__.py` light package init | implemented; `import kimodo` works without model deps; test_01_imports |
+| 3 | PATH `kimodo/assets.py` resolution (`$KIMODO_ASSETS_DIR` > in-package > repo/assets) | implemented; test_01/02; env override verified in fresh interpreters |
+| 4 | DEPS lazy `bvhio`/`glm`/`SpatialTransform` in `exports/bvh.py` | kept lazy (upstream already lazy); clear error when missing; tests skip without bvhio |
+| 5 | DEPS lazy `motion_correction` in `postprocess.py` | kept; upstream `RuntimeError` preserved; bridge offers `--no-postprocess` and a clear diagnostic |
+| 6 | OPTIONAL Ardy/TMR reps | vendored as byte-identical COPY and not re-exported heavily; import smoke-tested; not used by the plus pipeline |
+| 7 | scipy dependency for `smooth_root.py` | declared (`scipy>=1.14`); ADMM smoother unchanged |
+| 8 | numpy<2 pin for torch 2.2 | declared in pyproject; documented in README/BUILD; verified in test env |
+| 9 | aarch64 MotionCorrection (sse2neon + flags) | implemented; builds, imports, upstream run_test.py passes; x86 path unchanged |
+
+## 7. Vendoring procedure (repeatable)
+
+1. Pin the upstream revision (commit/date) and record hashes.
+2. Copy files with tools that preserve bytes (`cp -a`); do not reformat (no
+   autoformatters, no line-ending changes, no import sorting).
+3. Apply only pre-approved deviations; each deviation = one change-log row in
+   [PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md).
+4. Add the provenance manifest row (path, upstream path, SHA-256, change types).
+5. Run the vendored smoke tests:
+   - `python -c "import kimodo.constraints, kimodo.motion_rep.reps.kimodo_motionrep"`
+   - `build_skeleton(30/34/77/22)` loads from `repo/assets`;
+   - `KimodoMotionRep.inverse` on synthetic/encoded features produces finite
+     tensors of the expected shapes;
+   - the demo `constraints.json` files load with the vendored loader;
+   - `python -m pytest python/tests -q` passes.
+6. Record the test output in [python/SMOKE_TEST.md](../python/SMOKE_TEST.md).
+7. Do not add local fixes to vendored files to make the bridge work; adjust the
+   bridge instead.
+
+## 8. Review checklist (final)
+
+- [x] Every vendored file has the SPDX header intact (SHA-256 manifest checked).
+- [x] No vendored math/default/order changed (diff review; the only behaviour
+  shim is the torch<2.3 guard, which is inert outside `torch.compile`).
+- [x] Every deviation has a change-log entry + test evidence.
+- [x] Provenance manifest complete and reproducible
+  (`sha256sum -c python/VENDOR_MANIFEST.sha256` from `python/`).
+- [x] Vendored package imports without model/demo/viz/metrics dependencies.
+- [x] Assets resolve from `repo/assets` (no silent fallback; no symlinks).
+- [x] numpy<2 / scipy>=1.14 / torch 2.2 compatibility recorded and pinned.
+- [x] NOTICE/ATTRIBUTIONS retained; model weights not redistributed.
+- [x] [docs/FEATURE_PARITY.md](FEATURE_PARITY.md) links the vendored files and
+  carries final status + evidence for every row.
+
+## 9. Full audit trail
+
+For the authoritative file-by-file audit (provenance table of all 84 vendored
+entries, the fetch-snapshot corruption repairs, the aarch64 SIMD port details,
+the MotionCorrection build recipe and the measured smoke-suite results) see
+[docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md). It is intentionally kept as
+the detailed log; this document is the policy + merged summary.

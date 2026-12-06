@@ -1,0 +1,749 @@
+# User guide (kimodo.cpp-plus)
+
+This guide covers the user-facing plus features: the constraints JSON input,
+the `kmd-constraint-dump` inspection tool, the raw-feature file contract, the
+C++/C APIs, and the Python pipeline that turns sampler features into exportable
+motion. It assumes the project is already built (see
+[docs/BUILD.md](BUILD.md)).
+
+Contents:
+
+1. [Pipeline overview](#1-pipeline-overview)
+2. [Constraints JSON schema](#2-constraintsjson-schema)
+3. [Skeleton keys and joint counts](#3-skeleton-keys-and-joint-counts)
+4. [kmd-constraint-dump](#4-kmd-constraint-dump)
+5. [Raw feature file format](#5-raw-feature-file-format)
+6. [C++ API example](#6-c-api-example)
+7. [C API example](#7-c-api-example)
+8. [Python pipeline and CLI](#8-python-pipeline-and-cli)
+9. [Generation via the C++ CLI](#9-generation-via-the-c-cli)
+10. [Motion conversion](#10-motion-conversion)
+11. [Troubleshooting](#11-troubleshooting)
+
+---
+
+## 1. Pipeline overview
+
+```text
+prompt / embedding ──► C++ sampler ──► unnormalized features [T, 9+12J]
+   + constraints.json     (GGML)          features.f32 + meta.json
+                                                   │
+                                                   ▼
+                        vendored upstream Python stack (repo/python)
+                        KimodoMotionRep.inverse → motion dict
+                        post_process_motion (optional, MotionCorrection ext.)
+                        output_to_SOMASkeleton77 (SOMA only)
+                        exports: Kimodo NPZ / AMASS NPZ / SOMA BVH / G1 CSV
+```
+
+The C++ side never re-implements the inverse, post-processing or exporters: it
+emits **unnormalized** motion-representation features plus a `meta.json`, and
+the Python side consumes exactly that. This is also the interface you can use
+to plug your own sampler or to inspect the model output.
+
+The constraint path inside C++ is:
+
+```text
+constraints.json
+  → parse + from_dict resolution (FK, headings, end-effector expansion)
+  → SOMA 30↔77 conversion if the JSON joint count differs from the session skeleton
+  → create_conditions(): observed_motion [T,D], motion_mask [T,D] (normalized)
+  → two-stage denoiser (CFG: nocfg / regular / separated), DDIM sampling
+```
+
+`D = 9 + 12J`; feature blocks are `smooth_root_pos(3) | global_root_heading(2) |
+local_joints_positions(3J) | global_rot_data(6J) | velocities(3J) |
+foot_contacts(4)`.
+
+## 2. constraints.json schema
+
+The file is a **JSON array of constraint objects**. Object order matters when
+two constraints address the same frame/joint: the later write wins (upstream
+`torch.unique` + scatter semantics; see
+[docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md) §7.3). An empty array
+is valid and means "no constraints".
+
+### 2.1 Fields
+
+| field | JSON shape | required | used by |
+|---|---|---|---|
+| `type` | string | always | dispatch (one of the 7 types below) |
+| `frame_indices` | `[K]` integers | always | all types; `0 <= frame < T` |
+| `local_joints_rot` | `[K][J][3]` floats (axis-angle, radians) | `fullbody` and all EE types | forward kinematics |
+| `root_positions` | `[K][3]` floats (world-space root translation, y-up metres) | `fullbody` and all EE types | forward kinematics |
+| `smooth_root_2d` | `[K][2]` floats (`[x, z]` trajectory) | `root2d`; optional for `fullbody`/EE | root x/z conditioning; local-position reference for fullbody/EE |
+| `joint_names` | `[str]` subset of `["LeftFoot","RightFoot","LeftHand","RightHand","Hips"]` | **only** base `end-effector` | end-effector expansion |
+| `global_root_heading` | `[K][2]` floats `[cos, sin]` | optional, `root2d` only | fixes the heading (otherwise derived from FK hips) |
+
+Notes:
+
+- `local_joints_rot` is the **local** rotation of each joint as an axis-angle
+  vector. Fullbody/EE positions/rotations written into the conditioning tensors
+  are **derived by FK** from these local rotations plus `root_positions`; the
+  JSON does not directly provide global joint positions.
+- `J` is the JSON joint count (22, 30, 34, or 77). When it differs from the
+  session skeleton, only SOMA 30↔77 conversion is supported; any other mismatch
+  is an error.
+- `smooth_root_2d` with **3** components is accepted for upstream parity but is
+  deliberately sliced with columns `[0, 1]` (i.e. `(x, y)`) exactly like the
+  upstream code; pass 2 components `(x, z)` unless you are reproducing the
+  upstream quirk on purpose.
+- Negative frame indices are **rejected** by the C++ parser (a documented,
+  intentional divergence: upstream Python silently wraps them with negative
+  indexing). Out-of-range frame indices are rejected too.
+- Constraining global positions without the smooth root for those frames raises
+  the upstream error `For constraining global positions, the smooth root should
+  also be constrained.` All JSON constraint types write the smooth root
+  together with the positions, so this is normally not reachable from JSON.
+
+### 2.2 The seven types
+
+Complete, working examples are the upstream demo cases under
+[`assets/demo/examples/`](../assets/demo/examples) (10 `constraints.json`
+files; `04_ee_constraint`, `03_full_body_keyframes`, `05_root_path`,
+`06_root_waypoints`, `07_mixed_constraints`). The snippets below are abridged
+(`...` stands for omitted array elements); see the demo files for full inputs.
+
+`root2d` — constrain the root trajectory on the ground plane (optionally the
+heading). This is the only type with no joint rotations:
+
+```json
+[
+  {
+    "type": "root2d",
+    "frame_indices": [0, 30, 60],
+    "smooth_root_2d": [[0.0, 0.0], [0.4, 0.1], [0.9, 0.2]],
+    "global_root_heading": [[1.0, 0.0], [0.98, 0.2], [0.94, 0.34]]
+  }
+]
+```
+
+`fullbody` — a full-body keyframe: FK is evaluated from the local axis-angle
+poses and root positions; all joint positions, the root xz/y and the heading are
+conditioned. `smooth_root_2d` is optional (defaults to the FK root x/z):
+
+```json
+[
+  {
+    "type": "fullbody",
+    "frame_indices": [0, 45],
+    "local_joints_rot": [[[0.0, 0.0, 0.0], ["... 30 joints ..."]],
+                          [[0.1, -0.2, 0.0], ["... 30 joints ..."]]],
+    "root_positions": [[0.0, 0.95, 0.0], [0.1, 0.95, -0.2]]
+  }
+]
+```
+
+`left-hand`, `right-hand`, `left-foot`, `right-foot` — end-effector shorthands.
+Same fields as `fullbody`; the affected end-effector chain is implied by the
+type. Positions of the whole chain and the orientation of the chain-head joint
+are constrained:
+
+```json
+[
+  {
+    "type": "left-hand",
+    "frame_indices": [40],
+    "local_joints_rot": [[[0.0, 0.0, 0.0], ["... J joints ..."]]],
+    "root_positions": [[0.0, 0.95, 0.0]]
+  }
+]
+```
+
+`end-effector` (base type) — arbitrary subset of the five EE groups, **requires**
+`joint_names`:
+
+```json
+[
+  {
+    "type": "end-effector",
+    "frame_indices": [10, 20],
+    "joint_names": ["LeftHand", "RightFoot"],
+    "local_joints_rot": [[[0.0, 0.0, 0.0], ["... J joints ..."]],
+                          [[0.0, 0.0, 0.0], ["... J joints ..."]]],
+    "root_positions": [[0.0, 0.95, 0.0], [0.05, 0.95, -0.1]]
+  }
+]
+```
+
+The shorthand types ignore a JSON `joint_names` field (upstream behaviour; only
+the base type writes it). Joint names are matched exactly (PascalCase); an
+unknown name is an error listing the allowed names.
+
+### 2.3 What gets conditioned
+
+| JSON type | conditioned feature cells |
+|---|---|
+| `root2d` | `smooth_root_pos` x/z; `global_root_heading` only if `global_root_heading` was provided |
+| `fullbody` | `smooth_root_pos` (x/z from JSON or FK; y root), `global_root_heading`, `local_joints_positions` **all joints** |
+| all EE types | `smooth_root_pos`, `global_root_heading`, `local_joints_positions` (whole EE chains + Hips root), `global_rot_data` (chain-head joints + Hips, continuous-6D) |
+
+`velocities` and `foot_contacts` feature blocks are never constrained by the
+JSON types (upstream has no API for them; foot contacts are handled by
+post-processing instead).
+
+## 3. Skeleton keys and joint counts
+
+| key (C++ / GGUF) | aliases | J | D = 9+12J | root joint | used by models |
+|---|---|---:|---:|---|---|
+| `smplx22` | — | 22 | 273 | `pelvis` | Kimodo-SMPLX-RP-v1 |
+| `somaskel30` | `soma30` | 30 | 369 | `Hips` | Kimodo-SOMA-RP/SEED v1.1 (model predicts 30 joints) |
+| `somaskel77` | `soma77` | 77 | 933 | `Hips` | output/presentation skeleton; constraint JSON may address it |
+| `g1skel34` | `g1` | 34 | 417 | `pelvis_skel` | Kimodo-G1-RP/SEED v1 |
+
+C++ APIs accept the canonical keys and the `soma30`/`soma77`/`g1` aliases
+(`kimodo::detail::find_skeleton_data`). The Python bridge accepts these plus the
+upstream model names (`kimodo-soma-rp`, `kimodo-g1-rp`, `kimodo-smplx-rp`, …)
+and infers the skeleton from the model family. SOMA model output is 30 joints in
+C++/features and is expanded to 77 joints by the Python pipeline before export.
+
+## 4. kmd-constraint-dump
+
+`kmd-constraint-dump` is the weight-free parity/inspection CLI for the
+conditioning path. It builds `observed_motion` / `motion_mask` exactly like the
+sampler (via the same C++ module) and writes raw little-endian buffers.
+
+```sh
+build-constraint/src/constraint/kmd-constraint-dump --help
+```
+
+```text
+Usage: kmd-constraint-dump --skeleton KEY --constraints FILE --frames N --out DIR [options]
+
+Required:
+  --skeleton KEY        smplx22 | somaskel30 | somaskel77 | g1skel34 (aliases: soma30, soma77, g1)
+  --constraints FILE    constraints JSON (upstream schema, array of objects)
+  --frames N            number of frames T of the condition tensor
+  --out DIR             output directory (created if missing)
+
+Options:
+  --stats FILE          stats.json: {global_root:{mean[5],std[5]}, body:{mean[D-5],std[D-5]}}
+  --stats-recipe NAME   canonical (default when --stats is absent)
+  --to-normalize 0|1    normalize observed with the stats (default 0 = raw features)
+  --normalize           same as --to-normalize 1
+  --fk-dump             also write per-constraint from_dict FK intermediates to DIR/fk/
+  --batch FILE          shared-constraint batch lengths (one integer per line)
+  -h, --help            print this help
+```
+
+Example (no weights; synthetic canonical statistics):
+
+```sh
+build-constraint/src/constraint/kmd-constraint-dump \
+  --skeleton somaskel30 \
+  --constraints assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json \
+  --frames 95 --normalize --fk-dump --out out/dump
+```
+
+Example with real checkpoint statistics (write them once from the model with
+`kmd-generate --stats-out`, see §9):
+
+```sh
+build-constraint/src/constraint/kmd-constraint-dump \
+  --skeleton smplx22 --constraints my-constraints.json --frames 150 \
+  --stats out/stats.json --normalize --out out/dump
+```
+
+Outputs:
+
+| path | content |
+|---|---|
+| `observed.f32` | `[T * D]` row-major little-endian f32; raw feature space by default, normalized with `--normalize` |
+| `mask.f32` | `[T * D]` f32 `0.0`/`1.0`; bit-identical to upstream |
+| `meta.json` | `format` (`kimodo-constraint-condition-v1`), skeleton/joints/motion_dim/frames/batch, `normalized`, `mask_true`, stats, input/observed/mask sha256 |
+| `fk/<i>/...` | with `--fk-dump`: `frame_indices.i32`, `global_joints_rots.f32` `[K*J*9]`, `global_joints_positions.f32` `[K*J*3]`, `smooth_root_2d.f32` `[K*2]`, `root_y_pos.f32` `[K]`, `global_root_heading.f32` `[K*2]`, `heading.f32` `[K]` |
+
+The canonical default statistics recipe (used when `--stats` is omitted) is
+`mean[d] = 0.02*((d%7)-3)`, `std[d] = 0.5 + 0.01*(d%11)`. It exists so that
+conditioning fixtures are reproducible without model weights; use `--stats`
+with the real `stats.global_root` + `stats.body` tensors for
+checkpoint-exact numbers.
+
+The same conditioning code is exercised by the C++ unit tests and by
+`tests/parity/gen_reference.py` / `tests/parity/compare.py`.
+
+## 5. Raw feature file format
+
+The C++ sampler (CLI `--features-out`, C API `kimodo_motion_features`, C++
+`kimodo::motion_features`) emits **unnormalized** motion-representation
+features:
+
+### 5.1 `features.f32`
+
+- Row-major `[T, D]`, little-endian `float32`, exactly `T * D * 4` bytes.
+- `D = 9 + 12J` (see §3); `T` = frames of this sample.
+- Values are in the **raw feature space** (`meta.json` has
+  `"is_normalized": false`); the Python `KimodoMotionRep.inverse` consumes them
+  with `is_normalized=False`.
+- For `--num-samples N > 1` (or `--num-frames a,b,...`), the CLI writes one
+  pair per sample: `features_00.f32` + `meta_00.json`, `features_01.f32` +
+  `meta_01.json`, … For a single sample the names are `features.f32` +
+  `meta.json`.
+
+### 5.2 `meta.json`
+
+```json
+{
+  "format": "kimodo-motion-features-v1",
+  "frames": 150,
+  "motion_dim": 369,
+  "joints": 30,
+  "skeleton": "somaskel30",
+  "fps": 30.0,
+  "is_normalized": false,
+  "prompt": "A person walks forward.",
+  "seed": 42,
+  "diffusion_steps": 100,
+  "cfg": {"type": "separated", "text_weight": 2.0, "constraint_weight": 2.0},
+  "first_heading_angle": 0.0,
+  "num_samples": 1,
+  "stats": {
+    "global_root": {"mean": [5 values], "std": [5 values]},
+    "local_root":  {"mean": [4 values], "std": [4 values]},
+    "body":        {"mean": [D-5 values], "std": [D-5 values]}
+  },
+  "constraints": {"path": "constraints.json", "sha256": "..."}
+}
+```
+
+- `skeleton` is the session skeleton key (aliases accepted); `joints` alone is
+  enough for the Python loader.
+- `frames_per_sample` is added when `num_samples > 1`; `constraints` is present
+  only when a constraints file or externally built condition was used.
+- Multi-prompt (segment) runs additionally carry `"multi_prompt": true`,
+  `"prompts": ["segment 1", "segment 2", ...]` (empty array for the embedding
+  path), `"segment_frames": [N1, N2, ...]` and `"num_transition_frames": N`,
+  with `frames` = `sum(segment_frames)`. Single-prompt `meta.json` is unchanged
+  (the keys are omitted entirely), so single-prompt readers stay byte-compatible.
+- `stats` is informational for the unnormalized path (it lets a consumer
+  re-normalize/re-encode); it is included by the CLI.
+- The Python bridge reconstructs a missing `meta.json` from the model skeleton
+  and file size with a `UserWarning` as a safety net — always prefer a run that
+  writes the meta file.
+
+The Python loader is `kimodo_plus.backend.load_features_dir(dir)`, and the
+pipeline entry point is `kimodo_plus.motion.process_samples(...)` (see
+[python/README_BRIDGE.md](../python/README_BRIDGE.md)).
+
+## 6. C++ API example
+
+Public header: [include/kimodo/kimodo.hpp](../include/kimodo/kimodo.hpp).
+A constraint-conditioned run with raw-feature output:
+
+```cpp
+#include <kimodo/kimodo.hpp>
+
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <string>
+
+int main() {
+    auto loaded = kimodo::model::load("models/kimodo-soma-rp-v1.1-f32.gguf",
+                                      "models/Llama-3-Kimodo-Q8_0.gguf");
+    if (!loaded) {
+        std::cerr << "load failed: " << loaded.error() << "\n";
+        return 1;
+    }
+    kimodo::model &model = **loaded;
+
+    std::ifstream input("assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json");
+    const std::string constraints{std::istreambuf_iterator<char>(input), {}};
+
+    auto features = model.generate_text_with_constraints(
+        "A person picks up an object in front of them.", /*frames=*/150,
+        /*steps=*/100, /*seed=*/42,
+        /*text_cfg=*/2.0f, /*constraint_cfg=*/2.0f,
+        kimodo::cfg_type::separated, constraints, /*first_heading_angle=*/0.0f);
+    if (!features) {
+        std::cerr << "generation failed: " << features.error() << "\n";
+        return 1;
+    }
+    std::cout << features->num_samples << " sample(s), " << features->frames[0]
+              << " frames, motion_dim " << features->motion_dim
+              << ", skeleton " << features->skeleton << "\n";
+    // features->data: [num_samples, max_frames, motion_dim] row-major, UNNORMALIZED.
+
+    // Optional: decode sample 0 into the legacy local-quaternion/root output.
+    if (auto decoded = model.decode_features(*features, 0)) {
+        std::cout << "decoded " << decoded->frames << " frames x "
+                  << decoded->joints << " joints\n";
+    }
+    return 0;
+}
+```
+
+Other useful entry points:
+
+- `model.build_constraint_condition(json, frames, num_samples)` →
+  `std::expected<kimodo::motion_condition, ...>` (normalized observed/mask that
+  you can inspect or pass to the batched feature API).
+- `model.generate_embedding_features(embeddings, feature_options, condition)`
+  and `model.generate_text_features(prompts, feature_options, condition)` for
+  full control over `cfg_type`, per-sample frames, deterministic noise,
+  `first_heading_angle`, and externally built conditions.
+- `model.generate_embedding_features_sequence(embeddings, segment_frames,
+  transition_frames, feature_options, constraints_json)` and
+  `model.generate_text_features_sequence(segments, transition_frames,
+  feature_options, constraints_json)` for upstream `_multiprompt` semantics
+  (one embedding/prompt per segment, per-segment `crop_move` of a full-sequence
+  constraint document, stitched `[num_samples, sum(segment_frames), D]` raw
+  features). `feature_options.initial_noise`, per-sample frame lists and
+  per-sample headings are rejected/ignored for sequences.
+- `kimodo::motion_features_sample(features, i)` and
+  `kimodo::motion_features_meta_json(sample, meta)` for writing the
+  `features_XX.f32` / `meta_XX.json` contract yourself.
+
+## 7. C API example
+
+Public header: [include/kimodo/kimodo_capi.h](../include/kimodo/kimodo_capi.h).
+The existing ABI v1 functions are unchanged; the plus additions are purely
+additive. All structs with a `size` field must have it set by the caller.
+
+```c
+#include <kimodo/kimodo_capi.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(void) {
+    char err[512] = {0};
+    kimodo_model *model = kimodo_model_load("models/kimodo-soma-rp-v1.1-f32.gguf",
+                                            "models/Llama-3-Kimodo-Q8_0.gguf",
+                                            NULL, NULL, err, sizeof err);
+    if (!model) { fprintf(stderr, "load: %s\n", err); return 1; }
+
+    const char *constraints =
+        "[{\"type\": \"root2d\", \"frame_indices\": [0, 30],"
+        "  \"smooth_root_2d\": [[0.0, 0.0], [0.4, 0.1]]}]";
+
+    kimodo_feature_options options;
+    memset(&options, 0, sizeof options);
+    options.size = sizeof options;
+    options.seed = 42;
+    options.frames = 150;
+    options.diffusion_steps = 100;
+    options.num_samples = 1;
+    options.cfg_type = KIMODO_CFG_SEPARATED;
+    options.text_cfg_weight = 2.0f;
+    options.constraint_cfg_weight = 2.0f;
+    options.constraints_json = constraints;
+
+    kimodo_motion_features *features =
+        kimodo_generate_text_features(model, "A person walks forward.", &options,
+                                      err, sizeof err);
+    if (!features) { fprintf(stderr, "generate: %s\n", err); goto done; }
+
+    printf("%d sample(s), %d frames, %d joints, dim %d\n",
+           kimodo_motion_features_num_samples(features),
+           kimodo_motion_features_frames(features),
+           kimodo_model_joints(model),
+           kimodo_motion_features_motion_dim(features));
+    const float *data = kimodo_motion_features_data(features);  /* [B,T,D] raw */
+    (void)data;
+
+    /* Optional: decode sample 0 into the legacy motion object. */
+    kimodo_motion *motion = kimodo_motion_from_features(model, features, 0, err, sizeof err);
+    if (motion) {
+        const float *rot = kimodo_motion_local_rotations_xyzw(motion);
+        const float *root = kimodo_motion_root_positions(motion);
+        (void)rot; (void)root;
+        kimodo_motion_free(motion);
+    }
+    kimodo_motion_features_free(features);
+
+done:
+    kimodo_model_free(model);
+    return 0;
+}
+```
+
+Notes:
+
+- `kimodo_generate_constraints(model, embedding, options, ...)` is the
+  embedding-input variant and requires `options.constraints_json`.
+- `kimodo_model_load`'s third argument is the optional LLM2Vec adapter GGUF
+  (`NULL` for the monolithic text bundle).
+- `kimodo_model_skeleton(model)`, `kimodo_model_joints(model)`,
+  `kimodo_model_motion_dim(model)`, `kimodo_cfg_type_parse(name)` and
+  `kimodo_cfg_type_name(type)` are the new metadata helpers.
+
+## 8. Python pipeline and CLI
+
+Install (see [docs/BUILD.md](BUILD.md) §5):
+
+```sh
+pip install -e python/
+pip install -e python/MotionCorrection   # optional post-processing
+pip install bvhio                        # optional BVH
+```
+
+### 8.1 Library API
+
+```python
+from kimodo_plus import backend, motion
+
+samples = backend.load_features_dir("out/pickup/features")   # C++ features.f32 + meta.json
+outputs = motion.process_samples(
+    samples,
+    session_skeleton="soma30",                # or None -> inferred from meta.json
+    constraints_path="constraints.json",      # optional; used by post-processing
+    postprocess=True,                         # needs motion_correction extension
+    root_margin=0.04,
+)
+result = motion.save_outputs(
+    outputs, "out/pickup/replay",
+    model_name="kimodo-soma-rp", bvh=True, save_example_dir=True,
+)
+print(result.kimodo_npz, result.bvh, result.example_dirs)
+```
+
+The pipeline is: `KimodoMotionRep.inverse(is_normalized=False)` →
+`post_process_motion` (optional) → `output_to_SOMASkeleton77` (SOMA only) →
+export writers. All numeric work is vendored upstream code; `kimodo_plus` only
+orchestrates and selects formats. See
+[python/README_BRIDGE.md](../python/README_BRIDGE.md) for the module map.
+
+### 8.2 Generate CLI
+
+```sh
+python -m kimodo_plus.generate --help          # or: kimodo-plus-generate --help
+```
+
+Text generation with a constraints file (requires downloaded GGUFs; the C++ CLI
+is discovered automatically, or pass `--binary`/`$KIMODO_PLUS_CPP`):
+
+```sh
+python -m kimodo_plus.generate "A person picks up an object in front of them." \
+  --model kimodo-soma-rp \
+  --model-path path/to/kimodo-soma-rp-v1.1-f32.gguf \
+  --text-bundle path/to/Llama-3-Kimodo-Q8_0.gguf \
+  --constraints assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json \
+  --duration 5 --seed 42 \
+  --output out/pickup --bvh --save_example_dir
+```
+
+Parameter surface mirrors upstream `kimodo/scripts/generate.py` (C1–C15):
+`prompt`, `--model`, `--duration`, `--num_samples`, `--diffusion_steps`,
+`--num_transition_frames`, `--constraints`, `--output`,
+`--save_example_dir`, `--bvh`, `--bvh_standard_tpose`, `--no-postprocess`,
+`--seed`, `--input_folder`, `--cfg_type`, `--cfg_weight`. Plus extensions:
+`--features DIR` (replay precomputed features, no weights),
+`--binary`, `--command-template`, `--backend`,
+`--model-path`, `--text-bundle`, `--embedding`, `--first_heading_angle`,
+`--format` (repeatable: `kimodo`, `amass`, `bvh`, `g1-csv`), `--fps`,
+`--root-margin`, `--contact-threshold`, `--cpp-output-dir`,
+`--keep-cpp-output`, `--timeout`, `--no-sanitize`, `--dry-run`, `-v`.
+
+Feature replay (no GGUF weights, exercises the real vendored pipeline):
+
+```sh
+python -m kimodo_plus.generate "A person picks up an object." \
+  --features out/pickup/features \
+  --constraints assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json \
+  --output out/pickup/replay --bvh --save_example_dir
+```
+
+Defaults: post-processing ON for every non-G1 model, always OFF for G1
+(upstream rule); prompts are sanitized with the upstream sanitizer
+(`--no-sanitize` disables); a random seed is drawn and printed when `--seed`
+is omitted. Multi-sample output follows upstream naming
+(`<output>_00.npz`, … inside a folder). Multi-prompt (period-separated
+prompts / `--duration "3 2"`) works only with `--features` replay for the C++
+backend at present; the C++ flag-mode CLI accepts one prompt per run (see
+[Status and limitations](../README.md#status-and-limitations)).
+
+### 8.3 Direct C++ CLI invocation (no Python bridge)
+
+```sh
+build/kmd-generate MODEL.gguf TEXT_BUNDLE \
+  --text "A person walks forward." --frames 150 --steps 100 --seed 42 \
+  --constraints constraints.json --features-out out/features
+```
+
+The Python bridge builds exactly this command (verified with `--dry-run`); it
+is documented further in §9.
+
+## 9. Generation via the C++ CLI
+
+```sh
+build/kmd-generate --help
+```
+
+```text
+usage: kmd-generate MOTION.gguf TEXT_BUNDLE PROMPT.txt FRAMES STEPS SEED OUTPUT_DIR
+   or: kmd-generate --server MOTION.gguf TEXT_BUNDLE
+   or: kmd-generate MOTION.gguf TEXT_BUNDLE --sequence TRANSITION STEPS SEED OUTPUT_DIR FRAME PROMPT.txt [...]
+   or: kmd-generate MOTION.gguf TEXT_BUNDLE --prompt PROMPT.txt --frames N [options]
+   or: kmd-generate MOTION.gguf TEXT_BUNDLE --text T1 --text T2 --num-frames N1,N2 \
+          [--num-transition-frames 5] [--constraints C.json] ... --features-out DIR
+       (TEXT_BUNDLE may be - for the precomputed-embedding path)
+
+feature generation options:
+  --prompt FILE        prompt file; repeatable, one segment prompt per occurrence
+  --text STRING        inline prompt; repeatable, one segment prompt per occurrence
+  --prompts-file FILE  multi-prompt segments, one prompt per line
+  --embedding FILE     4096-value F32 embedding (multi-prompt: same for every segment)
+  --multi-prompt       force multi-prompt/segment mode (implied by >1 prompt source)
+  --num-transition-frames N   segment blend length, default 5
+  --frames N | --num-frames N[,N...]                 single mode: per-sample frame counts;
+                                                     multi mode: per-SEGMENT frame counts
+  --num-samples N --steps N --seed N
+  --cfg-type nocfg|regular|separated
+  --cfg-weight W[,W]   --text-cfg W   --constraint-cfg W
+  --first-heading-angle RAD
+  --constraints FILE   constraints JSON (constraint-conditioned generation)
+  --observed FILE --mask FILE [--observed-normalized|--observed-raw]
+  --headings-file FILE   per-sample F32 first-heading angles
+  --noise-file FILE      deterministic [num_samples,max_frames,motion_dim] F32 noise
+  --condition-out DIR    write the normalized observed.f32/mask.f32/meta.json
+  --features-out DIR     write features_XX.f32 + meta_XX.json
+  --stats-out FILE       write normalization statistics JSON
+  --out DIR              write legacy root_positions/local_rotations_xyzw
+```
+
+Flag notes:
+
+- `MOTION.gguf` and `TEXT_BUNDLE` are always positional (the first two
+  arguments). Use `-` as `TEXT_BUNDLE` with `--embedding` for the
+  no-text-encoder path.
+- `--constraints` in single-prompt mode requires a single shared frame count
+  for the whole batch (use `--frames N` with `--num-samples K`);
+  `--num-frames a,b` gives per-sample lengths and cannot be combined with
+  `--constraints`. **In multi-prompt mode `--constraints` is the
+  full-sequence document (absolute frames over `sum(--num-frames)`); it is
+  cropped per segment with upstream `crop_move` (see §9.1).**
+- `--condition-out DIR`, `--observed`/`--mask`, `--headings-file` and
+  `--noise-file` are single-prompt only; multi-prompt mode rejects them with
+  an explicit error (external conditions are built for one segment at a time;
+  multi-prompt noise is drawn per segment).
+- `--first-heading-angle RAD` applies to the first segment only; every sample
+  of a multi-prompt batch shares the same scalar heading (upstream per-sample
+  `first_heading_angle` tensors are not exposed by the C++ segment API).
+- Empty prompts are rejected by the C++ API/CLI (upstream zeroes the embedding
+  instead); this is an intentional, documented divergence.
+- `--condition-out DIR` writes the normalized `observed.f32`/`mask.f32` +
+  `meta.json` that the sampler uses (useful to diff against
+  `kmd-constraint-dump`; they are bit-identical for the same stats/input).
+- `--observed FILE --mask FILE` accepts externally built normalized conditioning
+  buffers (add `--observed-raw` if the observed file is in raw feature space, or
+  `--observed-normalized` to state it explicitly).
+- `--cfg-weight` with one value implies `regular` if `--cfg-type` is not
+  given; two values imply `separated`. `nocfg` forbids CFG weights. These
+  resolution rules mirror the upstream Python CLI.
+- `--stats-out` writes the checkpoint's `global_root`/`local_root`/`body`
+  mean/std JSON (the prefix expected by `kmd-constraint-dump --stats`).
+
+### 9.1 Multi-prompt (segment) generation
+
+The flag mode implements upstream `Kimodo._multiprompt`
+(`kimodo/model/kimodo_model.py:123-378`): one prompt (or one embedding) per
+segment, per-segment frame counts, and C++-side transition blending. The
+stitched feature block has exactly `sum(segment_frames)` frames — transition
+frames are blended into the overlap, never appended.
+
+```sh
+# text segments (needs a text bundle; TEXT_BUNDLE "-" is the embedding path)
+build/kmd-generate MODEL.gguf TEXT_BUNDLE \
+  --text "A person walks forward." --text "A person jumps over an obstacle." \
+  --num-frames 60,45 --num-transition-frames 5 \
+  --steps 100 --seed 42 --constraints constraints.json \
+  --features-out out/features --out out/decoded
+
+# embedding path (one 4096-F32 embedding is reused for every segment)
+build/kmd-generate MODEL.gguf - \
+  --embedding embedding.f32 --multi-prompt --num-frames 60,45 \
+  --num-transition-frames 5 --features-out out/features
+```
+
+Rules:
+
+- Prompt sources: `--text STRING` / `--prompt FILE` are repeatable and ordered
+  (one segment per occurrence; mixing the two is allowed). `--prompts-file
+  FILE` reads one prompt per line (trailing CR stripped, blank lines skipped)
+  and cannot be mixed with the repeatable flags. More than one prompt source
+  automatically enables multi-prompt mode; `--multi-prompt` forces it (needed
+  for a 1-segment sequence or the embedding path).
+- `--embedding FILE` + `--num-frames` is the multi-prompt embedding path: the
+  same 4096-F32 embedding is used for every segment (convenience for
+  mechanical tests; per-segment embeddings are available through the C++ API).
+- `--num-frames N1,N2,...` is **per segment** in multi-prompt mode (in
+  single-prompt mode it stays a per-sample list); one entry per segment is
+  required. `--frames N` is accepted as a fallback and repeated for all
+  segments. Segment lengths are 2..300, at most 16 segments,
+  `--num-transition-frames` defaults to 5, is in 1..60, and must be shorter
+  than every following segment.
+- `--num-samples N` generates N independent sequences (same prompts and
+  conditions, independently seeded noise); output files follow the usual
+  `features_XX.f32`/`meta_XX.json` convention.
+- `--constraints FILE` is the full-sequence constraint document in absolute
+  frames over `sum(segment_frames)`; each segment's condition is built from
+  `crop_move(segment_start, segment_start + segment_frames)` exactly like
+  upstream (segment starts are cumulative sums of the frame counts).
+- Transition blending uses upstream `alpha = torch.linspace(1, 0, nb)`:
+  nb == 5 gives `[1, .75, .5, .25, 0]`, and **nb == 1 keeps the previous
+  frames** (`alpha = [1]`; the pre-T8b 0.5/0.5 special case was a parity bug).
+- meta.json for multi-prompt adds
+  `"multi_prompt": true`, `"prompts": [...]`, `"segment_frames": [...]`,
+  `"num_transition_frames": N`; `frames` is the stitched total and `prompt`
+  remains the first segment prompt (`""` for the embedding path, where
+  `prompts` is `[]`).
+- C++ has no `post_process_motion` (MotionCorrection is a Python extension):
+  flag-mode multi-prompt is upstream `post_processing=False` semantics. The
+  raw features are postprocessed as one whole sequence by the Python pipeline;
+  per-segment postprocessing (upstream `post_processing=True`, spec §9.4
+  option b) remains Python orchestration.
+- Constraint compliance: conditioning guides the motion, but strict keyframe
+  compliance comes from the Python postprocess pass. With the default
+  `separated` CFG at 2 diffusion steps, sparse root2d keyframes are only
+  pulled part-way (measured: target error 0.4-0.9 m); `nocfg` at 2 steps is
+  already within 0.03-0.08 m. Do not treat raw C++ features as
+  constraint-corrected output.
+
+Verified on the aarch64 CPU host (T11 acceptance): a 2×30-frame SOMA run at
+2 diffusion steps produced an 88,560-byte `features.f32` (60×369), the correct
+multi-prompt meta fields, a smooth seam (root step 0.011 m vs 0.039 m median)
+and bit-identical output for a 1-segment multi-prompt run vs the equivalent
+single-prompt constrained run.
+
+## 10. Motion conversion
+
+All conversion logic is vendored upstream `kimodo.exports.motion_convert_lib`.
+Formats: `kimodo` (Kimodo NPZ), `amass` (AMASS/SMPL-X NPZ), `soma-bvh`
+(SOMA BVH), `g1-csv` (G1 MuJoCo CSV/qpos).
+
+```sh
+# plus entry point (same option surface as upstream motion_convert)
+python -m kimodo_plus.convert input.npz output.bvh
+python -m kimodo_plus.convert motion.npz motion_amass.npz --from kimodo --to amass
+python -m kimodo_plus.convert motion.csv motion.npz --from g1-csv --to kimodo
+python -m kimodo_plus.convert out.bvh out.npz --source-fps 120
+
+# installed console scripts
+kimodo-plus-convert motion.npz motion.bvh
+kimodo_convert motion.npz motion.bvh
+
+# vendored upstream CLI is also available directly
+python -m kimodo.scripts.motion_convert --help
+```
+
+Options: `--from`/`--to` (default: infer), `--source-fps`/`--fps`,
+`--no-z-up` (AMASS), `--mujoco-rest-zero` (G1 CSV),
+`--bvh_standard_tpose`/`--bvh-standard-tpose`. Kimodo NPZ output is always
+resampled to 30 Hz (upstream behaviour). BVH paths need `bvhio`.
+
+## 11. Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `TypeError: expected np.ndarray (got numpy.ndarray)` | numpy ≥ 2 with torch 2.2. `pip install 'numpy<2'`. |
+| scipy `Rotation.from_quat(..., scalar_first=True)` error | scipy < 1.14; upgrade scipy. |
+| `RuntimeError` from `post_process_motion` | `motion_correction` extension not built. `pip install -e python/MotionCorrection` or `--no-postprocess`. |
+| BVH export error | install `bvhio`; or use NPZ/AMASS/CSV. |
+| C++ CLI cannot open the GGUF / text bundle | paths are the first two positional arguments; `-` is only valid as TEXT_BUNDLE with `--embedding`. Download weights per [docs/BUILD.md](BUILD.md) §7. |
+| `--constraints` rejected for variable frame counts | use a single `--frames` value for constraint-conditioned batches. |
+| multi-prompt rejected by the Python bridge | use `--features` replay, or run one prompt per invocation (current backend limitation). |
+| `kmd-constraint-dump: unknown skeleton` | use `smplx22`, `somaskel30`, `somaskel77`, `g1skel34` (or `soma30`, `soma77`, `g1`). |
+| conditioning mismatch vs upstream | pass the real `stats.json`; without it a synthetic canonical recipe is used by design. Check `mask.f32` first (must be bit-identical), then `observed.f32` (f32-level tolerance ~1e-5). |
+
+For build/environment issues (GGML submodule, Vulkan, aarch64 MotionCorrection,
+numpy/torch pins) see [docs/BUILD.md](BUILD.md).

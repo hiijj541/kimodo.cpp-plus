@@ -5,10 +5,19 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 struct kimodo_model { std::unique_ptr<kimodo::model> value; std::string last_error; };
 struct kimodo_motion { kimodo::motion_data value; };
+struct kimodo_motion_features { kimodo::motion_features value; };
+
+// n2: the stable C ABI enum must mirror the single shared C++ enum
+// (<kimodo/cfg_type.h>, also aliased as kimodo::detail::cfg_type) by value.
+static_assert(static_cast<int>(kimodo::cfg_type::nocfg) == KIMODO_CFG_NOCFG);
+static_assert(static_cast<int>(kimodo::cfg_type::regular) == KIMODO_CFG_REGULAR);
+static_assert(static_cast<int>(kimodo::cfg_type::separated) == KIMODO_CFG_SEPARATED);
 namespace {
 void set_error(kimodo_model *model, char *buffer, int length, const std::string &message) noexcept {
     if (model) model->last_error = message;
@@ -20,7 +29,135 @@ bool valid_options(const kimodo_generation_options *o, std::string &error) {
     if (!o || o->size != sizeof(*o)) { error = "invalid kimodo_generation_options"; return false; }
     return true;
 }
+bool valid_feature_options(const kimodo_feature_options *o, std::string &error) {
+    if (!o || o->size != sizeof(*o)) { error = "invalid kimodo_feature_options"; return false; }
+    if (static_cast<int>(o->cfg_type) < KIMODO_CFG_NOCFG ||
+        static_cast<int>(o->cfg_type) > KIMODO_CFG_SEPARATED) {
+        error = "invalid kimodo_feature_options cfg_type";
+        return false;
+    }
+    if ((o->num_frames == nullptr) != (o->num_frames_count == 0)) {
+        error = "num_frames and num_frames_count must be supplied together";
+        return false;
+    }
+    if ((o->observed == nullptr) != (o->observed_mask == nullptr)) {
+        error = "observed and observed_mask must be supplied together";
+        return false;
+    }
+    if (o->observed != nullptr && o->condition_values == 0) {
+        error = "condition_values must be positive when observed is supplied";
+        return false;
+    }
+    if ((o->first_heading == nullptr) != (o->first_heading_count == 0)) {
+        error = "first_heading and first_heading_count must be supplied together";
+        return false;
+    }
+    if ((o->initial_noise == nullptr) != (o->initial_noise_values == 0)) {
+        error = "initial_noise and initial_noise_values must be supplied together";
+        return false;
+    }
+    if (o->constraints_json != nullptr && std::strlen(o->constraints_json) > 16u * 1024u * 1024u) {
+        error = "constraints_json exceeds the metadata safety limit";
+        return false;
+    }
+    return true;
 }
+// Resolve the uniform frame count used by the constraint JSON path (upstream
+// shares one condition tensor across the batch).
+bool uniform_frames(const kimodo_feature_options &o, std::uint32_t &frames,
+                    std::uint32_t &num_samples, std::string &error) {
+    if (o.num_frames != nullptr) {
+        if (o.num_frames_count == 0) { error = "num_frames is empty"; return false; }
+        frames = o.num_frames[0];
+        for (std::uint32_t i = 1; i < o.num_frames_count; ++i)
+            if (o.num_frames[i] != frames) {
+                error = "constraints_json requires one shared frame count per batch "
+                        "(resample or split the batch instead)";
+                return false;
+            }
+        num_samples = o.num_frames_count;
+        return true;
+    }
+    frames = o.frames;
+    num_samples = o.num_samples == 0 ? 1u : o.num_samples;
+    return true;
+}
+// One shared translation of kimodo_feature_options into the C++ feature
+// request (plus the optional externally built condition and the effective
+// sample count).  Both generated-batch entry points previously carried their
+// own copy of this mapping and had already diverged (the embedding path only
+// ever forwarded a single embedding), so the two paths now share it.
+struct translated_feature_request {
+    kimodo::feature_options options;
+    kimodo::motion_condition condition;
+    bool has_condition = false;
+    bool has_constraints = false;
+    std::uint32_t batch = 1;
+};
+
+std::expected<translated_feature_request, std::string> translate_feature_options(
+    const kimodo_feature_options &o) {
+    translated_feature_request request;
+    kimodo::feature_options &options = request.options;
+    options.frames = o.frames;
+    options.num_samples = o.num_samples == 0 ? 1u : o.num_samples;
+    if (o.num_frames != nullptr)
+        options.frames_per_sample.assign(o.num_frames, o.num_frames + o.num_frames_count);
+    options.diffusion_steps = o.diffusion_steps;
+    options.seed = o.seed;
+    options.cfg = static_cast<kimodo::cfg_type>(static_cast<int>(o.cfg_type));
+    options.text_cfg_weight = o.text_cfg_weight;
+    options.constraint_cfg_weight = o.constraint_cfg_weight;
+    options.has_first_heading_angle = o.has_first_heading_angle != 0;
+    options.first_heading_angle = o.first_heading_angle;
+    if (o.initial_noise != nullptr)
+        options.initial_noise.assign(o.initial_noise, o.initial_noise + o.initial_noise_values);
+    request.has_condition = o.observed != nullptr;
+    if (request.has_condition) {
+        request.condition.observed.assign(o.observed, o.observed + o.condition_values);
+        request.condition.mask.assign(o.observed_mask, o.observed_mask + o.condition_values);
+        if (o.first_heading != nullptr)
+            request.condition.first_heading.assign(o.first_heading, o.first_heading + o.first_heading_count);
+        if (o.num_frames != nullptr)
+            request.condition.frames.assign(o.num_frames, o.num_frames + o.num_frames_count);
+    }
+    request.has_constraints = o.constraints_json != nullptr && o.constraints_json[0] != '\0';
+    if (request.has_constraints && request.has_condition)
+        return std::unexpected("supply either constraints_json or observed/mask, not both");
+    // One borrowed embedding is shared by the whole generated batch: replicate
+    // it to the effective sample count (the num_frames list length when
+    // supplied, otherwise num_samples).
+    request.batch = o.num_frames != nullptr
+                        ? o.num_frames_count
+                        : (o.num_samples == 0 ? 1u : o.num_samples);
+    return request;
+}
+
+// Build the constraint-JSON condition and rewrite the options to the single
+// shared batch/frame pair.  build_constraint_condition repeats one condition
+// across the samples, so uniform_frames rejects a per-sample frame list with
+// an actionable error.
+std::expected<kimodo::motion_condition, std::string> apply_constraint_options(
+    kimodo::model &model, const kimodo_feature_options &o,
+    translated_feature_request &request) {
+    std::uint32_t frames = 0, num_samples = 0;
+    std::string error;
+    if (!uniform_frames(o, frames, num_samples, error)) return std::unexpected(error);
+    auto built = model.build_constraint_condition(o.constraints_json, frames, num_samples);
+    if (!built) return std::unexpected(built.error());
+    request.options.frames = frames;
+    request.options.num_samples = num_samples;
+    request.options.frames_per_sample.clear();
+    return std::move(*built);
+}
+kimodo_motion_features *finish_features(
+    kimodo_model *m, std::expected<kimodo::motion_features, std::string> generated,
+    char *err, int len) {
+    if (!generated) { set_error(m, err, len, generated.error()); return nullptr; }
+    m->last_error.clear();
+    return new kimodo_motion_features{std::move(*generated)};
+}
+} // namespace
 extern "C" {
 int kimodo_abi_version(void) { return KIMODO_CAPI_ABI_VERSION; }
 kimodo_model *kimodo_model_load(const char *motion, const char *text, const char *adapter, const kimodo_runtime_options *options, char *err, int err_len) {
@@ -67,4 +204,116 @@ int kimodo_motion_frames(const kimodo_motion *m) { return m ? static_cast<int>(m
 int kimodo_motion_joints(const kimodo_motion *m) { return m ? static_cast<int>(m->value.joints) : 0; }
 const float *kimodo_motion_local_rotations_xyzw(const kimodo_motion *m) { return m && !m->value.local_rotations_xyzw.empty() ? m->value.local_rotations_xyzw.data() : nullptr; }
 const float *kimodo_motion_root_positions(const kimodo_motion *m) { return m && !m->value.root_positions.empty() ? m->value.root_positions.data() : nullptr; }
+
+/* ---- T8 additive feature API ---- */
+const char *kimodo_cfg_type_name(kimodo_cfg_type type) {
+    switch (type) {
+        case KIMODO_CFG_NOCFG: return kimodo::cfg_type_name(kimodo::cfg_type::nocfg);
+        case KIMODO_CFG_REGULAR: return kimodo::cfg_type_name(kimodo::cfg_type::regular);
+        case KIMODO_CFG_SEPARATED: return kimodo::cfg_type_name(kimodo::cfg_type::separated);
+    }
+    return "separated";
+}
+int kimodo_cfg_type_parse(const char *name) {
+    if (!name) return -1;
+    const auto parsed = kimodo::parse_cfg_type(name);
+    if (!parsed) return -1;
+    return static_cast<int>(*parsed);
+}
+kimodo_motion_features *kimodo_generate_features(kimodo_model *m, const kimodo_embedding *e, const kimodo_feature_options *o, char *err, int len) {
+    try {
+        std::string error;
+        if (!valid_feature_options(o, error)) { set_error(m, err, len, error); return nullptr; }
+        if (!e || !e->data || e->values != kimodo::embedding_width) { set_error(m, err, len, "embedding must contain exactly 4096 values"); return nullptr; }
+        if (!m || !m->value) { set_error(m, err, len, "invalid model"); return nullptr; }
+        auto request = translate_feature_options(*o);
+        if (!request) { set_error(m, err, len, request.error()); return nullptr; }
+        // M2: the C struct lends ONE embedding; the documented semantics are
+        // "shared by every sample", so replicate it to the resolved batch.
+        std::vector<std::array<float, kimodo::embedding_width>> embeddings(
+            request->batch, std::array<float, kimodo::embedding_width>{});
+        std::copy_n(e->data, kimodo::embedding_width, embeddings.front().data());
+        std::fill(embeddings.begin(), embeddings.end(), embeddings.front());
+        if (request->has_constraints) {
+            auto condition = apply_constraint_options(*m->value, *o, *request);
+            if (!condition) { set_error(m, err, len, condition.error()); return nullptr; }
+            return finish_features(m, m->value->generate_embedding_features(
+                                               embeddings, request->options, &*condition),
+                                   err, len);
+        }
+        return finish_features(m, m->value->generate_embedding_features(
+                                           embeddings, request->options,
+                                           request->has_condition ? &request->condition : nullptr),
+                               err, len);
+    } catch (const std::exception &x) { set_error(m, err, len, x.what()); return nullptr; }
+    catch (...) { set_error(m, err, len, "unknown C++ exception"); return nullptr; }
+}
+kimodo_motion_features *kimodo_generate_text_features(kimodo_model *m, const char *prompt, const kimodo_feature_options *o, char *err, int len) {
+    try {
+        std::string error;
+        if (!valid_feature_options(o, error)) { set_error(m, err, len, error); return nullptr; }
+        if (!prompt) { set_error(m, err, len, "UTF-8 prompt is required"); return nullptr; }
+        if (!m || !m->value) { set_error(m, err, len, "invalid model"); return nullptr; }
+        auto request = translate_feature_options(*o);
+        if (!request) { set_error(m, err, len, request.error()); return nullptr; }
+        const std::string prompts[] = {std::string(prompt)};
+        if (request->has_constraints) {
+            auto condition = apply_constraint_options(*m->value, *o, *request);
+            if (!condition) { set_error(m, err, len, condition.error()); return nullptr; }
+            return finish_features(m, m->value->generate_text_features(
+                                               prompts, request->options, &*condition),
+                                   err, len);
+        }
+        return finish_features(m, m->value->generate_text_features(
+                                           prompts, request->options,
+                                           request->has_condition ? &request->condition : nullptr),
+                               err, len);
+    } catch (const std::exception &x) { set_error(m, err, len, x.what()); return nullptr; }
+    catch (...) { set_error(m, err, len, "unknown C++ exception"); return nullptr; }
+}
+kimodo_motion_features *kimodo_generate_constraints(kimodo_model *m, const kimodo_embedding *e, const kimodo_feature_options *o, char *err, int len) {
+    try {
+        // m2: validate the caller's struct size before touching any pointer
+        // fields (a wrong-size struct must report "invalid
+        // kimodo_feature_options", not a bogus constraints_json error or a bad
+        // dereference), then require the constraint document.
+        std::string error;
+        if (!valid_feature_options(o, error)) { set_error(m, err, len, error); return nullptr; }
+        if (o->constraints_json == nullptr || o->constraints_json[0] == '\0') {
+            set_error(m, err, len, "kimodo_generate_constraints requires options->constraints_json");
+            return nullptr;
+        }
+        return kimodo_generate_features(m, e, o, err, len);
+    } catch (const std::exception &x) { set_error(m, err, len, x.what()); return nullptr; }
+    catch (...) { set_error(m, err, len, "unknown C++ exception"); return nullptr; }
+}
+void kimodo_motion_features_free(kimodo_motion_features *features) { delete features; }
+int kimodo_motion_features_num_samples(const kimodo_motion_features *f) { return f ? static_cast<int>(f->value.num_samples) : 0; }
+int kimodo_motion_features_frames(const kimodo_motion_features *f) {
+    // Header contract: frames() is the FIRST sample's valid frame count.
+    // max_frames() is the padded batch extent and sample_frames(i) is the
+    // per-sample valid count (kimodo_capi.h).
+    return f && !f->value.frames.empty() ? static_cast<int>(f->value.frames.front()) : 0;
+}
+int kimodo_motion_features_max_frames(const kimodo_motion_features *f) { return f ? static_cast<int>(f->value.max_frames) : 0; }
+int kimodo_motion_features_motion_dim(const kimodo_motion_features *f) { return f ? static_cast<int>(f->value.motion_dim) : 0; }
+int kimodo_motion_features_sample_frames(const kimodo_motion_features *f, int sample) {
+    if (!f || sample < 0 || static_cast<unsigned>(sample) >= f->value.frames.size()) return -1;
+    return static_cast<int>(f->value.frames[static_cast<unsigned>(sample)]);
+}
+const float *kimodo_motion_features_data(const kimodo_motion_features *f) { return f && !f->value.data.empty() ? f->value.data.data() : nullptr; }
+kimodo_motion *kimodo_motion_from_features(kimodo_model *m, const kimodo_motion_features *f, std::uint32_t sample, char *err, int len) {
+    try {
+        if (!m || !m->value) { set_error(m, err, len, "invalid model"); return nullptr; }
+        if (!f) { set_error(m, err, len, "invalid motion features"); return nullptr; }
+        auto decoded = m->value->decode_features(f->value, sample);
+        if (!decoded) { set_error(m, err, len, decoded.error()); return nullptr; }
+        m->last_error.clear();
+        return new kimodo_motion{std::move(*decoded)};
+    } catch (const std::exception &x) { set_error(m, err, len, x.what()); return nullptr; }
+    catch (...) { set_error(m, err, len, "unknown C++ exception"); return nullptr; }
+}
+int kimodo_model_motion_dim(const kimodo_model *m) { return m && m->value ? static_cast<int>(m->value->info().motion_dim) : 0; }
+int kimodo_model_joints(const kimodo_model *m) { return m && m->value ? static_cast<int>(m->value->info().joints) : 0; }
+const char *kimodo_model_skeleton(const kimodo_model *m) { return m && m->value ? m->value->info().skeleton.c_str() : nullptr; }
 }

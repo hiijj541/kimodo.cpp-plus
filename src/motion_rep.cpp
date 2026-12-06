@@ -1,6 +1,7 @@
 #include "motion_rep.hpp"
 
 #include <cmath>
+#include <vector>
 
 namespace kimodo::detail {
 std::expected<std::vector<float>, std::string> global_root_to_local_root(
@@ -17,6 +18,8 @@ std::expected<std::vector<float>, std::string> global_root_to_local_root(
     auto scale=[](float stddev) { return std::sqrt(stddev*stddev + 1.e-5f); };
     std::vector<float> result(batch*frames*4);
     for (std::size_t b=0;b<batch;++b) {
+        // Upstream: lengths = x_pad_mask.sum(-1); the velocity helpers use the
+        // per-sample length, not the padded frame count.
         std::size_t length=0; for(std::size_t t=0;t<frames;++t) length += mask[b*frames+t] > .5f;
         if (length < 2 || length > frames) return std::unexpected("invalid root motion mask length");
         std::vector<float> angle(frames), x(frames), y(frames), z(frames);
@@ -34,5 +37,72 @@ std::expected<std::vector<float>, std::string> global_root_to_local_root(
         }
     }
     return result;
+}
+
+std::expected<std::vector<std::size_t>, std::string> pad_mask_lengths(
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames) {
+    if (batch == 0 || frames == 0 || pad_mask.size() != batch*frames)
+        return std::unexpected("invalid attention padding mask dimensions");
+    std::vector<std::size_t> lengths(batch, 0);
+    for (std::size_t b=0;b<batch;++b) {
+        bool ended = false;
+        std::size_t length = 0;
+        for (std::size_t t=0;t<frames;++t) {
+            const float value = pad_mask[b*frames+t];
+            if (!std::isfinite(value))
+                return std::unexpected("attention padding mask contains a non-finite value");
+            const bool valid = value > 0.5f;
+            if (valid && ended)
+                return std::unexpected("attention padding mask must be a contiguous prefix (sample " +
+                                       std::to_string(b) + ")");
+            if (valid) ++length;
+            else ended = true;
+        }
+        if (length == 0)
+            return std::unexpected("attention padding mask leaves a sample with no valid frames");
+        lengths[b] = length;
+    }
+    return lengths;
+}
+
+namespace {
+std::expected<std::vector<float>, std::string> affine_features(
+    std::span<const float> values, std::size_t rows,
+    std::span<const float> mean, std::span<const float> stddevs, float eps,
+    bool normalize) {
+    const std::size_t width = mean.size();
+    if (rows == 0 || width == 0 || stddevs.size() != mean.size() || values.size() != rows*width)
+        return std::unexpected("invalid feature normalization dimensions");
+    if (!std::isfinite(eps) || eps < 0.f)
+        return std::unexpected("invalid feature normalization epsilon");
+    std::vector<float> scale(width);
+    for (std::size_t d=0;d<width;++d) {
+        if (!std::isfinite(mean[d]) || !std::isfinite(stddevs[d]))
+            return std::unexpected("feature normalization statistics must be finite");
+        scale[d] = std::sqrt(stddevs[d]*stddevs[d] + eps);
+        if (!(scale[d] > 0.f))
+            return std::unexpected("feature normalization standard deviation is invalid");
+    }
+    std::vector<float> result(values.size());
+    for (std::size_t row=0;row<rows;++row)
+        for (std::size_t d=0;d<width;++d) {
+            const float value = values[row*width+d];
+            result[row*width+d] = normalize ? (value - mean[d]) / scale[d]
+                                            : value * scale[d] + mean[d];
+        }
+    return result;
+}
+} // namespace
+
+std::expected<std::vector<float>, std::string> normalize_features(
+    std::span<const float> values, std::size_t rows,
+    std::span<const float> mean, std::span<const float> stddevs, float eps) {
+    return affine_features(values, rows, mean, stddevs, eps, true);
+}
+
+std::expected<std::vector<float>, std::string> unnormalize_features(
+    std::span<const float> values, std::size_t rows,
+    std::span<const float> mean, std::span<const float> stddevs, float eps) {
+    return affine_features(values, rows, mean, stddevs, eps, false);
 }
 } // namespace kimodo::detail

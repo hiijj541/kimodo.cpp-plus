@@ -1,0 +1,67 @@
+{
+  "format": "kimodo-constraint-fk-dump-v1",
+  "skeleton": "g1skel34",
+  "joints": 34,
+  "constraints": [
+    {
+      "index": 0,
+      "type": "right-hand",
+      "frames": 3,
+      "has_fk": true,
+      "files": [
+        "frame_indices.i32",
+        "global_joints_positions.f32",
+        "global_joints_rots.f32",
+        "smooth_root_2d.f32",
+        "root_y_pos.f32",
+        "global_root_heading.f32",
+        "heading.f32"
+      ]
+    },
+    {
+      "index": 1,
+      "type": "left-foot",
+      "frames": 2,
+      "has_fk": true,
+      "files": [
+        "frame_indices.i32",
+        "global_joints_positions.f32",
+        "global_joints_rots.f32",
+        "smooth_root_2d.f32",
+        "root_y_pos.f32",
+        "global_root_heading.f32",
+        "heading.f32"
+      ]
+    },
+    {
+      "index": 2,
+      "type": "right-foot",
+      "frames": 1,
+      "has_fk": true,
+      "files": [
+        "frame_indices.i32",
+        "global_joints_positions.f32",
+        "global_joints_rots.f32",
+        "smooth_root_2d.f32",
+        "root_y_pos.f32",
+        "global_root_heading.f32",
+        "heading.f32"
+      ]
+    },
+    {
+      "index": 3,
+      "type": "left-hand",
+      "frames": 1,
+      "has_fk": true,
+      "files": [
+        "frame_indices.i32",
+        "global_joints_positions.f32",
+        "global_joints_rots.f32",
+        "smooth_root_2d.f32",
+        "root_y_pos.f32",
+        "global_root_heading.f32",
+        "heading.f32"
+      ]
+    }
+  ]
+}
