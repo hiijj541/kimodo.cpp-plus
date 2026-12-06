@@ -11,7 +11,8 @@ post-processing step (motion-representation inverse, motion correction,
 SOMA 30 → 77 expansion, NPZ/BVH/CSV/MuJoCo/AMASS/SMPL-X export) is the
 upstream Python code vendored as-is.
 
-Status: **implementation complete; final integration/acceptance (T11) pending**.
+Status: **complete** — release-validated and pushed to `origin/main`: functional
+snapshot `006da64` plus the release-validation commit (this docs revision).
 This file records the final architecture, the task board outcome (T1–T11),
 evidence pointers and the deviations from the original plan. Feature-level
 status is in [docs/FEATURE_PARITY.md](FEATURE_PARITY.md); user docs in
@@ -72,7 +73,7 @@ Task board ids are authoritative; role names below are the planned agents.
 | T8 | `cxx-integration` | Constraint-conditioned sampling wired into the existing sampler; CFG nocfg/regular/separated; per-sample frames + attention padding mask; first_heading_angle; batched feature API (C++ and ABI-additive C API); CLI `--constraints/--features-out/--condition-out/--stats-out`; weight-free integration tests. T8b adds the upstream `_multiprompt` flag mode: repeatable `--text`/`--prompt`, `--prompts-file`, `--multi-prompt`, per-segment `--num-frames`, `--num-transition-frames`, per-segment constraint cropping via T5 `crop_move`, `generate_*_features_sequence` C++ API, multi-prompt meta fields, and the nb==1 blend parity fix (`sequence_transition_alpha`). | src/{model,denoiser,diffusion,generate}.cpp, src/sequence.cpp, include/kimodo/*; kimodo-integration-* tests incl sequence/multiprompt; t8 CLI verified |
 | T9 | `parity-tests` | Independent parity harness: `gen_reference.py` (30 deterministic cases vs vendored upstream + numpy oracle), `compare.py` (C++ CLI element-wise vs both references, T5 golden recomputation, CLI error/edge paths), `verify_pipeline.py` (Python pipeline parity), `run_parity.sh`, generated `REPORT.md`/`results.json`. | tests/parity/README.md, tests/parity/REPORT.md, tests/parity/out/results.json |
 | T10 | `docs` | README rewritten for kimodo.cpp-plus; new docs/USAGE.md + docs/BUILD.md; FEATURE_PARITY finalized (summary counts, every row with implementation/status/evidence, limitations); PARITY finalized/merged with the vendor log; PLAN final status; Implementation-status section appended to the spec. | README.md, docs/{USAGE,BUILD,FEATURE_PARITY,PARITY,PLAN}.md |
-| T11 | `integrator` | Final integration: public-release hygiene (license/NOTICE, no internal paths/secrets/weights), fresh Release + Debug builds, full ctest with real-weight fixtures, parity harness, real-GGUF text→motion end-to-end with constraints + multi-prompt + post-processing + exports, commit & push, acceptance report. | [docs/ACCEPTANCE.md](ACCEPTANCE.md), tests/parity/REPORT.md, this file §Final verification |
+| T11 | `integrator` / `integrator-2` | Final integration (completed): public-release hygiene (license/NOTICE, no internal paths/secrets/weights), clean Release + Debug builds, full Release **40/40** + Debug **40/40** ctests with real-weight fixtures (only the host-blocked llm-text-session fixture test excluded), parity harness 83/83, Python 192 passed / 5 skipped, real-GGUF text→motion end-to-end with constraints + multi-prompt + post-processing + exports (E1–E5 re-measured), no-GGML build 18/18, commit & push, acceptance report. Shipped as functional snapshot `006da64` + release-validation commit on `main` (no force-push). | [docs/ACCEPTANCE.md](ACCEPTANCE.md), tests/parity/REPORT.md, this file §Final verification |
 
 ## Integration order (as executed)
 
@@ -92,20 +93,32 @@ did not edit `src/`; no agent committed to git.
 
 Full evidence and commands: [docs/ACCEPTANCE.md](ACCEPTANCE.md).
 
+Release validation (clean Release + Debug builds on the frozen tree):
+`ctest -E 'llm-text-session'` is **40/40 pass** on both — Release in 125.7 s;
+the Debug assert build passed 39/40 in the main sweep and the gated multiprompt
+E2E passed separately after its per-test timeout was raised from 900 s to 3600 s
+for assert builds (it had timed out at 900 s while making correct progress).
+`tests/parity/run_parity.sh` 83/83, `python -m pytest python/tests -q`
+192 passed / 5 skipped (75.9 s), no-GGML build 18/18. The only excluded test is
+the host-blocked `kimodo-llm-text-session-cpu` (captured 8B LLM2Vec fixture).
+
 Model-free / always runnable (on the aarch64 development host):
 
-- `ctest -R 'constraint|integration'`: **25/25 pass** (7 constraint-module tests +
-  18 sampler/CFG/padding/feature-contract/CLI/sequence tests, including the T8b
-  `kimodo-integration-sequence-test` and the six multi-prompt CLI argument tests).
+- `ctest -R 'constraint|integration'`: **27/27 pass** (7 constraint-module tests +
+  20 sampler/CFG/padding/feature-contract/CLI/sequence tests, including the T8b
+  `kimodo-integration-sequence-test`, the six multi-prompt CLI argument tests and
+  the real-weight gated `kimodo-integration-multiprompt-e2e`).
 - `tests/parity/run_parity.sh`: **83/83 checks PASS**, exit 0 — C++ vs vendored-
   upstream + numpy-oracle conditioning parity over 30 cases (observed raw
   ≤ 4.77e-07, normalized ≤ 8.64e-07, FK ≤ 6.26e-07, mask bit-identical), T5
   golden recomputation (19/19 exact), CLI error/edge paths (30/30), Python
-  pipeline (81/81), phase-2 static parity (29/29, schedule exact for released
-  step counts, DDIM ≤ 2.24e-08) and the real-GGUF feature pipeline (71/71).
-  Report: `tests/parity/REPORT.md`.
-- `python -m pytest python/tests -q`: vendored stack + bridge suite (report in
-  python/SMOKE_TEST.md; final run recorded in docs/ACCEPTANCE.md).
+  pipeline (81/81), phase-2 static parity (29/29: cosine schedule bit-identical
+  to torch on all released step counts, DDIM ≤ 1.49e-08, CFG construction exact)
+  and the real-GGUF feature pipeline (71/71). Report: `tests/parity/REPORT.md`.
+- `python -m pytest python/tests -q`: **192 passed, 5 skipped in 75.9 s**
+  (vendored stack + bridge suite; the skips are documented optional-dependency
+  cases; report in python/SMOKE_TEST.md, final run recorded in
+  docs/ACCEPTANCE.md).
 - `kmd-constraint-dump`, `kmd-generate --help`, `python -m kimodo_plus.generate
   --help`, `python -m kimodo_plus.convert --help` verified.
 

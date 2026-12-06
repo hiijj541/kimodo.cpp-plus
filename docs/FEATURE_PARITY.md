@@ -343,7 +343,7 @@ P2 — optional/non-runtime (inventory only):
   **83/83 checks PASS** (30 conditioning cases: observed raw ≤ 4.77e-07,
   normalized ≤ 8.64e-07, FK ≤ 6.26e-07, mask mismatch 0 everywhere; 19 T5 goldens
   recomputed exactly; 30/30 CLI error/edge paths; Python pipeline 81/81;
-  phase-2 static 29/29 with schedule exact for key step counts; real-GGUF
+  phase-2 static 29/29 with the cosine schedule bit-identical to torch after the T8 hardening; real-GGUF
   feature pipeline 71/71). Evidence: `tests/parity/REPORT.md` and
   `tests/parity/out/results.json` (report is host-path-free).
 - Python stack evidence: `python/SMOKE_TEST.md` (encode→inverse 7.15e-7, FK
@@ -399,3 +399,5 @@ claims must be backed by a named test or a documented manual verification.
 | 2026-12-05 | T10 finalization: every row updated with final implementation location, status and test evidence; added §0 summary counts, §12 resolved environment constraints, §13 remaining gaps, §14 final evidence/method, §15 known limitations/environment constraints; row IDs and feature/semantics columns unchanged |
 | 2026-12-06 | T10 verification pass: parity harness final run 81/81 checks PASS (conditioning 30/30, T5 goldens exact, CLI edge paths, Python pipeline); combined Python suite 186 passed / 4 skipped; documented commands and CLI help/flags re-verified against the built binaries |
 | 2026-12-06 | T11 integration: T8b multi-prompt flag mode implemented — rows T5, G8, F3 updated to IMPLEMENTED, K16/K17/P7 annotated; summary counts updated (implemented 55 / partial 6); parity harness final 83/83 PASS; real text-prompt and multi-prompt E2E recorded in docs/ACCEPTANCE.md; review NIT K15 corrected to shared-batch scope |
+| 2026-12-06 | T8 pre-release hardening (M2/m2/m4/m5/m6/m8/m9/m10/n2): C-API embedding batch replication + validation order + dedupe, denoiser GGML-context RAII, upstream-exact DDIM reciprocals and cosine schedule (PyTorch CPU double-accumulator cumprod; alpha_cumprod/prev **bit-identical** to torch on all five released schedules, parity static schedule max_abs 0.0 vs was 2.98e-07–4.77e-07), pad-mask shape validation, frame-accessor contract, shared `include/kimodo/cfg_type.h`. Golden `tests/integration/data/single_prompt_regression.f32` regenerated (sha256 `4acdbf8b…`; supersedes `b5b0a0d9…`); gated E2E Run E prints max_abs = 0 |
+| 2026-12-06 | T11 release validation on the frozen tree: clean Release + Debug builds; Release ctest **40/40** (125.7 s) and Debug **40/40** (assert build; only host-blocked `llm-text-session` fixture test excluded from both), parity harness **83/83**, Python **192 passed / 5 skipped** (75.9 s), no-GGML build **18/18**, real-model E2E E1–E5 re-measured, public-release hygiene (no internal paths/secrets/weights). Shipped as functional snapshot `006da64` + release-validation commit on `main` |

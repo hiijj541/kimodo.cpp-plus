@@ -136,5 +136,8 @@ if(KIMODO_HAVE_GGML)
       "${KIMODO_MULTIPROMPT_E2E_MODEL}"
       "${CMAKE_CURRENT_SOURCE_DIR}/data"
       "${KIMODO_ROOT_PARITY_MODEL}")
-  set_tests_properties(kimodo-integration-multiprompt-e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+  # Release runs of the gated E2E take ~100 s; assert-enabled Debug builds are
+  # roughly an order of magnitude slower (full sweep observed > 900 s), so the
+  # per-test timeout must accommodate Debug/CI assert builds.
+  set_tests_properties(kimodo-integration-multiprompt-e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 3600)
 endif()

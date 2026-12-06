@@ -2623,7 +2623,7 @@ changes to §§3–8:
 ## F.3 Verification snapshot (for this appendix)
 
 - `ctest -R 'constraint|integration'` on the verified aarch64 build tree:
-  **25/25 tests pass** (7 constraint-module tests, model-free
+  **27/27 tests pass** (7 constraint-module tests, model-free
   sampler/feature/sequence integration tests, and the CLI-rule tests including
   the T8b multi-prompt argument tests).
 - `tests/parity/gen_reference.py`: 30/30 deterministic reference cases generate

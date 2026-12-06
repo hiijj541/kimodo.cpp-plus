@@ -373,6 +373,16 @@ weights are **not** redistributed by this repository.
 
 ## Status and limitations
 
+**Release status.** The functional snapshot of kimodo.cpp-plus is on `main`
+(commit `006da64`, on top of kimodo.cpp `75ed52d`), followed by the
+release-validation commit containing this README and the final acceptance
+numbers. Validation on the frozen tree: clean Release and Debug builds, full
+C++ ctest **40/40 pass** on both (only the host-blocked
+`kimodo-llm-text-session-cpu` fixture test excluded; see below), parity harness
+**83/83 checks**, Python suite **192 passed / 5 skipped**, no-GGML build 18/18,
+and real-model end-to-end runs (text single/multi-prompt, embedding paths,
+SOMA/SMPL-X/G1 constraints + post-processing + exports).
+
 Implemented and verified on this branch:
 
 - Constraint conditioning: **C++ vs upstream Python parity**. Four skeletons ×
@@ -386,8 +396,9 @@ Implemented and verified on this branch:
   [tests/parity/](tests/parity/) — generated evidence in
   [tests/parity/REPORT.md](tests/parity/REPORT.md).
 - C++ unit/integration tests for the constraint module and the new sampler
-  features (`ctest -R 'constraint|integration'`: 25/25 pass on the verified
-  aarch64 host, including the T8b multi-prompt sequence/CLI tests).
+  features (`ctest -R 'constraint|integration'`: 27/27 pass on the verified
+  aarch64 host, including the T8b multi-prompt sequence/CLI tests and the
+  real-weight gated `kimodo-integration-multiprompt-e2e`).
 - C++ → Python feature contract: a C++ `--constraints --condition-out` run
   produced conditioning buffers **bit-identical** to `kmd-constraint-dump`
   for the same input, and the Python bridge decoded/exported C++ features
