@@ -185,7 +185,10 @@ operation order; see 5).
   composing (kinematics.py:50-54), so the numbers that enter the math are
   neutral - neutral[root] (root exactly zero). Generated C++ tables may
   therefore either store the raw asset values or the recentered values; T4's
-  generator stores recentered neutral joints. Both are equivalent under fk().
+  generator stores the RAW asset values (verified: smplx22
+  neutral_joints[0] = [0.0022525, -0.3722622, 0.0123290] in
+  skeleton_data_gen.inc). This is equivalent under fk(), which subtracts
+  neutral_joints[root_idx] internally.
 - Rest-pose trap (verified, contradicts a naive reading of the upstream code):
   kinematics.fk() begins with
 
@@ -944,7 +947,11 @@ def create_conditions_from_constraints_batched(constraints_lst, lengths,
     return stack(obs_l), stack(mask_l)
 ~~~
 
-Semantics the C++ API must mirror:
+Semantics the upstream wrapper defines. The current C++ port implements the
+shared-constraint form only (`create_conditions_batched_shared`); the
+per-sample list-of-lists form is not implemented (see §9.2 as-built delta and
+FEATURE_PARITY K15). The remaining list items document the upstream contract
+that the shared form reproduces:
 
 1. Shared constraints (plain list, or empty list): build ONE condition tensor of
    T = max(lengths) and broadcast/repeat it to len(lengths) samples.
@@ -1568,6 +1575,12 @@ Rules:
   new API surface is additive (9.4).
 
 ## 9.2 Proposed C++ API (T5 contract)
+
+As-built note: the sketch below is the original T5 contract. The shipped API
+implements it with two deviations: (a) the batched wrapper is
+`create_conditions_batched_shared` (one shared constraint list with per-sample
+lengths) rather than the per-sample list-of-lists `create_conditions_batched`;
+(b) struct/field names follow the implementation and are listed in §F.2.
 
 ~~~cpp
 namespace kimodo::detail {
@@ -2609,23 +2622,24 @@ changes to §§3–8:
 | Item | §9 draft | As built |
 |---|---|---|
 | C API for constraints | Sketch proposed `kimodo_generate_embedding_with_constraints(...)` and a `kimodo_motion_features` struct | Additive ABI v1 API: `kimodo_feature_options` (size-tagged), `kimodo_motion_features`, `kimodo_generate_features`, `kimodo_generate_text_features`, `kimodo_generate_constraints`, `kimodo_motion_from_features`, plus metadata getters. Existing v1 symbols/structs unchanged. |
-| C++ API | Sketch proposed `generate_embedding_with_constraints(...)` | Implemented as drafted plus `generate_text_with_constraints(...)`, batched `generate_*_features(...)`, `build_constraint_condition(...)`, `decode_features(...)` (`include/kimodo/kimodo.hpp`). |
+| C++ API | Sketch proposed `generate_embedding_with_constraints(...)` | Implemented as drafted plus `generate_text_with_constraints(...)`, batched `generate_*_features(...)`, `build_constraint_condition(...)`, `decode_features(...)` (`include/kimodo/kimodo.hpp`). As-built delta: the sketched per-sample list-of-lists `create_conditions_batched` API does NOT exist; only `create_conditions_batched_shared` (one shared constraint list, per-sample lengths) is implemented. See FEATURE_PARITY K15 (PARTIAL) and §7.6. |
 | CLI flag spelling | Draft says `--first_heading_angle` | Implemented as `--first-heading-angle` (plus `--cfg-type`, `--cfg-weight`, `--observed-raw`, `--observed-normalized`, `--noise-file`, `--headings-file`, `--condition-out`, `--stats-out`, `--out`); `kmd-generate --help` is authoritative. |
-| `kmd-constraint-dump` meta.json | Draft lists `constraints_sha256`/`observed_sha256`/`mask_sha256` | Actual: `constraints: {path, sha256}`, `constraints_count`, `masked_cells`, `mask_true`, `observed_sha256`, `mask_sha256`, `fk_dump`, `batch`, `stats.{global_root,local_root,body}` with `recipe`/`source`, `tool`. Superset of the draft; parity harness consumes the actual keys. |
+| `kmd-constraint-dump` meta.json | Draft lists `constraints_sha256`/`observed_sha256`/`mask_sha256` | Actual: `constraints: {path, sha256}`, `constraints_count`, `masked_cells`, `mask_true`, `observed_sha256`, `mask_sha256`, `fk_dump`, `batch`, `stats.{global_root,body}` with `recipe`/`source`, `tool`. `local_root` statistics are intentionally NOT echoed here: the conditioning module never reads them (they belong to the denoiser's global-root conversion). Superset of the draft otherwise; parity harness consumes the actual keys. |
 | Multi-sample features | Draft suggested "one file per sample" | Implemented exactly: `features.f32`+`meta.json` for one sample, `features_XX.f32`+`meta_XX.json` for several. |
 | `features.f32` meta | Draft schema | Implemented `format: kimodo-motion-features-v1`, `frames`, `motion_dim`, `joints`, `skeleton`, `fps`, `is_normalized: false`, `prompt`, `seed`, `diffusion_steps`, `cfg{type,text_weight,constraint_weight}`, `first_heading_angle`, `num_samples`, `frames_per_sample` (multi), `stats`, `constraints{path,sha256}`. |
 | Normalization statistics source | §9.6 says GGUF `stats.*` | Implemented; `kmd-generate --stats-out` writes exactly the JSON shape `kmd-constraint-dump --stats` accepts (`global_root`/`local_root`/`body`), so checkpoint-exact fixtures need no manual conversion. |
 | Multiprompt with constraints | §9.4 recommended option (a) (C++ full loop) | **Implemented (T8b)**: full upstream `_multiprompt` loop incl. per-segment `crop_move`, transition conditions, translate/mask-clear/blend (nb==1 fixed), repeatable prompt flags, per-segment `--num-frames`, `--num-transition-frames`, multi-prompt meta, and `generate_*_features_sequence` C++ API. Option-(b) `--observed/--mask` plumbing retained for Python-orchestrated segments; per-segment postprocess is Python-only. Verified end-to-end with real SOMA weights (`kimodo-integration-multiprompt-e2e`, T11 text and embedding runs). |
 | Negative frame indices | §9.5: C++ should reject | Implemented and covered by the parity error-path tests (documented divergence from upstream's silent Python wrap). |
-| 3-component `smooth_root_2d` | §6.5 says reproduce + may warn | Implemented exactly with a warning; covered by a dedicated parity case. |
+| 3-component `smooth_root_2d` | §6.5 says reproduce + may warn | Implemented exactly (columns [0,1] kept, never "fixed"); `kmd-constraint-dump` prints a stderr warning when the 3-component form is used, and a dedicated parity case pins the quirk. |
 | Duplicate target indices | §7.3 last occurrence wins | Implemented exactly (sort + stable dedupe keeping the last source row, emit ascending); dedicated duplicate-frames parity case. |
 
 ## F.3 Verification snapshot (for this appendix)
 
 - `ctest -R 'constraint|integration'` on the verified aarch64 build tree:
-  **27/27 tests pass** (7 constraint-module tests, model-free
+  **28/28 tests pass** (7 constraint-module tests, model-free
   sampler/feature/sequence integration tests, and the CLI-rule tests including
-  the T8b multi-prompt argument tests).
+  the T8b multi-prompt argument tests and the post-audit
+  `--constraints`/`--observed` conflict regression).
 - `tests/parity/gen_reference.py`: 30/30 deterministic reference cases generate
   with the vendored upstream stack and agree with the independent numpy oracle
   within 8e-7; `tests/parity/compare.py` compares the C++ CLI against both

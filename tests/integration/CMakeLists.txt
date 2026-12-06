@@ -104,6 +104,13 @@ if(KIMODO_HAVE_GGML)
   # T8b multi-prompt flag mode: the --help output must advertise the new flag
   # surface, and the multi-prompt argument validation must fail before any
   # weights/model access (all of these use bogus model paths on purpose).
+  # P-16: --constraints together with --observed/--mask is ambiguous; the CLI
+  # must reject it before loading any weights (same contract as the C API).
+  add_test(NAME kimodo-integration-cli-constraints-observed-conflict-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2 --constraints c.json
+            --observed o.f32 --mask m.f32)
+  set_tests_properties(kimodo-integration-cli-constraints-observed-conflict-test
+    PROPERTIES WILL_FAIL TRUE)
   add_test(NAME kimodo-integration-cli-multiprompt-help-test
     COMMAND kmd-generate ignored ignored --help)
   set_tests_properties(kimodo-integration-cli-multiprompt-help-test PROPERTIES

@@ -42,8 +42,11 @@ pip install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple 
 ```
 
 `pip install -e python/` (`PYTHONPATH=python` also works) makes `import kimodo` available.
-Assets are **not** inside the python package in this repository: they live in the shared
-`<repo>/assets/` tree. Resolution order (see `kimodo/assets.py`):
+A wheel built from the repository checkout (`pip wheel --no-deps python/`) bundles the
+`<repo>/assets/` tree as `kimodo/assets`, so the same resolution order works after a
+non-editable install. The distribution name is **`kimodo-plus`** while the package
+namespace stays `kimodo` (the vendored imports require it), so it cannot be installed
+alongside the upstream `kimodo` distribution. Resolution order (see `kimodo/assets.py`):
 
 1. `$KIMODO_ASSETS_DIR` — explicit override, pointing at the directory that contains
    `skeletons/` and `demo/` (i.e. `<repo>/assets`);

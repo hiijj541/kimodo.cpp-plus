@@ -137,7 +137,10 @@ typedef struct kimodo_feature_options {
     uint32_t initial_noise_values;
     /* Externally built normalized condition (spec sections 7 and 9.4).
      * observed and observed_mask must be supplied together; condition_values is
-     * num_samples * max_frames * motion_dim.  first_heading is optional [num_samples]. */
+     * num_samples * max_frames * motion_dim.  first_heading is an independent
+     * optional [num_samples] per-sample initial heading; it is honoured with or
+     * without observed/mask and is merged into the constraint-built condition
+     * on the constraints_json path. */
     const float *observed;
     const float *observed_mask;
     uint32_t condition_values;

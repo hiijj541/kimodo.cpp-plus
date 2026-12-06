@@ -44,6 +44,31 @@ std::vector<float> combined_std(const kimodo::motion_stats &stats, unsigned moti
     std::copy_n(stats.body_std.begin(), motion_dim - 5, stddev.begin() + 5);
     return stddev;
 }
+
+// One-frame constraint document for the 22-joint synthetic skeleton.  Only the
+// frames written by the constraint are set; the local rotations are all
+// identity so the document stays small and readable.
+std::string one_frame_constraint_json(const char *type, unsigned joint_count,
+                                      int frame_index) {
+    std::string document = "[{\"type\": \"";
+    document += type;
+    document += "\", \"frame_indices\": [";
+    document += std::to_string(frame_index);
+    document += "], \"local_joints_rot\": [[";
+    for (unsigned joint = 0; joint < joint_count; ++joint) {
+        if (joint != 0) document += ", ";
+        document += "[0.0, 0.0, 0.0]";
+    }
+    document += "]], \"root_positions\": [[0.0, 1.0, 0.0]], "
+                "\"smooth_root_2d\": [[0.0, 0.0]]}]";
+    return document;
+}
+
+std::size_t count_true(const std::vector<float> &mask) {
+    std::size_t count = 0;
+    for (float value : mask) count += value > 0.5f ? 1 : 0;
+    return count;
+}
 } // namespace
 
 int main() {
@@ -103,6 +128,32 @@ int main() {
     assert(mask_true > 0);
     assert(mask_true != values * samples);  // sparse conditioning
     assert(mask_true == samples * direct->mask_true_count());
+
+    // 2b. The fullbody and end-effector families (not just root2d) must reach
+    // the same T5 conditioning through the model API; compare against the
+    // model-free T5 build and require the write sets to differ.
+    const std::string fullbody_json =
+        one_frame_constraint_json("fullbody", model->info().joints, 0);
+    const std::string end_effector_json =
+        one_frame_constraint_json("left-hand", model->info().joints, 1);
+    auto fullbody = model->build_constraint_condition(fullbody_json, frames, 1);
+    auto end_effector = model->build_constraint_condition(end_effector_json, frames, 1);
+    assert(fullbody && end_effector);
+    auto fullbody_direct = kimodo::detail::build_constraint_condition(
+        model->info().gguf_skeleton, mean, stddev, fullbody_json, frames, true);
+    auto end_effector_direct = kimodo::detail::build_constraint_condition(
+        model->info().gguf_skeleton, mean, stddev, end_effector_json, frames, true);
+    assert(fullbody_direct && end_effector_direct);
+    assert(fullbody->observed == fullbody_direct->observed);
+    assert(fullbody->mask == fullbody_direct->mask);
+    assert(end_effector->observed == end_effector_direct->observed);
+    assert(end_effector->mask == end_effector_direct->mask);
+    const std::size_t root2d_cells = count_true(condition->mask);
+    const std::size_t fullbody_cells = count_true(fullbody->mask);
+    const std::size_t end_effector_cells = count_true(end_effector->mask);
+    assert(fullbody_cells > root2d_cells);
+    assert(end_effector_cells > 0);
+    assert(fullbody_cells != end_effector_cells);
 
     // 3. to_normalize=true normalizes the WHOLE buffer: cells no constraint
     // wrote become (0 - mean) / sqrt(std^2 + 1e-5), not zero (spec 7.2/7.5).

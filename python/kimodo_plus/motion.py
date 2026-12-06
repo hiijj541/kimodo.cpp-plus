@@ -57,14 +57,17 @@ from .skeleton import (
 )
 
 # Canonical output dict keys of upstream `Kimodo.__call__` (see
-# kimodo/model/kimodo_model.py:534-560).  The raw inverse also returns
-# `posed_joints_norootpos`, which upstream does not document as part of the public
-# output contract and which is inconsistent after SOMA 30->77 expansion, so the
-# bridge filters to these seven keys by default.
+# kimodo/model/kimodo_model.py:534-560).  Upstream saves the raw inverse dict, so
+# a Kimodo NPZ contains all eight keys, including posed_joints_norootpos.  The
+# key intentionally keeps the SESSION joint count after SOMA 30->77 expansion
+# (upstream's output_to_SOMASkeleton77 copies the dict and only replaces the
+# 77-joint entries), which is why the bridge preserves it unchanged instead of
+# recomputing it from the expanded rotations.
 OUTPUT_KEYS: tuple[str, ...] = (
     "local_rot_mats",
     "global_rot_mats",
     "posed_joints",
+    "posed_joints_norootpos",
     "root_positions",
     "smooth_root_pos",
     "foot_contacts",
@@ -193,6 +196,7 @@ def _validate_output_shapes(
         "local_rot_mats": (num_frames, skeleton.nbjoints, 3, 3),
         "global_rot_mats": (num_frames, skeleton.nbjoints, 3, 3),
         "posed_joints": (num_frames, skeleton.nbjoints, 3),
+        "posed_joints_norootpos": (num_frames, skeleton.nbjoints, 3),
         "root_positions": (num_frames, 3),
         "smooth_root_pos": (num_frames, 3),
         "foot_contacts": (num_frames, 4),
@@ -318,7 +322,7 @@ class MotionOutput:
         return int(self.output["local_rot_mats"].shape[1])
 
     def to_numpy(self) -> dict[str, np.ndarray]:
-        """Upstream-format numpy output dict (7 canonical keys)."""
+        """Upstream-format numpy output dict (8 canonical keys)."""
         return {key: np.asarray(value.detach().cpu().numpy()) for key, value in self.output.items()}
 
     def batched(self) -> dict[str, torch.Tensor]:
@@ -603,7 +607,7 @@ class SaveResult:
 
 
 def save_kimodo_npz(path: str | os.PathLike[str], motion: MotionOutput | Mapping[str, Any]) -> Path:
-    """Save a Kimodo NPZ (7 canonical keys) via the vendored writer."""
+    """Save a Kimodo NPZ (the 8 upstream canonical keys) via the vendored writer."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = motion.to_numpy() if isinstance(motion, MotionOutput) else dict(motion)

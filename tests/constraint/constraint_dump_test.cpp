@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -82,6 +83,14 @@ json read_json(const fs::path& path) {
 void write_text(const fs::path& path, const std::string& text) {
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
     stream << text;
+}
+
+std::string read_text(const fs::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return {};
+    }
+    return std::string(std::istreambuf_iterator<char>(stream), {});
 }
 
 class temp_tree {
@@ -530,6 +539,30 @@ int main(int argc, char** argv) {
                 }
                 reporter.check(samples_equal, "CLI: --batch repeats the shared condition for every sample");
             }
+        }
+
+        // ---- oversized request limits (P-11) ------------------------------
+        {
+            const std::string constraints_path =
+                (data_dir / cases[11]["dir"].get<std::string>() / "constraints.json").string();
+            const fs::path message_path = temp.root() / "limit_message.txt";
+            const int huge_frames = run_command(
+                shell_quote(cli) + " --skeleton somaskel30 --constraints " + shell_quote(constraints_path) +
+                " --frames 4294967295 --out " + shell_quote((temp.root() / "huge_frames").string()) +
+                " > /dev/null 2> " + shell_quote(message_path.string()));
+            reporter.check(huge_frames != 0, "limits: --frames 4294967295 is rejected");
+            reporter.check(read_text(message_path).find("exceeds the supported maximum") != std::string::npos,
+                           "limits: oversized --frames reports the supported maximum");
+            const fs::path lengths_path = temp.root() / "long_lengths.txt";
+            write_text(lengths_path, "10001\n");
+            const int long_batch = run_command(
+                shell_quote(cli) + " --skeleton somaskel30 --constraints " + shell_quote(constraints_path) +
+                " --batch " + shell_quote(lengths_path.string()) + " --out " +
+                shell_quote((temp.root() / "long_batch").string()) + " > /dev/null 2> " +
+                shell_quote(message_path.string()));
+            reporter.check(long_batch != 0, "limits: --batch length 10001 is rejected");
+            reporter.check(read_text(message_path).find("exceeds the supported maximum") != std::string::npos,
+                           "limits: oversized --batch length reports the supported maximum");
         }
     } catch (const std::exception& exception) {
         std::printf("[FAIL] unexpected exception: %s\n", exception.what());

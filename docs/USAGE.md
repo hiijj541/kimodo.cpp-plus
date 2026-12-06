@@ -548,9 +548,10 @@ Defaults: post-processing ON for every non-G1 model, always OFF for G1
 (`--no-sanitize` disables); a random seed is drawn and printed when `--seed`
 is omitted. Multi-sample output follows upstream naming
 (`<output>_00.npz`, … inside a folder). Multi-prompt (period-separated
-prompts / `--duration "3 2"`) works only with `--features` replay for the C++
-backend at present; the C++ flag-mode CLI accepts one prompt per run (see
-[Status and limitations](../README.md#status-and-limitations)).
+prompts / `--duration "3 2"`) is forwarded to the C++ T8b surface (repeated
+prompts + per-segment frame counts + `--multi-prompt`); with `--features` the
+same request is replay-decoded without the C++ sampler. The C++ flag-mode CLI
+also accepts repeated `--text`/`--prompt` directly (see §8.4).
 
 ### 8.3 Direct C++ CLI invocation (no Python bridge)
 
@@ -741,7 +742,7 @@ resampled to 30 Hz (upstream behaviour). BVH paths need `bvhio`.
 | BVH export error | install `bvhio`; or use NPZ/AMASS/CSV. |
 | C++ CLI cannot open the GGUF / text bundle | paths are the first two positional arguments; `-` is only valid as TEXT_BUNDLE with `--embedding`. Download weights per [docs/BUILD.md](BUILD.md) §7. |
 | `--constraints` rejected for variable frame counts | use a single `--frames` value for constraint-conditioned batches. |
-| multi-prompt rejected by the Python bridge | use `--features` replay, or run one prompt per invocation (current backend limitation). |
+| multi-prompt rejected for an older C++ binary | rebuild the C++ CLI with the T8b multi-prompt surface (`--multi-prompt` + repeatable prompts + per-segment `--num-frames`), or replay `--features`.
 | `kmd-constraint-dump: unknown skeleton` | use `smplx22`, `somaskel30`, `somaskel77`, `g1skel34` (or `soma30`, `soma77`, `g1`). |
 | conditioning mismatch vs upstream | pass the real `stats.json`; without it a synthetic canonical recipe is used by design. Check `mask.f32` first (must be bit-identical), then `observed.f32` (f32-level tolerance ~1e-5). |
 

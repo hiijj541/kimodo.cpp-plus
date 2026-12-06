@@ -581,6 +581,128 @@ void test_json_hardening(test_reporter& reporter) {
                    "hardening: custom nesting limits are honoured");
 }
 
+void test_public_api_validation(test_reporter& reporter) {
+    // P-03 regression: the constraint_set fields are public, so manually built
+    // or truncated sets must fail with a structured error instead of being read
+    // past their end.  (The original report reproduced these as ASan heap
+    // overflows in resolve_constraint and crop_move.)
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    const skeleton_data& smplx22 = get_skeleton("smplx22");
+    const std::size_t joints = soma30.joints();
+
+    {
+        constraint_set truncated;
+        truncated.type = constraint_type::fullbody;
+        truncated.frame_indices = {0, 1};
+        truncated.json_joints = 3;
+        truncated.has_local_joints_rot = true;
+        truncated.local_joints_rot.assign(6, 0.0F); // expects frames * 3 * 3 = 18
+        truncated.has_root_positions = true;
+        truncated.root_positions = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+        const std::expected<void, std::string> resolved =
+            kimodo::detail::resolve_constraint(soma30, truncated);
+        reporter.check(!resolved && contains(resolved.error(), "local_joints_rot"),
+                       "public API: truncated local_joints_rot is rejected");
+    }
+    {
+        constraint_set truncated;
+        truncated.type = constraint_type::fullbody;
+        truncated.frame_indices = {0, 1};
+        truncated.json_joints = joints;
+        truncated.has_local_joints_rot = true;
+        truncated.local_joints_rot.assign(2 * joints * 3, 0.0F);
+        truncated.has_root_positions = true;
+        truncated.root_positions = {0.0F, 0.0F, 0.0F}; // expects frames * 3 = 6
+        const std::expected<void, std::string> resolved =
+            kimodo::detail::resolve_constraint(soma30, truncated);
+        reporter.check(!resolved && contains(resolved.error(), "root_positions"),
+                       "public API: truncated root_positions is rejected");
+    }
+    {
+        constraint_set root;
+        root.type = constraint_type::root2d;
+        root.frame_indices = {0, 1};
+        root.has_smooth_root_2d = true;
+        root.smooth_root_2d = {0.0F, 0.0F, 0.0F}; // expects frames * 2 = 4
+        const std::expected<void, std::string> resolved =
+            kimodo::detail::resolve_constraint(soma30, root);
+        reporter.check(!resolved && contains(resolved.error(), "smooth_root_2d"),
+                       "public API: truncated root2d smooth_root_2d is rejected");
+    }
+
+    // A valid fullbody constraint records the resolved skeleton and joint count
+    // so crop_move can verify caller/skeleton agreement.
+    const json document = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({1, 4})},
+        {"local_joints_rot", axis_angle_block(2, joints)},
+        {"root_positions", root_positions_block({{0.1, 0.9, 0.2}, {0.5, 0.95, 0.3}})},
+    }});
+    const std::vector<constraint_set> constraints = load_ok(soma30, document);
+    if (constraints.size() != 1) {
+        reporter.check(false, "public API: valid fullbody setup");
+        return;
+    }
+    reporter.check(constraints[0].resolved_skeleton_key == soma30.key &&
+                       constraints[0].resolved_joint_count == joints,
+                   "public API: resolve_constraint records skeleton and joint count");
+
+    // P-03 reproduction 2: cropping a somaskel30-resolved set with another
+    // skeleton used to read the 22/30-stride arrays with the 77-stride index.
+    const std::expected<constraint_set, std::string> cross_skeleton =
+        kimodo::detail::crop_move(smplx22, constraints[0], 0, 10);
+    reporter.check(!cross_skeleton && contains(cross_skeleton.error(), "resolved against skeleton"),
+                   "public API: cross-skeleton crop_move is rejected");
+
+    // Truncated derived state must be rejected too.
+    {
+        constraint_set broken = constraints[0];
+        broken.global_joints_positions.clear();
+        const std::expected<constraint_set, std::string> cropped =
+            kimodo::detail::crop_move(soma30, broken, 0, 10);
+        reporter.check(!cropped && contains(cropped.error(), "global_joints_positions"),
+                       "public API: truncated FK positions are rejected by crop_move");
+    }
+    {
+        constraint_set broken = constraints[0];
+        broken.global_joints_rots.resize(broken.global_joints_rots.size() - 1);
+        const std::expected<constraint_set, std::string> cropped =
+            kimodo::detail::crop_move(soma30, broken, 0, 10);
+        reporter.check(!cropped && contains(cropped.error(), "global_joints_rots"),
+                       "public API: truncated FK rotations are rejected by crop_move");
+    }
+    {
+        constraint_set broken = constraints[0];
+        broken.root_y_pos.clear();
+        const std::expected<constraint_set, std::string> cropped =
+            kimodo::detail::crop_move(soma30, broken, 0, 10);
+        reporter.check(!cropped && contains(cropped.error(), "root_y_pos"),
+                       "public API: truncated root_y_pos is rejected by crop_move");
+    }
+    {
+        constraint_set empty_root;
+        empty_root.type = constraint_type::root2d;
+        empty_root.frame_indices = {0};
+        empty_root.has_smooth_root_2d = true;
+        empty_root.smooth_root_2d = {1.0F, 2.0F};
+        if (kimodo::detail::resolve_constraint(soma30, empty_root)) {
+            empty_root.resolved_smooth_root_2d.clear();
+            const std::expected<constraint_set, std::string> cropped =
+                kimodo::detail::crop_move(soma30, empty_root, 0, 10);
+            reporter.check(!cropped && contains(cropped.error(), "resolved_smooth_root_2d"),
+                           "public API: truncated resolved smooth root is rejected by crop_move");
+        } else {
+            reporter.check(false, "public API: root2d validation setup failed");
+        }
+    }
+    // Valid crops propagate the recorded skeleton metadata.
+    const std::expected<constraint_set, std::string> valid_crop =
+        kimodo::detail::crop_move(soma30, constraints[0], 0, 10);
+    reporter.check(valid_crop && valid_crop->resolved_skeleton_key == soma30.key &&
+                       valid_crop->resolved_joint_count == joints,
+                   "public API: crop_move propagates resolved skeleton metadata");
+}
+
 void test_type_helpers(test_reporter& reporter) {
     using kimodo::detail::constraint_type_name;
     using kimodo::detail::is_end_effector_type;
@@ -620,6 +742,7 @@ int main(int argc, char** argv) {
         test_crop_move(reporter);
         test_parse_errors(reporter);
         test_json_hardening(reporter);
+        test_public_api_validation(reporter);
         test_type_helpers(reporter);
     } catch (const std::exception& exception) {
         std::printf("[FAIL] unexpected exception: %s\n", exception.what());

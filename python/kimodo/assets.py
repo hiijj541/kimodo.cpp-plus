@@ -40,9 +40,33 @@ SKELETONS_ROOT = ASSETS_ROOT / "skeletons"
 SOMA_ASSETS_ROOT = ASSETS_ROOT / "SOMA"
 
 
+def _missing_asset_error(asset_path: Path) -> FileNotFoundError:
+    """Build the actionable error raised when a vendored asset cannot be found.
+
+    An editable install finds the repository assets through the resolution order
+    above, but a wheel installed into site-packages has neither candidate unless
+    the wheel was built by setup.py's build_py hook (which bundles the assets).
+    Without this hint the caller only sees a bare torch.load/open failure and
+    cannot tell that KIMODO_ASSETS_DIR is the intended escape hatch.
+    """
+    return FileNotFoundError(
+        f"Kimodo asset not found: {asset_path}. "
+        "This install cannot find the vendored skeletons/ and demo/ tree. "
+        "Reinstall a wheel built from a kimodo.cpp-plus repository checkout "
+        "(it bundles assets/ as kimodo/assets), or set KIMODO_ASSETS_DIR to a "
+        "directory that contains skeletons/ and demo/."
+    )
+
+
 def skeleton_asset_path(*parts: str) -> Path:
-    return SKELETONS_ROOT.joinpath(*parts)
+    asset_path = SKELETONS_ROOT.joinpath(*parts)
+    if not asset_path.exists():
+        raise _missing_asset_error(asset_path)
+    return asset_path
 
 
 def demo_asset_path(*parts: str) -> Path:
-    return DEMO_ASSETS_ROOT.joinpath(*parts)
+    asset_path = DEMO_ASSETS_ROOT.joinpath(*parts)
+    if not asset_path.exists():
+        raise _missing_asset_error(asset_path)
+    return asset_path

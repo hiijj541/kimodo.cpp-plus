@@ -206,7 +206,8 @@ used when the CDN rate-limited):
   with the intentional differences `SIMD.h` (§3.6) and `CMakeLists.txt` (§3.7/§3.8),
   plus the new MIT `sse2neon.h` (§3.6).
 - A manifest of the exact vendored state is checked in as `repo/python/VENDOR_MANIFEST.sha256`
-  (84 entries: vendored package + extension + tests + packaging).
+  (regenerate with `python tools/gen_vendor_manifest.py`, verify with `--check`)
+  (88 entries: vendored package + extension + tests + packaging).
 
 ### 5.2 Import / packaging verification
 
@@ -293,7 +294,7 @@ cd /path/to/kimodo.cpp-plus/repo
 pip install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple -e python/
 pip install --break-system-packages -e python/MotionCorrection   # optional, aarch64 OK
 python python/tests/run_all.py
-sha256sum -c python/VENDOR_MANIFEST.sha256      # from repo/python/
+cd python && sha256sum -c VENDOR_MANIFEST.sha256   # from repo/python/
 ```
 
 The upstream reference snapshot still contains the corrupt files listed in §4 — always load

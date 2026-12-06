@@ -638,6 +638,10 @@ class CommandPlan:
     argv: list[str]
     style: str = "unknown"
     features_dir: Path | None = None
+    # True only when this bridge created the directory (temporary directory or
+    # explicit --cpp-output-dir).  Cleanup must never remove a user-supplied
+    # fixture directory such as the one behind --features.
+    has_created_features_directory: bool = False
     meta_out: Path | None = None
     effective_seed: int | None = None
     notes: list[str] = field(default_factory=list)
@@ -1190,11 +1194,13 @@ class CppBackend:
                     weight_flag = caps.require_option(
                         "cfg_weight", reason="two CFG weights [text, constraint] were requested"
                     )
+                    # The fallback flag takes ONE comma-separated token
+                    # (--cfg-weight TEXT,CONSTRAINT).  Two separate argv tokens
+                    # would be parsed as an unknown positional option.
                     argv.extend(
                         [
                             weight_flag,
-                            f"{float(request.cfg_weights[0]):g}",
-                            f"{float(request.cfg_weights[1]):g}",
+                            f"{float(request.cfg_weights[0]):g},{float(request.cfg_weights[1]):g}",
                         ]
                     )
             elif request.cfg_type == "regular":
@@ -1222,7 +1228,7 @@ class CppBackend:
         return meta_out
 
     def _plan_flags(self, request: GenerationRequest, caps: BackendCapabilities) -> CommandPlan:
-        features_dir, created = self._prepare_output_dir(request)
+        features_dir, has_created_features_directory = self._prepare_output_dir(request)
         notes: list[str] = []
         argv: list[str] = [str(self.binary)]
 
@@ -1280,13 +1286,14 @@ class CppBackend:
             argv=argv,
             style="flags",
             features_dir=features_dir,
+            has_created_features_directory=has_created_features_directory,
             meta_out=meta_out,
             effective_seed=effective_seed,
             notes=notes,
         )
 
     def _plan_positional(self, request: GenerationRequest, caps: BackendCapabilities) -> CommandPlan:
-        features_dir, created = self._prepare_output_dir(request)
+        features_dir, has_created_features_directory = self._prepare_output_dir(request)
         notes: list[str] = []
         if request.embedding is not None:
             raise BackendContractError(
@@ -1345,6 +1352,7 @@ class CppBackend:
             argv=argv,
             style="positional",
             features_dir=features_dir,
+            has_created_features_directory=has_created_features_directory,
             meta_out=meta_out,
             effective_seed=effective_seed,
             notes=notes,
@@ -1359,7 +1367,7 @@ class CppBackend:
         parameter is a flag, and `--features-out DIR` writes `features.f32` /
         `features_XX.f32` + `meta*.json`.
         """
-        features_dir, _created = self._prepare_output_dir(request)
+        features_dir, has_created_features_directory = self._prepare_output_dir(request)
         notes: list[str] = []
         if request.model_path is None:
             raise BackendContractError(
@@ -1395,13 +1403,14 @@ class CppBackend:
             argv=argv,
             style="positional_flags",
             features_dir=features_dir,
+            has_created_features_directory=has_created_features_directory,
             meta_out=meta_out,
             effective_seed=effective_seed,
             notes=notes,
         )
 
     def _plan_template(self, request: GenerationRequest) -> CommandPlan:
-        features_dir, created = self._prepare_output_dir(request)
+        features_dir, has_created_features_directory = self._prepare_output_dir(request)
         prompt_files = self._prompt_files(request, features_dir)
         effective_seed = self._effective_seed(request)
         meta_out = features_dir / "meta.json"
@@ -1457,6 +1466,7 @@ class CppBackend:
             argv=argv,
             style="template",
             features_dir=features_dir,
+            has_created_features_directory=has_created_features_directory,
             meta_out=meta_out,
             effective_seed=effective_seed,
             notes=notes,
@@ -1510,10 +1520,16 @@ class CppBackend:
                 fallback_fps=request.fps,
             )
         finally:
-            if plan.features_dir is not None and plan.features_dir.exists() and not request.keep_output:
-                # Only clean up directories we created ourselves.
-                if request.output_dir is None:
-                    shutil.rmtree(plan.features_dir, ignore_errors=True)
+            # Only remove a directory this bridge created.  A --features fixture
+            # or an explicit --cpp-output-dir belongs to the caller and must
+            # survive even when loading the emitted features failed.
+            if (
+                plan.has_created_features_directory
+                and plan.features_dir is not None
+                and plan.features_dir.exists()
+                and not request.keep_output
+            ):
+                shutil.rmtree(plan.features_dir, ignore_errors=True)
         return GenerationResult(
             samples=samples,
             command=list(plan.argv),
@@ -1589,6 +1605,9 @@ class MockBackend:
             argv=[self.label],
             style="mock",
             features_dir=self.fixture_dir,
+            # The fixture directory belongs to the caller (--features), so the
+            # bridge must never delete it, not even on a dry run.
+            has_created_features_directory=False,
             effective_seed=request.seed,
         )
 

@@ -1,11 +1,77 @@
 #include "denoiser.hpp"
 #include "ggml_weights.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
-static std::vector<float> readf(const std::string&p){std::ifstream f(p,std::ios::binary|std::ios::ate);if(!f||f.tellg()<0)throw std::runtime_error("missing fixture: "+p);std::vector<float>x(size_t(f.tellg())/4);f.seekg(0);f.read(reinterpret_cast<char*>(x.data()),std::streamsize(x.size()*4));return x;}
-int main(int c,char**v)try{if(c!=5)return 2;auto w=kimodo::detail::ggml_motion_weights::load(v[1]);if(!w)throw std::runtime_error(w.error());std::string d=std::string(v[2])+"/";auto o=kimodo::detail::sample_motion_from_noise(**w,readf(d+"sampling_initial_noise.f32"),readf(d+"text_features.f32"),std::stoul(v[3]),unsigned(std::stoul(v[4])),2.f,2.f);if(!o)throw std::runtime_error(o.error());auto e=readf(d+"sampling_final_state.f32");float m=0;for(size_t i=0;i<e.size();++i)m=std::max(m,std::abs(e[i]-(*o)[i]));std::printf("sampler max_abs=%g\n",m);return m<3.e-3f?0:1;}catch(const std::exception&e){std::fprintf(stderr,"%s\n",e.what());return 1;}
+
+namespace {
+
+std::vector<float> read_f32_vector(const std::string &path) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input || input.tellg() < 0) {
+        throw std::runtime_error("missing fixture: " + path);
+    }
+    std::vector<float> values(static_cast<std::size_t>(input.tellg()) / sizeof(float));
+    input.seekg(0);
+    input.read(reinterpret_cast<char *>(values.data()),
+               static_cast<std::streamsize>(values.size() * sizeof(float)));
+    return values;
+}
+
+bool has_fixture_file(const std::string &directory, const char *name) {
+    return std::filesystem::is_regular_file(std::filesystem::path(directory) / name);
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    // argv[1] = motion GGUF, argv[2] = legacy sampling fixture directory,
+    // argv[3] = frames, argv[4] = diffusion steps.
+    if (argc != 5) {
+        return 2;
+    }
+    // A host without the recorded weights/fixture reports ctest SKIP (77)
+    // instead of failing: the comparison only has meaning with both inputs.
+    if (!std::filesystem::is_regular_file(argv[1])) {
+        std::printf("kimodo-sampler2-test: skipped (motion GGUF argv[1] is missing)\n");
+        return 77;
+    }
+    const std::string fixture_directory = argv[2];
+    if (!has_fixture_file(fixture_directory, "sampling_initial_noise.f32") ||
+        !has_fixture_file(fixture_directory, "text_features.f32") ||
+        !has_fixture_file(fixture_directory, "sampling_final_state.f32")) {
+        std::printf("kimodo-sampler2-test: skipped (legacy sampling fixture is missing)\n");
+        return 77;
+    }
+    try {
+        auto weights = kimodo::detail::ggml_motion_weights::load(argv[1]);
+        if (!weights) {
+            throw std::runtime_error(weights.error());
+        }
+        const std::string prefix = fixture_directory + "/";
+        auto sampled = kimodo::detail::sample_motion_from_noise(
+            **weights, read_f32_vector(prefix + "sampling_initial_noise.f32"),
+            read_f32_vector(prefix + "text_features.f32"),
+            static_cast<std::size_t>(std::stoul(argv[3])),
+            static_cast<unsigned>(std::stoul(argv[4])), 2.0F, 2.0F);
+        if (!sampled) {
+            throw std::runtime_error(sampled.error());
+        }
+        const std::vector<float> expected = read_f32_vector(prefix + "sampling_final_state.f32");
+        float max_difference = 0.0F;
+        for (std::size_t index = 0; index < expected.size(); ++index) {
+            max_difference = std::max(max_difference, std::abs(expected[index] - (*sampled)[index]));
+        }
+        std::printf("sampler max_abs=%g\n", max_difference);
+        return max_difference < 3.0e-3F ? 0 : 1;
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}

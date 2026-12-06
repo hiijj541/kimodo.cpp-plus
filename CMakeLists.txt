@@ -10,6 +10,19 @@ set(KIMODO_GGML_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ggml" CACHE PATH "Pinned
 set(KIMODO_ROOT_PARITY_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/kimodo-smplx-rp-v1-f32.gguf" CACHE FILEPATH "F32 motion GGUF required by parity tests")
 set(KIMODO_ROOT_PARITY_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/smplx-zero-embedding" CACHE PATH "Fixture directory required by motion parity tests")
 set(KIMODO_LLM_TEXT_BUNDLE "${CMAKE_CURRENT_SOURCE_DIR}/generated/llm2vec-text-bundle" CACHE PATH "Native LLM2Vec GGUF component bundle required by text parity tests")
+# The tokenizer test needs the tokenizer GGUF, which lives either inside the
+# bundle directory or next to the monolithic text-bundle file.  Resolve the
+# default from whichever form KIMODO_LLM_TEXT_BUNDLE uses; a missing file makes
+# the test report SKIP 77 instead of failing.
+if(IS_DIRECTORY "${KIMODO_LLM_TEXT_BUNDLE}")
+  set(_kimodo_default_tokenizer "${KIMODO_LLM_TEXT_BUNDLE}/tokenizer.gguf")
+elseif(KIMODO_LLM_TEXT_BUNDLE)
+  get_filename_component(_kimodo_bundle_directory "${KIMODO_LLM_TEXT_BUNDLE}" DIRECTORY)
+  set(_kimodo_default_tokenizer "${_kimodo_bundle_directory}/tokenizer.gguf")
+else()
+  set(_kimodo_default_tokenizer "")
+endif()
+set(KIMODO_LLM_TOKENIZER "${_kimodo_default_tokenizer}" CACHE FILEPATH "Tokenizer GGUF used by kimodo-llm-tokenizer-test")
 set(KIMODO_LLM_TEXT_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/llm2vec-real-prompt" CACHE PATH "Captured LLM2Vec fixture required by text parity tests")
 set(KIMODO_MULTIPROMPT_FIXTURE "" CACHE PATH "Optional extracted upstream multi-prompt fixture for raw trajectory parity")
 add_library(kimodo src/capi.cpp src/model.cpp src/gguf.cpp src/diffusion.cpp src/motion_rep.cpp src/motion_decode.cpp)
@@ -111,6 +124,9 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   add_executable(kimodo-capi-test tests/capi_test.cpp)
   target_link_libraries(kimodo-capi-test PRIVATE kimodo)
   add_test(NAME kimodo-capi-test COMMAND kimodo-capi-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_LLM_TEXT_BUNDLE}")
+  # Missing real-weight fixture -> the test returns 77 and ctest reports SKIP
+  # instead of treating the vacuous run as a pass.
+  set_tests_properties(kimodo-capi-test PROPERTIES SKIP_RETURN_CODE 77)
   add_executable(kimodo-diffusion-test tests/diffusion_test.cpp)
   target_sources(kimodo-diffusion-test PRIVATE src/diffusion.cpp)
   target_include_directories(kimodo-diffusion-test PRIVATE src)
@@ -126,6 +142,13 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/quantization_metrics_test.py")
   endif()
   if(KIMODO_HAVE_GGML)
+    # Register the tokenizer test that previously only built.  It needs the
+    # tokenizer GGUF next to the configured text bundle; without that (or the
+    # optional upstream token-id fixture) it reports SKIP 77 and still runs its
+    # hardcoded UTF-8 cases when the tokenizer exists.
+    add_test(NAME kimodo-llm-tokenizer-test
+      COMMAND kimodo-llm-tokenizer-test "${KIMODO_LLM_TOKENIZER}" "${KIMODO_LLM_TEXT_FIXTURE}")
+    set_tests_properties(kimodo-llm-tokenizer-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME kimodo-llm-text-session-cpu
       COMMAND "${CMAKE_COMMAND}" -E env KIMODO_BACKEND=cpu "$<TARGET_FILE:kimodo-llm-text-session-parity>" "${KIMODO_LLM_TEXT_BUNDLE}" "${KIMODO_LLM_TEXT_FIXTURE}")
     if(KIMODO_ENABLE_VULKAN AND TARGET ggml-vulkan)
@@ -176,12 +199,49 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       target_include_directories(kimodo-sampler2-test PRIVATE src)
       target_link_libraries(kimodo-sampler2-test PRIVATE kimodo ggml ${KIMODO_VK_LIBS})
       target_compile_definitions(kimodo-sampler2-test PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
+      # Register the legacy sampler regression that previously only built:
+      # compare the deterministic single-sample DDIM result against the
+      # recorded upstream fixture; SKIP 77 when the host lacks the inputs.
+      add_test(NAME kimodo-sampler2-test
+        COMMAND kimodo-sampler2-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_ROOT_PARITY_FIXTURE}" 8 1)
+      set_tests_properties(kimodo-sampler2-test PROPERTIES SKIP_RETURN_CODE 77)
       if(IS_DIRECTORY "${KIMODO_MULTIPROMPT_FIXTURE}")
         add_test(NAME kimodo-multiprompt-fixture-parity
           COMMAND kimodo-multiprompt-fixture-parity "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_MULTIPROMPT_FIXTURE}")
       endif()
   endif()
 endif()
+# Several baseline test executables are assert()-driven.  In a Release build
+# (-DNDEBUG) every assert compiles away, so the process exits 0 without running
+# any check.  Re-enable assertions on exactly those test targets; the library
+# itself keeps NDEBUG.  (The tests/integration helper already does this.)
+set(KIMODO_ASSERT_DRIVEN_TEST_TARGETS
+  kimodo-capi-test
+  kimodo-diffusion-test
+  kimodo-llm-layer-parity
+  kimodo-llm-final-norm-parity
+  kimodo-llm-tokenizer-test
+  kimodo-llm-embedding-parity
+  kimodo-multiprompt-fixture-parity
+  kimodo-stage-fixture-parity
+  kimodo-llm-text-session-parity
+  kimodo-root-parity
+  kimodo-fixture-sampler-parity
+  kimodo-ggml-weights-test
+  kimodo-denoiser-runtime-test
+  kimodo-decode-test
+  kimodo-generate-smoke
+  kimodo-sampler2-test
+)
+foreach(kimodo_assert_target IN LISTS KIMODO_ASSERT_DRIVEN_TEST_TARGETS)
+  if(TARGET ${kimodo_assert_target})
+    if(MSVC)
+      target_compile_options(${kimodo_assert_target} PRIVATE /UNDEBUG)
+    else()
+      target_compile_options(${kimodo_assert_target} PRIVATE -UNDEBUG)
+    endif()
+  endif()
+endforeach()
 if(KIMODO_ENABLE_FUZZERS)
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "KIMODO_ENABLE_FUZZERS requires Clang/libFuzzer")

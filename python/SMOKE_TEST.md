@@ -1,7 +1,8 @@
 # Vendored Python stack — smoke test report
 
 Tested artifact: `repo/python/` (vendored upstream `kimodo` post-processing/export stack +
-`MotionCorrection` extension), verified on the target host on 2025-12-05.
+`MotionCorrection` extension), re-verified on the target host on 2026-12-06 after the
+audit fixes (P-01/P-07/P-08/P-12/P-19 and the packaging changes).
 
 ## Environment (verified host)
 
@@ -40,7 +41,7 @@ Override the asset root with `KIMODO_ASSETS_DIR=/path/to/assets` if needed.
 
 ```bash
 cd /path/to/kimodo.cpp-plus/repo
-python -m pytest python/tests -q                    # 104 tests collected
+python -m pytest python/tests -q                    # 204 tests collected
 # or without invoking pytest directly:
 python python/tests/run_all.py
 
@@ -52,15 +53,17 @@ python python/tests/evidence.py
 
 ```
 $ python -m pytest python/tests -q
-103 passed, 1 skipped, 2 warnings in 117.05s (0:01:57)
+199 passed, 5 skipped, 3 warnings in 99.09s (0:01:39)
 ```
 
-The single skip is `test_09_postprocess.py::test_postprocess_requires_extension` — it only
-runs on hosts **without** the `motion_correction` extension and verifies the documented
-degradation path (`post_process_motion` raises a clear `RuntimeError`). Here the extension is
-installed, so that case does not apply. The 2 warnings are benign: bvhio's PyGLM import
-deprecation warning and the expected `UserWarning` when converting a 30-joint SOMA motion to
-BVH (upstream expands to 77 joints).
+The 5 skips are host-optional cases, all reported with their skip reason by `pytest -rs`:
+`test_09_postprocess.py::test_postprocess_requires_extension` (only applies when the
+`motion_correction` extension is absent), three `test_10_real_binary.py` cases that need a
+built `kmd-generate` / real GGUF environment (`KIMODO_PLUS_CPP`, `KIMODO_PLUS_REAL_MODEL`,
+`KIMODO_PLUS_REAL_TEXT_BUNDLE`, `KIMODO_PLUS_REAL_EMBEDDING`), and the text-encoder E2E that
+needs the Llama-3-Kimodo GGUF and ~4-5 GB RAM. The 3 warnings are benign: bvhio's PyGLM
+import deprecation warning and expected `UserWarning`s when converting a 30-joint SOMA
+motion to BVH (upstream expands to 77 joints).
 
 ### What each test file covers
 
@@ -75,6 +78,12 @@ BVH (upstream expands to 77 joints).
 | `test_07_motion_rep.py` | 12 | `KimodoMotionRep` layout + encode->inverse (unbatched/batched/normalized), `global_root_to_local_root`<->`local_root_to_global_root`, rotate/translate/canonicalize, `ArdyMotionRep`, `TMRMotionRep`, `create_conditions(to_normalize=True)` |
 | `test_08_exports.py` | 12 | Kimodo NPZ, AMASS/SMPL-X NPZ (z_up on/off), SOMA BVH (`standard_tpose` on/off), G1 CSV/qpos (incl. `mujoco_rest_zero`, batching, real-robot projection), `convert_motion_files` matrix, `load_motion_file`, `motion_convert` CLI, format inference |
 | `test_09_postprocess.py` | 8 | extension availability, `post_process_motion` end-to-end on 4 demo cases (SOMA EE/fullbody/root2d, G1 EE), root2d trajectory correction, no-constraint path, FK consistency of corrected output, constraint-error improvement |
+| `test_10_backend.py` | 30 | C++ bridge contract: binary discovery, `--help` capability probing, flag/positional/template command construction, feature loading/validation, mock/features backend, error paths |
+| `test_10_convert_cli.py` | 6 | `kimodo-plus-convert` CLI end-to-end (NPZ/BVH/NPZ, AMASS, G1 CSV), format inference, error paths |
+| `test_10_generate_cli.py` | 30 | `kimodo-plus-generate` parameter parity with upstream generate.py (C1-C15), dry-run regressions (fixture directory is never deleted), multi-prompt `--num_samples` forwarding, model-path-only resolution, metadata/example-dir output |
+| `test_10_models.py` | 7 | model registry/name resolution, path-based skeleton inference, discovery search paths |
+| `test_10_pipeline.py` | 23 | features -> inverse -> postprocess -> SOMA-77 -> exports pipeline (8 canonical keys), 30->77 expansion equality, save/reload, BVH/AMASS/G1 outputs |
+| `test_10_real_binary.py` | 4 | real `kmd-generate` and real-weights E2E bindings (skipped unless the corresponding environment variables are set) |
 
 ## Numeric evidence (from `python python/tests/evidence.py`)
 
@@ -117,7 +126,7 @@ upstream model outputs.
 
 | Format | Optional dep | Round-trip result |
 |---|---|---|
-| Kimodo NPZ (`save_kimodo_npz`/`load_motion_file`) | none | local `max|d| = 0.0`; 7 canonical keys |
+| Kimodo NPZ (`save_kimodo_npz`/`load_motion_file`) | none | local `max|d| = 0.0`; 8 canonical upstream keys (incl. `posed_joints_norootpos`) |
 | AMASS / SMPL-X NPZ (`AMASSConverter`, z_up True/False) | none | local `1.91e-06`, root `1.49e-08` |
 | SOMA BVH (`save_motion_bvh` -> `bvh_to_kimodo_motion`) | bvhio 1.5.4 | local `2.66e-05`, root `1.19e-07`, fps 30.0, 77 joints; both `standard_tpose=True/False` |
 | G1 MuJoCo CSV/qpos (`MujocoQposConverter`, `load_g1_csv`) | none | qpos shape `(149, 36)`; re-encode `max|d| = 3.43e-03` (single-DoF hinge projection), root `0.0` |

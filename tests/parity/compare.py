@@ -1115,7 +1115,9 @@ def run_pipeline_section(skip: bool) -> dict[str, Any]:
 # ===========================================================================
 # Phase 2: static formula parity and C++ feature-pipeline E2E.
 # ===========================================================================
-def run_script_section(script_name: str, result_path: Path, label: str, skip: bool) -> dict[str, Any]:
+def run_script_section(
+    script_name: str, result_path: Path, label: str, skip: bool, allow_skips: bool
+) -> dict[str, Any]:
     """Run one of the Phase-2 verifier scripts and return its JSON result."""
     if skip:
         return {"status": "SKIPPED", "reason": "disabled by --skip-phase2", "checks": [], "script": script_name}
@@ -1124,6 +1126,8 @@ def run_script_section(script_name: str, result_path: Path, label: str, skip: bo
         return {"status": "SKIPPED", "reason": f"missing script {script}", "checks": [], "script": script_name}
     started = datetime.datetime.now()
     command = [sys.executable, str(script), "--json-out", str(result_path)]
+    if allow_skips:
+        command.append("--allow-skips")
     run = pc.run_command(command, timeout=3600.0)
     section: dict[str, Any] = {
         "script": script_name,
@@ -1483,6 +1487,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--report", type=Path, default=pc.PARITY_DIR / REPORT_NAME)
     parser.add_argument("--results", type=Path, default=pc.OUT_DIR / "results.json")
     parser.add_argument("--skip-t5", action="store_true", help="skip the T5 golden verification")
+    parser.add_argument(
+        "--allow-skips",
+        action="store_true",
+        help="accept SKIPPED sections/checks (default: any skip fails the run, so a "
+        "partial environment can never report a green parity run)",
+    )
     parser.add_argument("--skip-pipeline", action="store_true", help="skip the Python pipeline section")
     parser.add_argument("--skip-phase2", action="store_true", help="skip the Phase-2 static + C++ pipeline sections")
     parser.add_argument("--only", action="append", default=None, help="substring filter on parity case names")
@@ -1571,6 +1581,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pc.OUT_DIR / "static_verification.json",
         "phase2 static parity",
         args.skip_phase2,
+        args.allow_skips,
     )
     print("[compare] running Phase-2 C++ feature-pipeline E2E parity (real GGUF models)", flush=True)
     phase2_cpp = run_script_section(
@@ -1578,6 +1589,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pc.OUT_DIR / "cpp_pipeline_verification.json",
         "phase2 C++ feature pipeline",
         args.skip_phase2,
+        args.allow_skips,
     )
 
     failures: list[str] = []
@@ -1645,7 +1657,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             if section.get("reason"):
                 failures.append(f"{section_name}: {section['reason']}")
 
-    overall = "PASS" if failed == 0 else "FAIL"
+    # A section can report PASS while individual sub-checks were skipped (e.g.
+    # a missing weight file).  Those are missing evidence too, so surface them.
+    if not args.allow_skips:
+        for section_name, section in (("phase2_static", phase2_static), ("phase2_cpp", phase2_cpp)):
+            section_skipped = int((section.get("summary") or {}).get("skipped", 0))
+            if section_skipped:
+                failures.append(f"{section_name}: {section_skipped} check(s) were skipped")
+    # Strict skip policy: a skipped section/check is missing evidence, so it
+    # fails the run unless the caller explicitly opts into partial coverage.
+    if skipped and not args.allow_skips:
+        overall = "FAIL"
+        failures.append(
+            f"{skipped} parity section(s) were skipped; rerun with --allow-skips only if "
+            "partial coverage is acceptable"
+        )
+    else:
+        overall = "PASS" if failed == 0 else "FAIL"
     command_log: list[str] = []
     command_log_path = os.environ.get("PARITY_COMMAND_LOG")
     if command_log_path and Path(command_log_path).is_file():
@@ -1681,6 +1709,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "skipped": skipped,
             "total": passed + failed + skipped,
             "failures": failures,
+            "allow_skips": bool(args.allow_skips),
             "tolerances": {
                 "observed_max_abs": OBSERVED_TOLERANCE,
                 "fk_max_abs": FK_TOLERANCE,
@@ -1701,7 +1730,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("  - " + failure, file=sys.stderr)
         print(f"[compare] OVERALL FAIL ({failed} failed, {passed} passed, {skipped} skipped)", file=sys.stderr)
         return 1
-    print(f"[compare] OVERALL PASS ({passed} passed, {skipped} skipped)")
+    if skipped:
+        print(f"[compare] OVERALL PASS ({passed} passed, {skipped} skipped allowed)")
+    else:
+        print(f"[compare] OVERALL PASS ({passed} passed)")
     return 0
 
 

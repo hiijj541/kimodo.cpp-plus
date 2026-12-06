@@ -9,6 +9,7 @@ precomputed feature fixture (no GGUF weights / C++ binary needed).
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -649,3 +650,196 @@ def test_cli_missing_prompt_returns_error(capsys):
     code, stdout, stderr = _run_main([], capsys)
     assert code == 1
     assert "Error:" in stderr
+
+# --------------------------------------------------------------------------------------
+# regression tests for audit findings P-01 / P-07 / P-08 / P-19
+# --------------------------------------------------------------------------------------
+
+
+def test_cli_dry_run_with_features_keeps_fixture_directory(soma_fixture, tmp_path, capsys):
+    """A dry run must not delete the caller's --features fixture (P-01)."""
+    fixture = tmp_path / "fixture"
+    shutil.copytree(soma_fixture[0], fixture)
+    user_note = fixture / "user_note.txt"
+    user_note.write_text("keep this file", encoding="utf-8")
+    code, stdout, stderr = _run_main(
+        ["walk", "--features", str(fixture), "--dry-run"], capsys
+    )
+    assert code == 0, stderr
+    assert "Dry run; backend command:" in stdout
+    # Before the fix the dry-run branch removed the fixture directory
+    # (MockBackend.plan exposes the user directory as features_dir).
+    assert (fixture / "features.f32").is_file()
+    assert user_note.is_file()
+
+
+def test_cli_multi_prompt_forwards_num_samples(tmp_path, capsys):
+    """Multi-prompt must keep --num_samples; upstream treats it as the batch size (P-07)."""
+    fake = _fake_hybrid_binary(tmp_path)
+    code, stdout, stderr = _run_main(
+        [
+            "a person walks. a person jumps.",
+            "--duration",
+            "0.4 0.4",
+            "--num_samples",
+            "2",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model-path",
+            "/models/motion.gguf",
+            "--text-bundle",
+            "/models/text.gguf",
+            "--dry-run",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    command_line = [line for line in stdout.splitlines() if "--features-out" in line][-1]
+    assert "--num-samples 2" in command_line
+    assert "ignoring --num_samples" not in stdout
+
+
+def test_cli_multi_prompt_num_samples_end_to_end(soma_fixture, tmp_path, capsys):
+    """Two multi-prompt samples must decode and save as an upstream-style folder."""
+    _directory, features, meta, _skeleton = soma_fixture
+    fixture = tmp_path / "fixture"
+    be.save_features_fixture(fixture, [(features, meta), (features, meta)])
+    output = tmp_path / "multi_samples"
+    code, stdout, stderr = _run_main(
+        [
+            "a person walks. a person jumps.",
+            "--duration",
+            "0.4 0.4",
+            "--num_samples",
+            "2",
+            "--features",
+            str(fixture),
+            "--output",
+            str(output),
+            "--no-postprocess",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    # Upstream multi-sample naming: the output stem becomes the folder and the
+    # files are <folder name>_00.npz, <folder name>_01.npz.
+    assert (output / "multi_samples_00.npz").is_file()
+    assert (output / "multi_samples_01.npz").is_file()
+
+
+@pytest.mark.parametrize(
+    ("file_name", "expected_skeleton"),
+    [
+        ("kimodo-g1-rp-v1-f32.gguf", "g1skel34"),
+        ("kimodo-smplx-rp-v1-f32.gguf", "smplx22"),
+    ],
+)
+def test_cli_model_path_only_uses_path_skeleton(
+    tmp_path, capsys, file_name, expected_skeleton
+):
+    """--model-path alone must work for G1/SMPL-X, not validate the SOMA default (P-08)."""
+    fake = _fake_flag_binary(tmp_path)
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model-path",
+            f"/models/{file_name}",
+            "--text-bundle",
+            "/models/text.gguf",
+            "--no-postprocess",
+            "--dry-run",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    command_line = [line for line in stdout.splitlines() if "--features-out" in line]
+    assert command_line
+    # resolve_model_choice resolves this metadata before the backend runs; the
+    # path-derived skeleton is what the request and session use.
+    choice = gen.resolve_model_choice(
+        gen.parse_args(
+            [
+                "walk",
+                "--model-path",
+                f"/models/{file_name}",
+                "--text-bundle",
+                "/models/text.gguf",
+            ]
+        ),
+        be.MockBackend(),
+    )
+    assert choice.skeleton_key == expected_skeleton
+
+
+def test_cli_explicit_model_mismatch_still_rejected(tmp_path, capsys):
+    """An explicitly named model must still be checked against --model-path (P-08)."""
+    fake = _fake_flag_binary(tmp_path)
+    # main() converts BridgeError into a printed error and exit code 1, so the
+    # regression is asserted on the returned code and message.
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model",
+            "kimodo-g1-rp",
+            "--model-path",
+            "/models/kimodo-smplx-rp-v1-f32.gguf",
+            "--text-bundle",
+            "/models/text.gguf",
+            "--dry-run",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "implies skeleton" in stdout + stderr
+
+
+def test_cli_cfg_weight_fallback_uses_one_token(tmp_path, capsys):
+    """A CLI with only --cfg-weight must receive one comma-separated token (P-19)."""
+    fake = tmp_path / "cfg-weight-only"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "if '--help' in sys.argv or '-h' in sys.argv:\n"
+        "    print(\"usage: fake --gguf M --text T --frames N --steps N --seed N \"\n"
+        "          \"--cfg-type T --cfg-weight W --constraints C \"\n"
+        "          \"--first-heading-angle R --num-samples N --num-transition-frames N \"\n"
+        "          \"--features-out DIR --meta-out FILE --output DIR\")\n"
+        "    raise SystemExit(0)\n"
+        "raise SystemExit('unexpected execution')\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model-path",
+            "/models/motion.gguf",
+            "--text-bundle",
+            "/models/text.gguf",
+            "--cfg_type",
+            "separated",
+            "--cfg_weight",
+            "2",
+            "3",
+            "--dry-run",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    command_line = [line for line in stdout.splitlines() if "--features-out" in line][-1]
+    assert "--cfg-weight 2,3" in command_line
+    assert "--cfg-weight 2 3" not in command_line

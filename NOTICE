@@ -34,5 +34,7 @@ Model checkpoints are not redistributed by this repository. See the "License"
 section of README.md for the per-checkpoint terms; the text encoder bundle
 retains Meta Llama 3 terms. The upstream Kimodo repository's ATTRIBUTIONS.md
 additionally credits LLM2Vec (MIT) and the Unitree G1 MuJoCo model lineage
-(BSD-3-Clause); those notices are retained with the corresponding vendored
-files (assets/skeletons/g1skel34/xml/g1.xml).
+(BSD-3-Clause); the complete notices are retained in ATTRIBUTIONS.md at the
+repository root and next to the vendored model file in
+assets/skeletons/g1skel34/ATTRIBUTIONS.md (the latter repeats the full Unitree
+BSD-3-Clause text and disclaimer).

@@ -351,4 +351,21 @@ std::expected<std::vector<float>, std::string> build_attention_padding_bias(
     return bias;
 }
 
+std::expected<std::vector<float>, std::string> build_attention_padding_key_bias(
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    std::size_t prefix_tokens) {
+    if (batch == 0 || frames == 0 || pad_mask.size() != batch * frames)
+        return std::unexpected("invalid attention padding mask dimensions");
+    const std::size_t sequence = prefix_tokens + frames;
+    std::vector<float> bias(batch * sequence, 0.0F);
+    for (std::size_t b = 0; b < batch; ++b) {
+        float *row = bias.data() + b * sequence;
+        for (std::size_t key = 0; key < frames; ++key) {
+            const float valid = pad_mask[b * frames + key];
+            row[prefix_tokens + key] = valid > 0.5f ? 0.0F : negative_infinity;
+        }
+    }
+    return bias;
+}
+
 } // namespace kimodo::detail

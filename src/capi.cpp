@@ -112,18 +112,24 @@ std::expected<translated_feature_request, std::string> translate_feature_options
     options.first_heading_angle = o.first_heading_angle;
     if (o.initial_noise != nullptr)
         options.initial_noise.assign(o.initial_noise, o.initial_noise + o.initial_noise_values);
-    request.has_condition = o.observed != nullptr;
-    if (request.has_condition) {
+    request.has_constraints = o.constraints_json != nullptr && o.constraints_json[0] != '\0';
+    if (o.observed != nullptr) {
+        if (request.has_constraints)
+            return std::unexpected("supply either constraints_json or observed/mask, not both");
         request.condition.observed.assign(o.observed, o.observed + o.condition_values);
         request.condition.mask.assign(o.observed_mask, o.observed_mask + o.condition_values);
-        if (o.first_heading != nullptr)
-            request.condition.first_heading.assign(o.first_heading, o.first_heading + o.first_heading_count);
-        if (o.num_frames != nullptr)
-            request.condition.frames.assign(o.num_frames, o.num_frames + o.num_frames_count);
+        request.has_condition = true;
     }
-    request.has_constraints = o.constraints_json != nullptr && o.constraints_json[0] != '\0';
-    if (request.has_constraints && request.has_condition)
-        return std::unexpected("supply either constraints_json or observed/mask, not both");
+    // Per-sample first heading is independent of observed/mask: the model
+    // consumes motion_condition.first_heading on its own.  Always copy it, and
+    // merge it into the constraint-built condition in apply_constraint_options;
+    // dropping it silently used to train the initial heading on scalar 0.
+    if (o.first_heading != nullptr)
+        request.condition.first_heading.assign(o.first_heading, o.first_heading + o.first_heading_count);
+    if (o.num_frames != nullptr && !request.has_constraints)
+        request.condition.frames.assign(o.num_frames, o.num_frames + o.num_frames_count);
+    if (request.condition.first_heading.size() > 0 || request.condition.frames.size() > 0)
+        request.has_condition = true;
     // One borrowed embedding is shared by the whole generated batch: replicate
     // it to the effective sample count (the num_frames list length when
     // supplied, otherwise num_samples).
@@ -145,6 +151,11 @@ std::expected<kimodo::motion_condition, std::string> apply_constraint_options(
     if (!uniform_frames(o, frames, num_samples, error)) return std::unexpected(error);
     auto built = model.build_constraint_condition(o.constraints_json, frames, num_samples);
     if (!built) return std::unexpected(built.error());
+    // The constraint build only fills observed/mask.  A caller-supplied
+    // per-sample first heading is an independent conditioning input, so merge
+    // it here instead of ignoring it on this path.
+    if (o.first_heading != nullptr)
+        built->first_heading.assign(o.first_heading, o.first_heading + o.first_heading_count);
     request.options.frames = frames;
     request.options.num_samples = num_samples;
     request.options.frames_per_sample.clear();

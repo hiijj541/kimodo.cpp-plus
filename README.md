@@ -148,9 +148,16 @@ optional `MotionCorrection` build, and model download pointers.
 
 ```sh
 pip install -e python/                     # vendored upstream stack + kimodo_plus bridge
+# or a self-contained wheel (bundles the upstream skeleton/demo assets):
+pip wheel --no-deps python/ -w dist/ && pip install dist/kimodo_plus-1.0.0-py3-none-any.whl
 pip install -e python/MotionCorrection     # optional: C++ post-processing extension
 pip install bvhio                          # optional: SOMA BVH import/export
 ```
+
+The Python **distribution is named `kimodo-plus`**, while the Python package keeps
+the upstream name `kimodo` (every vendored module imports it). Do not install it
+alongside the upstream `kimodo` distribution in the same environment: both
+provide the `kimodo` package namespace.
 
 Required pins/reasons on the verified host: **numpy < 2** (torch 2.2 CPU is
 built against numpy 1.x — numpy 2 breaks `torch.from_numpy`), **scipy ≥ 1.14**
@@ -280,7 +287,7 @@ The Python pipeline delegates every numeric step to vendored upstream code:
 | Feature inverse | `KimodoMotionRep.inverse(is_normalized=False)` | full motion dict: local/global rotations, posed joints, root positions, smooth root, foot contacts, heading |
 | Post-processing | `kimodo.postprocess.post_process_motion` + `MotionCorrection` extension | foot-skate cleanup, root2d trajectory correction, fullbody/EE constraint correction; `root_margin=0.04`, `contact_threshold=0.5`; disabled by default for G1 (upstream CLI rule) |
 | SOMA expansion | `SOMASkeleton30.output_to_SOMASkeleton77` | 30→77 local rotations + FK, foot contacts 4→6 |
-| Kimodo NPZ | `kimodo.exports.motion_io` | 7 canonical keys (`posed_joints`, `global_rot_mats`, `local_rot_mats`, `foot_contacts`, `smooth_root_pos`, `root_positions`, `global_root_heading`), 30 fps resampling |
+| Kimodo NPZ | `kimodo.exports.motion_io` | 8 canonical upstream keys (`local_rot_mats`, `global_rot_mats`, `posed_joints`, `posed_joints_norootpos`, `root_positions`, `smooth_root_pos`, `foot_contacts`, `global_root_heading`), 30 fps resampling |
 | AMASS / SMPL-X NPZ | `kimodo.exports.smplx` | `trans`, `root_orient`, `pose_body`, `pose_hand`, `betas`, fps, Y-up/Z-up handling |
 | SOMA BVH | `kimodo.exports.bvh` | needs `bvhio`; rest-pose standard-T-pose option |
 | G1 MuJoCo CSV/qpos | `kimodo.exports.mujoco` | 36-column qpos; real-robot 1-DoF projection available |
@@ -376,12 +383,15 @@ weights are **not** redistributed by this repository.
 **Release status.** The functional snapshot of kimodo.cpp-plus is on `main`
 (commit `006da64`, on top of kimodo.cpp `75ed52d`), followed by the
 release-validation commit containing this README and the final acceptance
-numbers. Validation on the frozen tree: clean Release and Debug builds, full
-C++ ctest **40/40 pass** on both (only the host-blocked
+numbers. Validation on the audit-fix tree: clean Release build, C++ ctest
+**43/43 pass** (44 registered; only the host-blocked
 `kimodo-llm-text-session-cpu` fixture test excluded; see below), parity harness
-**83/83 checks**, Python suite **192 passed / 5 skipped**, no-GGML build 18/18,
-and real-model end-to-end runs (text single/multi-prompt, embedding paths,
-SOMA/SMPL-X/G1 constraints + post-processing + exports).
+**83/83 checks with zero skips** (skips now fail the harness), Python suite
+**199 passed / 5 skipped**, no-GGML build **18/18** (the model-dependent C API
+test reports SKIP 77 there), and real-model end-to-end runs (text
+single/multi-prompt, embedding paths, SOMA/SMPL-X/G1 constraints + post-processing
++ exports). The Debug assert build is re-run in the follow-up validation commit;
+see [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §3.2.
 
 Implemented and verified on this branch:
 
@@ -396,9 +406,10 @@ Implemented and verified on this branch:
   [tests/parity/](tests/parity/) — generated evidence in
   [tests/parity/REPORT.md](tests/parity/REPORT.md).
 - C++ unit/integration tests for the constraint module and the new sampler
-  features (`ctest -R 'constraint|integration'`: 27/27 pass on the verified
-  aarch64 host, including the T8b multi-prompt sequence/CLI tests and the
-  real-weight gated `kimodo-integration-multiprompt-e2e`).
+  features (`ctest -R 'constraint|integration'`: 28/28 pass on the verified
+  aarch64 host, including the T8b multi-prompt sequence/CLI tests, the
+  real-weight gated `kimodo-integration-multiprompt-e2e`, and the new
+  audit-regression tests).
 - C++ → Python feature contract: a C++ `--constraints --condition-out` run
   produced conditioning buffers **bit-identical** to `kmd-constraint-dump`
   for the same input, and the Python bridge decoded/exported C++ features
@@ -412,7 +423,7 @@ Implemented and verified on this branch:
   prompt (text and embedding, with user constraints) also verified. Full numbers,
   commands and residuals: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 - Vendored Python stack + bridge suite (inverse / postprocess / 30→77 / all
-  exports / CLIs): **192 passed, 5 skipped** with
+  exports / CLIs): **199 passed, 5 skipped** with
   `python -m pytest python/tests -q` on the verified aarch64 host (the skips
   are optional-dependency degradation cases, e.g. the extension-missing path).
   Numeric evidence: [python/SMOKE_TEST.md](python/SMOKE_TEST.md); bridge test

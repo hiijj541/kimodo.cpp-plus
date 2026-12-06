@@ -3,14 +3,22 @@
 #
 # kimodo.cpp-plus: installable packaging for the vendored upstream Python subset
 # (see repo/docs/PARITY_VENDOR_LOG.md). Upstream pyproject.toml lives at
-# <upstream>/pyproject.toml; this file keeps the same package name/version and only
-# the dependencies actually needed by the vendored post-processing/export modules.
+# <upstream>/pyproject.toml; the dependency set is limited to what the vendored
+# post-processing/export modules need.
+#
+# Distribution name: "kimodo-plus", NOT "kimodo".  The distribution ships a
+# deliberately reduced, vendored subset under the Python package name "kimodo"
+# (the upstream imports require that name), so reusing the upstream distribution
+# name "kimodo" would let pip silently replace/overwrite the complete upstream
+# package.  A distinct distribution name keeps pip's dependency resolver honest;
+# the package namespace overlap is still documented in README_BRIDGE.md section 2
+# because the two distributions must not be installed into the same environment.
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "kimodo"
+name = "kimodo-plus"
 version = "1.0.0"
 description = "Kimodo motion generation: vendored post-processing / motion-representation / export modules (kimodo.cpp-plus)"
 readme = "README.md"
@@ -40,12 +48,18 @@ kimodo-plus-generate = "kimodo_plus.generate:main"
 kimodo-plus-convert = "kimodo_plus.convert:main"
 
 [tool.setuptools]
-include-package-data = false
+# Asset files (skeletons/, demo/) are copied into the package by setup.py's
+# build_py hook, then declared here so setuptools records them in the wheel.
+# include-package-data is required for the package-data pattern to take effect.
+include-package-data = true
 zip-safe = false
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["kimodo", "kimodo.*", "kimodo_plus", "kimodo_plus.*"]
+
+[tool.setuptools.package-data]
+kimodo = ["assets/**/*"]
 
 [tool.ruff]
 line-length = 120

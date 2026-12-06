@@ -3,6 +3,8 @@
 // same text route as embedders.
 #include <kimodo/kimodo.hpp>
 
+#include "json_util.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -388,6 +390,12 @@ std::optional<kimodo::motion_condition> build_external_condition(
     const unsigned num_samples = static_cast<unsigned>(frame_counts.size());
     const unsigned max_frames = *std::max_element(frame_counts.begin(), frame_counts.end());
     const unsigned dim = model.info().motion_dim;
+    // Defensive duplicate of the run_flag_mode check: keep the helper safe for
+    // any future caller that bypasses the CLI front end.
+    if (!options.constraints_file.empty() &&
+        (!options.observed_file.empty() || !options.mask_file.empty()))
+        throw std::runtime_error("--constraints cannot be combined with --observed/--mask; "
+                                 "supply exactly one conditioning source");
     kimodo::motion_condition condition;
     bool supplied = false;
     if (!options.constraints_file.empty()) {
@@ -477,7 +485,9 @@ void write_condition_output(kimodo::model &model, const kimodo::motion_condition
     meta += "\"body\": {\"mean\": " + json_float_array(stats->body_mean) +
             ", \"std\": " + json_float_array(stats->body_std) + "}},\n";
     if (!options.constraints_file.empty()) {
-        meta += "  \"constraints\": {\"path\": \"" + options.constraints_file +
+        // The path is a JSON string value; escape it so Windows backslashes and
+        // quotes cannot produce an unparsable meta.json.
+        meta += "  \"constraints\": {\"path\": \"" + kimodo::detail::json_escape(options.constraints_file) +
                 "\", \"sha256\": \"" + sha256_file_hex(options.constraints_file) + "\"},\n";
     }
     meta += "  \"observed_sha256\": \"" + sha256_file_hex(directory / "observed.f32") + "\",\n";
@@ -690,6 +700,15 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
 void run_flag_mode(int argc, char **argv) {
     const cli_options options = parse_flags(argc, argv);
     if (options.help) { print_usage(argv[0]); return; }
+    // constraints_json and an external observed/mask both define the same
+    // conditioning tensor.  build_external_condition used to let the external
+    // buffers silently replace the constraint condition; reject the ambiguous
+    // combination up front, before any weights are loaded, matching the C API
+    // contract ("supply either ..., not both").
+    if (!options.constraints_file.empty() &&
+        (!options.observed_file.empty() || !options.mask_file.empty()))
+        throw std::runtime_error("--constraints cannot be combined with --observed/--mask; "
+                                 "supply exactly one conditioning source");
     const resolved_cfg cfg = resolve_cfg(options);
     // An empty --text value was never a prompt source before T8b; keep that
     // single-prompt behavior.  More than one prompt source, --prompts-file, or

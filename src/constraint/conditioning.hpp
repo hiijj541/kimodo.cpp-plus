@@ -183,6 +183,15 @@ validate_global_positions_have_smooth_root(std::span<const std::int64_t> positio
                                            std::span<const float> mask, std::size_t frames,
                                            std::size_t motion_dim);
 
+// Upper bounds for the public conditioning API.  The model layer already caps
+// frames at 10000 and the sample count at 256; the standalone constraint module
+// must enforce the same bounds because it allocates frames * motion_dim floats
+// up front.  Without the cap a hostile uint32 frame count either throws
+// bad_alloc out of the library or, on a 32-bit size_t, wraps the product around
+// a small value and turns the write loop into an out-of-bounds write.
+inline constexpr std::uint32_t kMaxConditionFrames = 10000;
+inline constexpr std::uint32_t kMaxConditionBatch = 256;
+
 // ---------------------------------------------------------------------------
 // create_conditions: the exact upstream KimodoMotionRep.create_conditions.
 //

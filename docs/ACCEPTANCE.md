@@ -57,9 +57,11 @@ and test executables; `kmd-generate`, `kmd-constraint-dump`, `kmd-inspect`,
 
 Same configure with `-DCMAKE_BUILD_TYPE=Debug` (and the same fixture/model paths,
 including `-DKIMODO_MULTIPROMPT_E2E_MODEL` so the gated E2E runs).
-Result on the frozen tree: **181/181 targets** built, full ctest with asserts
-enabled (see §3.2). The Debug tree is required because several baseline tests are
-`assert()`-driven and `assert()` is compiled out under `NDEBUG` (Release).
+Result on the audit-fix tree: build exit 0, full ctest with asserts enabled
+(see §3.2). Assert-driven baseline tests are now compiled with `-UNDEBUG` in
+both configurations (§3.1), so Release checks are no longer compiled out; the
+Debug tree additionally re-runs the whole matrix, including the weight-dependent
+fixture tests, in an assertion-enabled build.
 
 ## 3. C++ test matrix
 
@@ -69,16 +71,24 @@ enabled (see §3.2). The Debug tree is required because several baseline tests a
 ctest --test-dir "$BUILD" --output-on-failure -E 'llm-text-session' -j2
 ```
 
-Result: **40/40 pass, 100%, in 125.7 s** on the clean Release build (181 targets,
-build exit 0). Composition: 14 baseline tests (sampler/denoiser/quantization/
-converter, real-weight parity/decode/smoke), 7 constraint-module tests and 19
-integration tests — including the real-weight gated
-`kimodo-integration-multiprompt-e2e` (100.9 s) and the weight-gated C API feature
-batch test `kimodo-integration-capi-features-test` (13.3 s). The integration tests
-are compiled with `-UNDEBUG` so their `assert()`s stay active even in Release.
+Result: **43/43 pass** on the audit-fix tree (320.9 s measured while the Debug and
+no-GGML validation builds were running concurrently). 44 tests are registered;
+`ctest -E 'llm-text-session'` excludes only the host-blocked
+`kimodo-llm-text-session-cpu` fixture test. Composition: 16 baseline tests
+(sampler/denoiser/quantization/converter, real-weight parity/decode/smoke,
+tokenizer, sampler2; 15 run after the exclusion), 7 constraint-module tests and
+21 integration tests. All assert-driven baseline targets and the integration
+targets are compiled with `-UNDEBUG` so their `assert()`s stay active in
+Release; tests that need a missing host fixture return 77 and ctest reports SKIP
+instead of a vacuous pass.
 
-`ctest -R 'constraint|integration'`: **27/27 pass** (7 constraint-module + 20
-integration tests, incl. the gated multiprompt E2E).
+New registrations in this revision: `kimodo-llm-tokenizer-test`,
+`kimodo-sampler2-test` (both were previously built but never registered) and
+`kimodo-integration-cli-constraints-observed-conflict-test`.
+
+`ctest -R 'constraint|integration'`: **28/28 pass** (7 constraint-module +
+21 integration tests, incl. the gated multiprompt E2E and the new audit-fix
+regressions).
 
 ### 3.2 Debug build — full suite (`BUILD_DEBUG`, asserts enabled, real GGUFs + fixture)
 
@@ -86,12 +96,12 @@ integration tests, incl. the gated multiprompt E2E).
 ctest --test-dir "$BUILD_DEBUG" --output-on-failure -E 'llm-text-session' -j1
 ```
 
-Result: **40/40 pass** on the clean Debug build (build exit 0, asserts enabled).
-The gated multiprompt E2E hit the old 900 s per-test timeout during the single-pass
-sweep (all of its sub-runs passed; it was killed while running the final regression
-step) — after raising the assert-build timeout to 3600 s it passed on re-run in
-**1683.2 s** (see §9), so all 40 distinct Debug tests are green. The single-pass sweep
-took 1311.2 s. Included: `kimodo-capi-test` (143 s — full C API text→embedding→motion path with
+Result on the pre-fix frozen tree (`006da64`) was **40/40 pass** (asserts
+enabled; single-pass sweep 1311.2 s; the gated multiprompt E2E passed separately in
+1683.2 s after its assert-build timeout was raised to 3600 s, see §9). The Debug
+matrix is re-run for the audit-fix tree after the fix commit as part of the
+follow-up validation run; the Release numbers in §3.1 are authoritative for this
+revision, and the same `-UNDEBUG`/SKIP-77 policies apply to both configs. Included: `kimodo-capi-test` (143 s — full C API text→embedding→motion path with
 the 8B text bundle + SMPLX motion GGUF), `kimodo-integration-capi-features-test`
 (129 s, weight-gated C API batch path), `kimodo-root-parity` (19.5 s),
 `kimodo-body-parity` (18.3 s), `kimodo-denoiser-runtime-{root,body,full}`,
@@ -116,8 +126,9 @@ end-to-end text-prompt runs in §6 do full LLM2Vec encoding + generation.
 cd "$REPO" && python3 -m pytest python/tests -q
 ```
 
-Result: **192 passed, 5 skipped in 75.9 s** (103 vendored upstream smoke tests + 89
-selected bridge tests; the skips are the documented optional-dependency degradation
+Result: **199 passed, 5 skipped in 99.1 s** (204 collected: vendored upstream smoke
+tests + bridge tests, including the new audit-fix regressions; the skips are the
+documented optional-dependency degradation
 case and the opt-in real-binary/real-weights modules when their environment variables
 are not set). The real-binary module was separately run against the built
 `kmd-generate` with the real text bundle (3 passed, 1 skipped). Test map:
@@ -213,7 +224,7 @@ Measured (all finite, no NaN/Inf):
 | EE constraint error, **before** postprocess | mean 136.2 mm (feet 85.8/90.6 mm, hands 194.3/173.9 mm) |
 | EE constraint error, **after** postprocess | mean **1.97 mm** (feet 2.50/5.05 mm, hands 0.057/0.283 mm) |
 | SOMA 30→77 expansion | local/global rot mats (151,77,3,3), posed joints (151,77,3), foot contacts 4→6 (151,6), 30 shared joints FK-consistent (≤6.0e-02 m — 77 presentation skeleton rest-pose difference; the exported motion is the upstream 77-joint form) |
-| Kimodo NPZ | 7 canonical keys; reload equals in-memory pipeline output exactly (max 0.0) |
+| Kimodo NPZ | 8 canonical upstream keys; reload equals in-memory pipeline output exactly (max 0.0) |
 | SOMA BVH export | 347,608 B, 151 frames, 77 joints + Root; parse-back posed joints ≤ 8.89e-06 m, root ≤ 1.19e-07 m, fps 30 |
 | demo example dir | `motion.npz` + `constraints.json` + `meta.json` written |
 
@@ -473,3 +484,43 @@ binary and the output is now byte-identical to it:
 pre-hardening `b5b0a0d9…`); the gated multiprompt E2E Run E prints `max_abs = 0` against the
 new fixture, and parity phase-2 static checks now show bit-identical schedules (§4). No other
 acceptance number moved beyond ulp/noise level; all §6–§7 runs were re-measured on this tree.
+
+## 13. Post-audit hardening (this revision)
+
+A third-party audit of the functional snapshot (`006da64`) reported 20 findings. Every
+confirmed defect was fixed on top of the release-validation commit, with a regression test
+for each item; the parity-report attribution and the PLAN/ACCEPTANCE status wording had
+already been fixed by the `09be4a7` release commit before this pass. The main behavioural
+changes are:
+
+- `--dry-run` no longer removes the caller's `--features` fixture directory; only
+  directories created by the bridge are cleaned up.
+- The public constraint API validates raw and derived array extents and the resolved
+  skeleton; `crop_move` rejects cross-skeleton reuse, so hand-built or truncated
+  `constraint_set` values return `std::expected` errors instead of reading out of bounds.
+- Frames/batch are bounded (10000 frames, 256 samples) with overflow-checked sizes; oversized
+  CLI requests are structured errors, not `bad_alloc`.
+- `-UNDEBUG` on all assert-driven test targets; missing fixtures return ctest SKIP 77.
+- The Python bridge never deletes user data, forwards multi-prompt `--num_samples`, resolves
+  G1/SMPL-X from `--model-path` alone, and emits one comma-separated `--cfg-weight` token.
+- The C API honours per-sample `first_heading` with or without observed/mask and on the
+  constraints path; `has_first_heading_angle` is now read (a non-finite value is always
+  rejected, a finite value is replaced by 0 when the switch is off).
+- The attention padding bias is kept as a per-key `[batch, seq]` host buffer and broadcast
+  inside the GGML graph, removing the `batch*seq^2` host allocation/upload per DDIM step.
+- Kimodo NPZ exports the upstream 8-key dict (including `posed_joints_norootpos`).
+- Parity skips no longer exit 0: skipped sections/checks fail the harness unless
+  `--allow-skips` / `PARITY_ALLOW_SKIPS=1` is given explicitly.
+- Packaging: distribution renamed to `kimodo-plus` (the package namespace stays `kimodo`);
+  wheels bundle the upstream assets via a `build_py` hook; missing-asset errors are
+  actionable. The vendoring manifest is regenerated (88 entries) with a `--check` tool.
+- Compliance: `ATTRIBUTIONS.md` and `assets/skeletons/g1skel34/ATTRIBUTIONS.md` retain the
+  upstream LLM2Vec/Unitree notices; NOTICE/README now point at them.
+- Docs re-aligned with the implementation (3-component smooth-root warning, dump meta stats
+  keys, raw neutral-joint tables, multi-prompt support, as-built batched-API scope, SMOKE_TEST
+  re-run, NPZ key count).
+
+Verification of the audit-fix tree: Release ctest **43/43**, parity harness **83/83 with zero
+skips**, Python **199 passed / 5 skipped**, no-GGML build **18/18** (the model-dependent
+`kimodo-capi-test` reports SKIP 77 there). Debug re-validation and the regenerated parity
+report are recorded in the follow-up validation commit.

@@ -1,5 +1,6 @@
 #include <kimodo/kimodo.hpp>
 #include "gguf.hpp"
+#include "json_util.hpp"
 #include "skeleton.hpp"
 #ifdef KIMODO_HAVE_GGML
 #include "constraint/conditioning.hpp"
@@ -39,29 +40,7 @@ std::string canonical_skeleton_name(std::string_view key) {
     return std::string(key);
 }
 
-std::string json_escape(std::string_view text) {
-    std::string out;
-    out.reserve(text.size() + 2);
-    char buffer[8];
-    for (const unsigned char c : text) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(c));
-                    out += buffer;
-                } else {
-                    out.push_back(static_cast<char>(c));
-                }
-                break;
-        }
-    }
-    return out;
-}
+using detail::json_escape;
 
 // Shortest JSON number that round-trips an F32 value; keeps a fractional form
 // so JSON readers keep it as a float.
@@ -374,8 +353,17 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
         return std::unexpected("diffusion_steps must be in 1..1000");
     if (!std::isfinite(options.text_cfg_weight) || !std::isfinite(options.constraint_cfg_weight))
         return std::unexpected("CFG weights must be finite");
+    // has_first_heading_angle is the documented "use this value" switch: a
+    // default-constructed feature_options must not inject a stray angle, while
+    // the C API can still pass 0.0 explicitly (CLI and library helpers set the
+    // flag).  This used to be write-only, so callers could not suppress it.
+    // The value must be finite even when the switch is off: a NaN input is a
+    // caller bug, and silently ignoring it only hides the mistake.  The switch
+    // still decides whether the (finite) value is used or replaced by 0.
     if (!std::isfinite(options.first_heading_angle))
         return std::unexpected("first_heading_angle must be finite");
+    const float effective_first_heading_angle =
+        options.has_first_heading_angle ? options.first_heading_angle : 0.0F;
     if (options.cfg == cfg_type::regular &&
         options.text_cfg_weight != options.constraint_cfg_weight)
         return std::unexpected("regular CFG requires a single guidance weight "
@@ -383,7 +371,7 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
     for (const auto &embedding : embeddings)
         for (float value : embedding)
             if (!std::isfinite(value)) return std::unexpected("embedding contains a non-finite value");
-    std::vector<float> headings(num_samples, options.first_heading_angle);
+    std::vector<float> headings(num_samples, effective_first_heading_angle);
     std::span<const float> observed{};
     std::span<const float> observed_mask{};
     if (condition) {
@@ -537,6 +525,8 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
         return std::unexpected("CFG weights must be finite");
     if (!std::isfinite(options.first_heading_angle))
         return std::unexpected("first_heading_angle must be finite");
+    const float effective_first_heading_angle =
+        options.has_first_heading_angle ? options.first_heading_angle : 0.0F;
     if (options.cfg == cfg_type::regular &&
         options.text_cfg_weight != options.constraint_cfg_weight)
         return std::unexpected("regular CFG requires a single guidance weight "
@@ -650,7 +640,7 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
         auto joined = detail::sample_motion_sequence_from_noise(
             *impl_->weights, segments, transition_frames, options.diffusion_steps,
             options.text_cfg_weight, options.constraint_cfg_weight, cfg_mode,
-            options.first_heading_angle);
+            effective_first_heading_angle);
         if (!joined) return std::unexpected(joined.error());
         if (joined->size() != static_cast<std::size_t>(total_frames) * motion_dim)
             return std::unexpected("sequence sampler returned an unexpected frame count");

@@ -87,8 +87,170 @@ void test_embedding_batch_e2e(const char *motion_gguf) {
     for (std::size_t i = 0; i < 2ull * 8 * static_cast<std::size_t>(motion_dim); ++i)
         assert(std::isfinite(data[i]));
     kimodo_motion_features_free(features);
+
+    // Masked-attention regression (P-20): changing the initial noise of a
+    // padded frame must not change ANY valid output of that sample.  Before the
+    // padding mask reached the attention graph, padded keys leaked into the
+    // softmax and this invariance failed.  Sample 0 has 4 valid frames of 8.
+    const std::size_t max_frames = 8;
+    const std::size_t values_per_noise = 2ull * max_frames * static_cast<std::size_t>(motion_dim);
+    std::vector<float> first_noise(values_per_noise);
+    std::vector<float> second_noise(values_per_noise);
+    for (std::size_t index = 0; index < values_per_noise; ++index) {
+        first_noise[index] = 0.01f * std::sin(static_cast<float>(index) * 0.37f);
+        second_noise[index] = first_noise[index];
+    }
+    for (std::size_t frame = 4; frame < max_frames; ++frame)
+        for (std::size_t feature = 0; feature < static_cast<std::size_t>(motion_dim); ++feature)
+            second_noise[frame * static_cast<std::size_t>(motion_dim) + feature] += 0.5f;
+    options.initial_noise = first_noise.data();
+    options.initial_noise_values = static_cast<std::uint32_t>(first_noise.size());
+    kimodo_motion_features *features_a =
+        kimodo_generate_features(model, &embedding, &options, error, sizeof(error));
+    if (!features_a) std::printf("generate_features(noise_a) error: %s\n", error);
+    assert(features_a != nullptr);
+    options.initial_noise = second_noise.data();
+    kimodo_motion_features *features_b =
+        kimodo_generate_features(model, &embedding, &options, error, sizeof(error));
+    if (!features_b) std::printf("generate_features(noise_b) error: %s\n", error);
+    assert(features_b != nullptr);
+    const std::size_t valid_values = 4ull * static_cast<std::size_t>(motion_dim);
+    assert(std::memcmp(kimodo_motion_features_data(features_a),
+                       kimodo_motion_features_data(features_b), valid_values * sizeof(float)) == 0);
+    kimodo_motion_features_free(features_a);
+    kimodo_motion_features_free(features_b);
+    options.initial_noise = nullptr;
+    options.initial_noise_values = 0;
+
     kimodo_model_free(model);
-    std::printf("capi embedding batch e2e passed (num_samples=2 and num_frames list)\n");
+    std::printf("capi embedding batch e2e passed (num_samples=2, num_frames list, masked attention)\n");
+}
+
+// P-20 regression: the legacy sampler must stay repeatable for diffusion_steps
+// > 1 (the T8 rewrite changed the schedule/DDIM internals) and a one-step run
+// must actually differ from a two-step run.
+void test_multistep_sampling_e2e(const char *motion_gguf) {
+    char error[512] = {};
+    kimodo_runtime_options runtime{};
+    runtime.size = sizeof(runtime);
+    kimodo_model *model = kimodo_model_load(motion_gguf, nullptr, nullptr, &runtime, error, sizeof(error));
+    assert(model != nullptr);
+    const std::vector<float> embedding_values(4096, 0.1f);
+    const kimodo_embedding embedding{embedding_values.data(),
+                                     static_cast<std::uint32_t>(embedding_values.size())};
+    kimodo_feature_options options{};
+    options.size = sizeof(options);
+    options.seed = 5;
+    options.frames = 4;
+    options.num_samples = 1;
+    auto generate = [&](unsigned steps) {
+        options.diffusion_steps = steps;
+        error[0] = '\0';
+        kimodo_motion_features *features =
+            kimodo_generate_features(model, &embedding, &options, error, sizeof(error));
+        if (!features) std::printf("generate_features(steps=%u) error: %s\n", steps, error);
+        assert(features != nullptr);
+        const int motion_dim = kimodo_motion_features_motion_dim(features);
+        const std::size_t count = static_cast<std::size_t>(
+            kimodo_motion_features_num_samples(features)) *
+            kimodo_motion_features_max_frames(features) * static_cast<std::size_t>(motion_dim);
+        const float *values = kimodo_motion_features_data(features);
+        std::vector<float> copy(values, values + count);
+        kimodo_motion_features_free(features);
+        return copy;
+    };
+    const std::vector<float> first_two_step = generate(2);
+    const std::vector<float> second_two_step = generate(2);
+    assert(first_two_step == second_two_step);
+    const std::vector<float> one_step = generate(1);
+    assert(one_step != first_two_step);
+    kimodo_model_free(model);
+    std::printf("capi multi-step sampling e2e passed (deterministic at 2 steps)\n");
+}
+
+// P-09 regression: the per-sample first_heading array must reach the model with
+// or without observed/mask, be merged into the constraint-built condition, and
+// the has_first_heading_angle switch must gate the scalar angle.
+void test_first_heading_e2e(const char *motion_gguf) {
+    char error[512] = {};
+    kimodo_runtime_options runtime{};
+    runtime.size = sizeof(runtime);
+    kimodo_model *model = kimodo_model_load(motion_gguf, nullptr, nullptr, &runtime, error, sizeof(error));
+    assert(model != nullptr);
+    const std::vector<float> embedding_values(4096, 0.1f);
+    const kimodo_embedding embedding{embedding_values.data(),
+                                     static_cast<std::uint32_t>(embedding_values.size())};
+    kimodo_feature_options options{};
+    options.size = sizeof(options);
+    options.seed = 11;
+    options.frames = 4;
+    options.diffusion_steps = 1;
+    options.num_samples = 2;
+    const float per_sample_headings[2] = {0.3f, -0.4f};
+
+    auto generate = [&](void) -> kimodo_motion_features * {
+        error[0] = '\0';
+        kimodo_motion_features *features =
+            kimodo_generate_features(model, &embedding, &options, error, sizeof(error));
+        if (!features) std::printf("generate_features(heading) error: %s\n", error);
+        assert(features != nullptr);
+        return features;
+    };
+    auto copy_values = [](kimodo_motion_features *features) {
+        const int motion_dim = kimodo_motion_features_motion_dim(features);
+        const std::size_t count =
+            static_cast<std::size_t>(kimodo_motion_features_num_samples(features)) *
+            kimodo_motion_features_max_frames(features) * static_cast<std::size_t>(motion_dim);
+        const float *values = kimodo_motion_features_data(features);
+        return std::vector<float>(values, values + count);
+    };
+
+    // Baseline: no per-sample heading and the scalar flag off.
+    kimodo_motion_features *baseline = generate();
+    const std::vector<float> baseline_values = copy_values(baseline);
+    kimodo_motion_features_free(baseline);
+
+    // A nonzero scalar angle with the switch OFF must behave like zero.
+    options.first_heading_angle = 0.7f;
+    options.has_first_heading_angle = 0;
+    kimodo_motion_features *switch_off = generate();
+    assert(copy_values(switch_off) == baseline_values);
+    kimodo_motion_features_free(switch_off);
+
+    // Per-sample headings without observed/mask must change the result.
+    options.first_heading_angle = 0.0f;
+    options.first_heading = per_sample_headings;
+    options.first_heading_count = 2;
+    kimodo_motion_features *per_sample = generate();
+    const std::vector<float> per_sample_values = copy_values(per_sample);
+    kimodo_motion_features_free(per_sample);
+    assert(per_sample_values != baseline_values);
+
+    // Same headings on the constraints path (merged into the built condition).
+    const char *constraints_json =
+        "[{\"type\": \"root2d\", \"frame_indices\": [0], "
+        "\"smooth_root_2d\": [[0.0, 0.0]]}]";
+    auto generate_constraints = [&](void) -> kimodo_motion_features * {
+        error[0] = '\0';
+        kimodo_motion_features *features =
+            kimodo_generate_constraints(model, &embedding, &options, error, sizeof(error));
+        if (!features) std::printf("generate_constraints(heading) error: %s\n", error);
+        assert(features != nullptr);
+        return features;
+    };
+    options.constraints_json = constraints_json;
+    kimodo_motion_features *constraint_with_heading = generate_constraints();
+    const std::vector<float> constraint_with_heading_values = copy_values(constraint_with_heading);
+    kimodo_motion_features_free(constraint_with_heading);
+    options.first_heading = nullptr;
+    options.first_heading_count = 0;
+    kimodo_motion_features *constraint_without_heading = generate_constraints();
+    const std::vector<float> constraint_without_heading_values =
+        copy_values(constraint_without_heading);
+    kimodo_motion_features_free(constraint_without_heading);
+    assert(constraint_with_heading_values != constraint_without_heading_values);
+    kimodo_model_free(model);
+    std::printf("capi first heading e2e passed (per-sample, switch, constraints merge)\n");
 }
 
 } // namespace
@@ -190,6 +352,8 @@ int main(int argc, char **argv) {
     // a model path skip this section.
     if (argc >= 2 && file_readable(argv[1])) {
         test_embedding_batch_e2e(argv[1]);
+        test_first_heading_e2e(argv[1]);
+        test_multistep_sampling_e2e(argv[1]);
     } else {
         std::printf("SKIP weight-gated embedding batch e2e (no readable motion GGUF argument)\n");
     }

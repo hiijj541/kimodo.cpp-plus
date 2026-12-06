@@ -169,6 +169,31 @@ void test_pad_mask_helpers() {
             for (std::size_t key = 0; key < sequence; ++key)
                 assert(bias[(b * sequence) * sequence + key] ==
                        bias[(b * sequence + query) * sequence + key]);
+    // Per-key bias (P-10): the denoiser broadcasts this [batch, seq] buffer to
+    // the full mask inside the ggml graph instead of materializing it on the
+    // host.  Expanding it here must reproduce the reference matrix exactly.
+    const auto built_keys = kimodo::detail::build_attention_padding_key_bias(
+        mask, batch, frames, prefix);
+    assert(built_keys);
+    assert(built_keys->size() == batch * sequence);
+    for (std::size_t b = 0; b < batch; ++b) {
+        for (std::size_t key = 0; key < sequence; ++key) {
+            const float key_value = (*built_keys)[b * sequence + key];
+            if (key < prefix) {
+                assert(key_value == 0.f);
+            } else {
+                const float valid = mask[b * frames + (key - prefix)];
+                if (valid > 0.5f) assert(key_value == 0.f);
+                else assert(std::isinf(key_value) && key_value < 0.f);
+            }
+            // key bias is identical for every query row of the reference matrix.
+            assert(bias[(b * sequence) * sequence + key] == key_value);
+        }
+    }
+    assert(!kimodo::detail::build_attention_padding_key_bias(mask, 2, 3, prefix));
+    assert(!kimodo::detail::build_attention_padding_key_bias(mask, 0, 4, prefix));
+    assert(!kimodo::detail::build_attention_padding_key_bias({}, 2, 4, prefix));
+
     // m8: the builder validates the [batch, frames] mask extent itself, so a
     // direct caller can never read outside the mask.  An absent/empty mask is
     // rejected (only validate_pad_mask/pad_mask_all_valid give it "no

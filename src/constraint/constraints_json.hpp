@@ -137,6 +137,15 @@ struct constraint_set {
     // ---- resolved (from_dict) state -------------------------------------
     bool resolved = false;
 
+    // Skeleton and joint count this set was resolved against.  Recorded so
+    // crop_move can reject a cross-skeleton call (upstream binds every
+    // constraint set to "its" skeleton and never crosses them) instead of
+    // indexing the derived arrays with the wrong joint stride.  The skeleton
+    // key points at a static string owned by the skeleton tables, so it stays
+    // valid when the set is copied.
+    std::string_view resolved_skeleton_key{};
+    std::size_t resolved_joint_count = 0; // J of the FK arrays (0 for root2d)
+
     // FK outputs, full J joints, frame-major: [K*J*3] positions (world),
     // [K*J*9] global rotations (row-major 3x3). Empty for root2d.
     std::vector<float> global_joints_positions;
@@ -230,6 +239,10 @@ load_constraints_lst(const skeleton_data& skeleton, std::string_view json_text);
 // Upstream <class>.crop_move(start, end): keep the entries whose
 // frame_indices lie in [start, end), rebase them by -start, and rebuild the
 // derived state exactly like the corresponding upstream constructor.
+//
+// The public API validates the derived array sizes and the resolved skeleton
+// before touching them: a manually built or cross-skeleton-reused constraint
+// set must produce a structured error, never an out-of-bounds read.
 //
 // Used by the multiprompt path (T8): user constraints authored for the whole
 // sequence are cropped to a segment. root2d entries carry the JSON heading when

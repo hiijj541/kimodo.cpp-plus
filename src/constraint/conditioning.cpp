@@ -33,6 +33,19 @@ constexpr std::size_t kAxes = 3;
 constexpr std::size_t kRotationElements = 9;
 constexpr std::size_t kMaxWriteWidth = 9;
 
+// Overflow-checked product for the public-API allocation bounds below: a
+// wrapped size_t product would resize the buffers too small and the following
+// writes would run past their end.
+[[nodiscard]] std::optional<std::size_t> checked_multiply(std::size_t left, std::size_t right) noexcept {
+    if (left == 0 || right == 0) {
+        return 0;
+    }
+    if (left > std::numeric_limits<std::size_t>::max() / right) {
+        return std::nullopt;
+    }
+    return left * right;
+}
+
 // One pending write, in "data_dict index_dict" terms: a target key (frame or
 // (frame, joint)) and the value row. Rows are appended in upstream
 // concatenation order (constraint list order, then each constraint's own
@@ -313,12 +326,21 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
     const std::size_t motion_dim = layout.motion_dim;
     const std::size_t frame_count = frames;
 
+    if (frames > kMaxConditionFrames) {
+        return std::unexpected("create_conditions: frames T=" + std::to_string(frames) +
+                               " exceeds the supported maximum of " +
+                               std::to_string(kMaxConditionFrames));
+    }
+    const std::optional<std::size_t> condition_values = checked_multiply(frame_count, motion_dim);
+    if (!condition_values) {
+        return std::unexpected("create_conditions: frames x motion_dim overflows the supported size");
+    }
     condition_tensors result;
     result.frames = frames;
     result.motion_dim = static_cast<std::uint32_t>(motion_dim);
     result.normalized = to_normalize;
-    result.observed.assign(frame_count * motion_dim, 0.0F);
-    result.mask.assign(frame_count * motion_dim, 0.0F);
+    result.observed.assign(*condition_values, 0.0F);
+    result.mask.assign(*condition_values, 0.0F);
 
     // ------------------------------------------------------------------
     // Build the upstream data_dict / index_dict write lists in constraint
@@ -543,6 +565,18 @@ create_conditions_batched_shared(const skeleton_data& skeleton, std::span<const 
     if (lengths.empty()) {
         return std::unexpected("create_conditions_batched_shared: lengths must not be empty");
     }
+    if (lengths.size() > kMaxConditionBatch) {
+        return std::unexpected("create_conditions_batched_shared: batch size " +
+                               std::to_string(lengths.size()) + " exceeds the supported maximum of " +
+                               std::to_string(kMaxConditionBatch));
+    }
+    for (const std::uint32_t length : lengths) {
+        if (length > kMaxConditionFrames) {
+            return std::unexpected("create_conditions_batched_shared: sample length " +
+                                   std::to_string(length) + " exceeds the supported maximum of " +
+                                   std::to_string(kMaxConditionFrames));
+        }
+    }
     const std::uint32_t max_length = *std::max_element(lengths.begin(), lengths.end());
     std::expected<condition_tensors, std::string> single =
         create_conditions(skeleton, constraints, max_length, to_normalize, mean, std_deviation);
@@ -555,8 +589,13 @@ create_conditions_batched_shared(const skeleton_data& skeleton, std::span<const 
     batch.motion_dim = single->motion_dim;
     batch.normalized = single->normalized;
     const std::size_t sample_size = single->observed.size();
-    batch.observed.resize(sample_size * lengths.size());
-    batch.mask.resize(sample_size * lengths.size());
+    const std::optional<std::size_t> total_values = checked_multiply(sample_size, lengths.size());
+    if (!total_values) {
+        return std::unexpected("create_conditions_batched_shared: batch x frames x motion_dim "
+                               "overflows the supported size");
+    }
+    batch.observed.resize(*total_values);
+    batch.mask.resize(*total_values);
     for (std::size_t sample = 0; sample < lengths.size(); ++sample) {
         std::copy(single->observed.begin(), single->observed.end(),
                   batch.observed.begin() + static_cast<std::ptrdiff_t>(sample * sample_size));

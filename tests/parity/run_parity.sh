@@ -12,7 +12,9 @@
 #   PARITY_BUILD_DIR=/path tests/parity/run_parity.sh
 #   PARITY_SKIP_BUILD=1 KMD_CONSTRAINT_DUMP=/path/to/kmd-constraint-dump tests/parity/run_parity.sh
 #
-# Exit code: 0 only when every parity section passes.
+# Exit code: 0 only when every parity section passes.  A SKIPPED section/check
+# counts as missing evidence and therefore as failure; set
+# PARITY_ALLOW_SKIPS=1 to accept partial coverage explicitly.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,7 +111,12 @@ fi
 #    parity section. compare.py itself drives the T5 verification and the
 #    Python pipeline subprocess, aggregates results and writes REPORT.md.
 # ---------------------------------------------------------------------------
-run_logged "$PYTHON" "$PARITY_DIR/compare.py" --cli "$CLI" "$@"
+COMPARE_ARGS=(--cli "$CLI")
+if [ "${PARITY_ALLOW_SKIPS:-0}" = "1" ]; then
+    echo "warning: PARITY_ALLOW_SKIPS=1; skipped parity sections are accepted (not a strict run)" >&2
+    COMPARE_ARGS+=(--allow-skips)
+fi
+run_logged "$PYTHON" "$PARITY_DIR/compare.py" "${COMPARE_ARGS[@]}" "$@"
 
 echo
 echo "=== T9 parity harness PASS ==="

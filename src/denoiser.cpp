@@ -290,7 +290,11 @@ std::expected<std::vector<float>, std::string> run_motion_transformer(
     if (!pad_mask.empty() && pad_mask.size() != batch*frames)
         return std::unexpected("invalid Transformer attention padding mask dimensions");
     const bool mask_active = !pad_mask.empty() && !pad_mask_all_valid(pad_mask, batch, frames);
-    std::vector<float> attention_bias;
+    // Keep only the tiny per-key bias on the host.  The full
+    // [batch, query, key] matrix is rebuilt inside each layer-chunk graph with
+    // ggml_repeat; materializing it on the host every DDIM step allocated (and
+    // re-uploaded) batch * seq^2 floats (about 135 MB for B=8, T=2000).
+    std::vector<float> attention_key_bias;
     if (mask_active) {
         if (auto valid = validate_pad_mask(pad_mask, batch, frames); !valid)
             return std::unexpected(valid.error());
@@ -299,9 +303,9 @@ std::expected<std::vector<float>, std::string> run_motion_transformer(
         if (!packed_motion_attention())
             return std::unexpected("attention padding masks require packed motion attention "
                                    "(unset KIMODO_MOTION_PACKED_ATTENTION)");
-        auto bias = build_attention_padding_bias(pad_mask, batch, frames, prefix_tokens);
+        auto bias = build_attention_padding_key_bias(pad_mask, batch, frames, prefix_tokens);
         if (!bias) return std::unexpected(bias.error());
-        attention_bias = std::move(*bias);
+        attention_key_bias = std::move(*bias);
     }
     const bool packed = packed_motion_attention();
 
@@ -423,8 +427,14 @@ std::expected<std::vector<float>, std::string> run_motion_transformer(
             [&](ggml_context *ctx) {
                 auto *x = input(ctx,state,width,seq,int(batch));
                 ggml_tensor *bias = nullptr;
-                if (mask_active)
-                    bias = input4(ctx, attention_bias, seq, seq, 1, int(batch));
+                if (mask_active) {
+                    // key bias [seq, 1, 1, batch] -> [seq, seq, 1, batch]:
+                    // every query row sees the same key-validity pattern.
+                    auto *key_bias = input4(ctx, attention_key_bias, seq, 1, 1, int(batch));
+                    auto *masked_shape = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, seq, seq, 1,
+                                                            int(batch));
+                    bias = ggml_repeat(ctx, key_bias, masked_shape);
+                }
                 for (int i=first; i<std::min(first+layer_chunk,16); ++i)
                     x=layer(ctx,x,w,p+"seqTransEncoder.layers."+std::to_string(i)+".",seq,int(batch),packed,bias);
                 return x;

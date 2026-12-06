@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -31,6 +32,13 @@ static void motion_gguf(const char *path) {
 }
 
 int main(int argc, char **argv) {
+    // A ctest run without the configured real-weight fixture must report a
+    // skip (77, wired to SKIP_RETURN_CODE in CMake), not silently pass or fail:
+    // the assert-driven checks only have meaning once the model can be loaded.
+    if (argc < 2 || argv[1][0] == '\0' || !std::filesystem::is_regular_file(argv[1])) {
+        std::printf("kimodo-capi-test: skipped (model fixture argv[1] is missing)\n");
+        return 77;
+    }
     assert(kimodo_abi_version() == 1);
     char error[64];
     auto *model = kimodo_model_load("does-not-exist.gguf", nullptr, nullptr, nullptr, error, sizeof(error));
@@ -45,9 +53,16 @@ int main(int argc, char **argv) {
     assert(kimodo_generate_embedding(nullptr, nullptr, nullptr, error, sizeof(error)) == nullptr);
 
     if (argc == 2 || argc == 3) {
+        // ctest passes the configured text bundle as argv[2].  A directory (or
+        // an empty/nonexistent path) is not a bundle: load the motion model
+        // without text and skip the text-generation branch instead of failing
+        // the whole C API regression.
+        const bool has_text_bundle =
+            argc == 3 && std::filesystem::is_regular_file(argv[2]);
         kimodo_runtime_options runtime{};
         runtime.size = sizeof(runtime);
-        auto *loaded = kimodo_model_load(argv[1], argc == 3 ? argv[2] : nullptr, nullptr, &runtime, error, sizeof(error));
+        auto *loaded = kimodo_model_load(argv[1], has_text_bundle ? argv[2] : nullptr,
+                                         nullptr, &runtime, error, sizeof(error));
         assert(loaded != nullptr);
 
         std::vector<float> embedding(4096);
@@ -69,7 +84,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 6; ++i) assert(std::isfinite(root[i]));
         for (int i = 0; i < 2 * 22 * 4; ++i) assert(std::isfinite(rotations[i]));
         kimodo_motion_free(motion);
-        if (argc == 3) {
+        if (has_text_bundle) {
             motion = kimodo_generate(loaded,
                 "A person runs forward and then leaps over an obstacle in front of them.",
                 &options, error, sizeof(error));

@@ -58,14 +58,29 @@ The vendored package + bridge are installed together from `python/`:
 
 ```bash
 cd <repo>
-pip install -e python/                       # kimodo (vendored) + kimodo_plus (bridge)
+pip install -e python/                       # editable: kimodo (vendored) + kimodo_plus (bridge)
+# or a self-contained wheel (bundles the upstream assets into the package):
+pip wheel --no-deps python/ -w dist/
+pip install dist/kimodo_plus-1.0.0-py3-none-any.whl
 # optional but strongly recommended (default post-processing for non-G1 models):
 pip install -e python/MotionCorrection       # C++ pybind11 foot-skate corrector
 # optional (SOMA BVH write/read):
 pip install bvhio
 ```
 
-Asset resolution is handled by `kimodo.assets`: `$KIMODO_ASSETS_DIR` or `<repo>/assets`.
+Asset resolution is handled by `kimodo.assets`. `setup.py` copies `<repo>/assets` into
+`kimodo/assets` inside the wheel, so the canonical upstream layout is present; editable
+installs resolve `<repo>/assets` directly. Both can be overridden with
+`$KIMODO_ASSETS_DIR`. A wheel built from an unpacked source archive (no top-level
+`assets/`) fails during the build with an actionable error instead of producing a
+silently unusable wheel.
+
+Distribution/package names: the **distribution is `kimodo-plus`** while the Python
+package keeps the upstream name `kimodo` (every vendored module imports it). Do not
+install this distribution alongside the upstream `kimodo` distribution in the same
+environment: both provide the `kimodo` package, so whichever is installed last wins.
+The distinct distribution name keeps pip dependency resolution honest.
+
 Console scripts installed by the package: `kimodo-plus-generate`, `kimodo-plus-convert`
 (plus the vendored `kimodo_convert`).
 
@@ -369,7 +384,7 @@ the `kimodo-smplx-rp-v1-f32.gguf` checkpoint:
 - [x] Embedding path: `kmd-generate MODEL.gguf - --embedding E.f32 --frames 32 --steps 2 ...`
       -> `features.f32` 34944 bytes = 32*273*4, `meta.json` with `is_normalized=false`,
       `skeleton=smplx22`, stats + cfg + seed (18.4 s CPU).
-- [x] Python pipeline on that output: inverse -> postprocess -> 7 canonical output keys, all
+- [x] Python pipeline on that output: inverse -> postprocess -> 8 canonical upstream output keys, all
       finite -> Kimodo NPZ + AMASS NPZ (SMPLX auto-format) reload OK.
 - [x] `kimodo-plus-generate` CLI end-to-end with the real binary/checkpoint
       (`--embedding`, `--model kimodo-smplx-rp`, `--model-path`, `--binary`): exit 0,
@@ -485,8 +500,11 @@ for the C++ text encoder.
   during multi-prompt) is not reproduced -- the bridge post-processes the stitched
   sequence once. Legacy positional / `--sequence` auto-detection is kept for older
   binaries.
-- `--num_samples` is ignored for multi-prompt runs because upstream overrides it with
-  `len(prompts)` (one stitched sequence); the CLI prints a note.
+- `--num_samples` is forwarded for multi-prompt runs: upstream passes it to
+  `_multiprompt`, where it is the independent sample batch size (one stitched sequence
+  per sample; only the single-prompt branch replaces it with `len(prompts)`). The bridge
+  forwards `--num-samples` unchanged and the C++ sequence API generates that many
+  sequences.
 - Automatic AMASS/CSV export follows upstream's exact resolved-model-name rule
   (`kimodo-smplx-rp` / `kimodo-g1-rp`), so e.g. a G1 SEED model would only write NPZ by
   default (upstream quirk). Use `--format g1-csv` to force it.

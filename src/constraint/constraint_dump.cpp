@@ -451,6 +451,14 @@ split_option(std::string_view argument) {
             if (!frames) {
                 return std::unexpected(frames.error());
             }
+            // Reject before any allocation: the conditioning layer caps T at
+            // the same value, so the error names the flag the user supplied
+            // instead of surfacing a generic allocation failure.
+            if (*frames > detail::kMaxConditionFrames) {
+                return std::unexpected("--frames " + std::to_string(*frames) +
+                                       " exceeds the supported maximum of " +
+                                       std::to_string(detail::kMaxConditionFrames));
+            }
             parsed.frames = *frames;
             parsed.frames_given = true;
             continue;
@@ -594,6 +602,14 @@ read_stats_json(const fs::path& path, std::size_t motion_dim) {
     if (!text) {
         return std::unexpected(text.error());
     }
+    // Keep the batch file small and bounded: the conditioning layer only
+    // supports 1..256 samples of at most kMaxConditionFrames frames, so a giant
+    // or malformed file must fail with a structured usage error.
+    constexpr std::size_t kMaxBatchFileBytes = 64 * 1024;
+    if (text->size() > kMaxBatchFileBytes) {
+        return std::unexpected("--batch file is too large (" + std::to_string(text->size()) +
+                               " bytes, maximum " + std::to_string(kMaxBatchFileBytes) + ")");
+    }
     std::vector<std::uint32_t> lengths;
     std::size_t offset = 0;
     while (offset <= text->size()) {
@@ -606,6 +622,15 @@ read_stats_json(const fs::path& path, std::size_t motion_dim) {
             std::expected<std::uint32_t, std::string> value = parse_u32(token, "--batch");
             if (!value) {
                 return std::unexpected(value.error());
+            }
+            if (*value > detail::kMaxConditionFrames) {
+                return std::unexpected("--batch length " + std::to_string(*value) +
+                                       " exceeds the supported maximum of " +
+                                       std::to_string(detail::kMaxConditionFrames));
+            }
+            if (lengths.size() >= detail::kMaxConditionBatch) {
+                return std::unexpected("--batch contains more than " +
+                                       std::to_string(detail::kMaxConditionBatch) + " lengths");
             }
             lengths.push_back(*value);
         }
@@ -834,6 +859,19 @@ int run(int argc, char** argv) {
         single_condition = std::move(build->tensors);
     }
 
+    // The 3-component smooth_root_2d quirk is reproduced exactly (upstream keeps
+    // columns [0,1], not [0,2]) and the tensors must stay upstream-identical.
+    // Warn anyway: silently accepting a 3-component input usually hides a
+    // caller-side mistake about which axes the smooth root carries.
+    for (std::size_t index = 0; index < resolved_constraints.size(); ++index) {
+        if (resolved_constraints[index].smooth_root_2d_was_3d) {
+            std::cerr << "kmd-constraint-dump: warning: constraint[" << index << "] ("
+                      << resolved_constraints[index].type_name()
+                      << ") has a 3-component smooth_root_2d; columns [0,1] were kept exactly "
+                         "like upstream\n";
+        }
+    }
+
     std::error_code directory_error;
     const fs::path out_root(parsed->out_dir);
     fs::create_directories(out_root, directory_error);
@@ -914,6 +952,16 @@ int run(int argc, char** argv) {
 int main(int argc, char** argv) {
     try {
         return run(argc, argv);
+    } catch (const std::bad_alloc&) {
+        // The conditioning layer reports oversized requests as structured
+        // errors, so reaching this point means an unexpected allocation failed.
+        // Report it like any other runtime error instead of an uncaught abort.
+        std::cerr << "kmd-constraint-dump: error: out of memory while building the condition\n";
+        return 1;
+    } catch (const std::length_error& error) {
+        std::cerr << "kmd-constraint-dump: error: request exceeds the supported size: " << error.what()
+                  << "\n";
+        return 1;
     } catch (const std::exception& exception) {
         std::cerr << "kmd-constraint-dump: fatal error: " << exception.what() << "\n";
         return 1;

@@ -98,7 +98,7 @@ repo/python/
   README.md                provenance + how to run
   README_BRIDGE.md         bridge architecture & CLI contract
   SMOKE_TEST.md            numeric smoke-test evidence report
-  VENDOR_MANIFEST.sha256   84-entry SHA-256 manifest of the vendored state
+  VENDOR_MANIFEST.sha256   88-entry SHA-256 manifest of the vendored state
   tests/                   vendored-stack + bridge tests
 ```
 
@@ -151,7 +151,7 @@ semantics is `kimodo/constraints.py` SHA-256
 |---|---|---|
 | `python/pyproject.toml` | NEW (upstream pyproject not vendored) | name `kimodo` 1.0.0; deps `numpy>=1.24,<2`, `scipy>=1.14`, `einops>=0.7`, `torch>=2.0`; optional `bvh`; scripts `kimodo_plus.generate/convert` + `kimodo_convert` |
 | `python/kimodo_plus/**` | NEW bridge (Apache-2.0, not vendored) | subprocess backend, orchestration, CLIs, model registry; contains no upstream math |
-| `python/README.md`, `SMOKE_TEST.md`, `VENDOR_MANIFEST.sha256` | NEW documentation/evidence | provenance, numeric evidence, 84-entry hash manifest |
+| `python/README.md`, `SMOKE_TEST.md`, `python/setup.py`, `VENDOR_MANIFEST.sha256` | NEW documentation/evidence | provenance, numeric evidence, 88-entry hash manifest |
 
 All other vendored files are byte-identical to upstream. The full per-file
 SHA-256 audit trail, repair evidence and build logs are in
@@ -197,11 +197,13 @@ SHA-256 audit trail, repair evidence and build logs are in
   shim is the torch<2.3 guard, which is inert outside `torch.compile`).
 - [x] Every deviation has a change-log entry + test evidence.
 - [x] Provenance manifest complete and reproducible
-  (`sha256sum -c python/VENDOR_MANIFEST.sha256` from `python/`).
+  (`cd python && sha256sum -c VENDOR_MANIFEST.sha256`; regenerate with
+  `python tools/gen_vendor_manifest.py`, verify with `--check`).
 - [x] Vendored package imports without model/demo/viz/metrics dependencies.
 - [x] Assets resolve from `repo/assets` (no silent fallback; no symlinks).
 - [x] numpy<2 / scipy>=1.14 / torch 2.2 compatibility recorded and pinned.
-- [x] NOTICE/ATTRIBUTIONS retained; model weights not redistributed.
+- [x] NOTICE/ATTRIBUTIONS retained (root `ATTRIBUTIONS.md` plus
+  `assets/skeletons/g1skel34/ATTRIBUTIONS.md`); model weights not redistributed.
 - [x] [docs/FEATURE_PARITY.md](FEATURE_PARITY.md) links the vendored files and
   carries final status + evidence for every row.
 

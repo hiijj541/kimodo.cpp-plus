@@ -545,6 +545,12 @@ def resolve_model_choice(args: argparse.Namespace, backend: Any) -> ModelChoice:
             spec: models.ModelSpec | None = models.resolve_model(model_arg)
         except ModelResolutionError:
             spec = None
+        # argparse defaults --model to SOMA.  When the caller did not choose a
+        # model explicitly, that default must not reject a G1/SMPL-X path whose
+        # skeleton is derived from the file name.  Keep the default only as the
+        # last-resort inference when the file name carries no skeleton hint.
+        if default_model_unmodified and skeleton_key is not None:
+            spec = None
         if skeleton_key is None:
             if spec is None:
                 raise ModelResolutionError(
@@ -688,16 +694,12 @@ def build_generation_request(
         # Upstream Kimodo.__call__ sanitizes prompts (kimodo_model.py:492) before encoding.
         texts = sanitize_texts(texts)
 
+    # Keep the requested sample count in multi-prompt runs: upstream passes
+    # num_samples to _multiprompt, where it is the independent batch size (one
+    # stitched sequence per sample).  Only the single-prompt branch overwrites it
+    # with len(prompts); the old "upstream overrides it" note referenced that
+    # branch and silently disabled --num_samples for every multi-prompt call.
     num_samples = int(inputs["num_samples"] or 1)
-    if len(texts) > 1:
-        # Upstream: with a prompt list, num_samples is overridden by len(prompts)
-        # (kimodo_model.py:473-479): a multi-prompt run produces one stitched sequence.
-        if num_samples != 1:
-            print(
-                f"Note: multi-prompt generation produces a single stitched sequence; "
-                f"ignoring --num_samples {num_samples} (upstream behaviour)."
-            )
-        num_samples = 1
 
     segments = tuple((text, frames) for text, frames in zip(texts, num_frames))
     request = backend_mod.GenerationRequest(
@@ -888,7 +890,14 @@ def _run(args: argparse.Namespace) -> int:
         print(plan.shell())
         for note in plan.notes:
             print(f"Note: {note}")
-        if plan.features_dir is not None and request.output_dir is None and not request.keep_output:
+        # A dry run must not modify the file system.  Remove only scratch
+        # directories this process created; a user-supplied --features fixture
+        # (MockBackend) or an explicit output directory is never ours to delete.
+        if (
+            plan.has_created_features_directory
+            and plan.features_dir is not None
+            and not request.keep_output
+        ):
             shutil.rmtree(plan.features_dir, ignore_errors=True)
         return 0
 

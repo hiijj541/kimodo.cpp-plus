@@ -574,8 +574,36 @@ expand_joint_names(const skeleton_data& skeleton, std::span<const std::string> n
     return {};
 }
 
+// Overflow-checked product for the public-API size validation below.  A
+// manually built constraint_set can carry arbitrary extents, and a 32-bit
+// size_t would silently wrap frames * per-frame width around zero and turn the
+// subsequent copy into an out-of-bounds write.
+[[nodiscard]] std::optional<std::size_t> checked_product(std::size_t left, std::size_t right) noexcept {
+    if (left == 0 || right == 0) {
+        return 0;
+    }
+    if (left > std::numeric_limits<std::size_t>::max() / right) {
+        return std::nullopt;
+    }
+    return left * right;
+}
+
+// Compare one raw/derived array against its expected frame-major extent.
+[[nodiscard]] std::expected<void, std::string> require_array_size(std::string_view array_name,
+                                                                  std::size_t actual,
+                                                                  std::size_t expected) {
+    if (actual == expected) {
+        return {};
+    }
+    return std::unexpected(std::string(array_name) + " has " + std::to_string(actual) +
+                           " values, expected " + std::to_string(expected) +
+                           " (frames x per-frame width)");
+}
+
 void clear_resolved_state(constraint_set& constraint) {
     constraint.resolved = false;
+    constraint.resolved_skeleton_key = {};
+    constraint.resolved_joint_count = 0;
     constraint.global_joints_positions.clear();
     constraint.global_joints_rots.clear();
     constraint.resolved_smooth_root_2d.clear();
@@ -678,11 +706,30 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
         if (!constraint.has_smooth_root_2d) {
             return std::unexpected("root2d constraint is missing smooth_root_2d");
         }
+        // Root2DConstraintSet reads the JSON arrays directly (no FK), so the
+        // public API must validate their sizes before the copy below.
+        const std::optional<std::size_t> expected_per_frame = checked_product(frame_count, 2);
+        if (!expected_per_frame) {
+            return std::unexpected("root2d constraint frame count overflows the array extent");
+        }
+        if (auto valid = require_array_size("smooth_root_2d", constraint.smooth_root_2d.size(),
+                                            *expected_per_frame); !valid) {
+            return valid;
+        }
+        if (constraint.has_json_global_root_heading) {
+            if (auto valid = require_array_size("global_root_heading",
+                                                constraint.json_global_root_heading.size(),
+                                                *expected_per_frame); !valid) {
+                return valid;
+            }
+        }
         constraint.resolved_smooth_root_2d = constraint.smooth_root_2d;
         if (constraint.has_json_global_root_heading) {
             constraint.heading_cos_sin = constraint.json_global_root_heading;
             constraint.has_heading = true;
         }
+        constraint.resolved_skeleton_key = skeleton.key;
+        constraint.resolved_joint_count = 0;
         constraint.resolved = true;
         return {};
     }
@@ -701,6 +748,8 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
                 return std::unexpected(expanded.error());
             }
         }
+        constraint.resolved_skeleton_key = skeleton.key;
+        constraint.resolved_joint_count = joint_count;
         constraint.resolved = true;
         return {};
     }
@@ -710,6 +759,54 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
     }
     if (constraint.json_joints == 0) {
         return std::unexpected(std::string(constraint.type_name()) + " constraint has an empty local_joints_rot block");
+    }
+
+    // ------------------------------------------------------------------
+    // 0. Size validation of the caller-provided raw arrays.  These are
+    //    public API fields, so a hand-built or truncated constraint_set must
+    //    fail here instead of being read past its end below.
+    // ------------------------------------------------------------------
+    const std::optional<std::size_t> rotation_values_per_joint = checked_product(constraint.json_joints, kAxes);
+    if (!rotation_values_per_joint) {
+        return std::unexpected(std::string(constraint.type_name()) +
+                               " constraint local_joints_rot layout overflows the supported size");
+    }
+    const std::optional<std::size_t> expected_rotation_values =
+        checked_product(frame_count, *rotation_values_per_joint);
+    if (!expected_rotation_values) {
+        return std::unexpected(std::string(constraint.type_name()) +
+                               " constraint local_joints_rot extent overflows the supported size");
+    }
+    if (auto valid = require_array_size("local_joints_rot", constraint.local_joints_rot.size(),
+                                        *expected_rotation_values); !valid) {
+        return valid;
+    }
+    const std::optional<std::size_t> expected_root_values = checked_product(frame_count, kAxes);
+    if (!expected_root_values) {
+        return std::unexpected(std::string(constraint.type_name()) +
+                               " constraint root_positions extent overflows the supported size");
+    }
+    if (auto valid = require_array_size("root_positions", constraint.root_positions.size(),
+                                        *expected_root_values); !valid) {
+        return valid;
+    }
+    const std::optional<std::size_t> expected_smooth_root_values = checked_product(frame_count, 2);
+    if (!expected_smooth_root_values) {
+        return std::unexpected(std::string(constraint.type_name()) +
+                               " constraint smooth_root_2d extent overflows the supported size");
+    }
+    if (constraint.has_smooth_root_2d) {
+        if (auto valid = require_array_size("smooth_root_2d", constraint.smooth_root_2d.size(),
+                                            *expected_smooth_root_values); !valid) {
+            return valid;
+        }
+    }
+    if (constraint.has_json_global_root_heading) {
+        if (auto valid = require_array_size("global_root_heading",
+                                            constraint.json_global_root_heading.size(),
+                                            *expected_smooth_root_values); !valid) {
+            return valid;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -816,6 +913,8 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
         }
     }
 
+    constraint.resolved_skeleton_key = skeleton.key;
+    constraint.resolved_joint_count = joint_count;
     constraint.resolved = true;
     return {};
 }
@@ -852,6 +951,70 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
         return std::unexpected("crop_move: constraint must be resolved first");
     }
     const std::size_t frame_count = constraint.frames();
+
+    // Upstream binds a constraint set to its skeleton (crop_move is a class
+    // method), so a cross-skeleton call cannot occur there.  Enforce the same
+    // invariant here and validate the derived array extents: the fields are
+    // public, so a truncated or hand-built constraint set must produce an
+    // error instead of an out-of-bounds read in the copy loops below.
+    if (constraint.resolved_skeleton_key != skeleton.key) {
+        return std::unexpected("crop_move: constraint was resolved against skeleton '" +
+                               std::string(constraint.resolved_skeleton_key) +
+                               "', cannot crop it for skeleton '" + std::string(skeleton.key) + "'");
+    }
+    const std::optional<std::size_t> expected_smooth_root_values = checked_product(frame_count, 2);
+    if (!expected_smooth_root_values) {
+        return std::unexpected("crop_move: constraint extent overflows the supported size");
+    }
+    if (auto valid = require_array_size("resolved_smooth_root_2d",
+                                        constraint.resolved_smooth_root_2d.size(),
+                                        *expected_smooth_root_values); !valid) {
+        return std::unexpected("crop_move: " + valid.error());
+    }
+    if (constraint.type == constraint_type::root2d &&
+        constraint.has_heading) {
+        if (auto valid = require_array_size("heading_cos_sin", constraint.heading_cos_sin.size(),
+                                            *expected_smooth_root_values); !valid) {
+            return std::unexpected("crop_move: " + valid.error());
+        }
+    }
+    std::size_t joint_count = 0;
+    if (constraint.type != constraint_type::root2d) {
+        joint_count = constraint.resolved_joint_count;
+        if (joint_count == 0 || joint_count != skeleton.joints()) {
+            return std::unexpected("crop_move: constraint FK arrays cover " +
+                                   std::to_string(constraint.resolved_joint_count) +
+                                   " joints but skeleton '" + std::string(skeleton.key) + "' has " +
+                                   std::to_string(skeleton.joints()) + " joints");
+        }
+        const std::optional<std::size_t> position_values_per_frame = checked_product(joint_count, kAxes);
+        const std::optional<std::size_t> rotation_values_per_frame =
+            checked_product(joint_count, kRotationElements);
+        if (!position_values_per_frame || !rotation_values_per_frame) {
+            return std::unexpected("crop_move: constraint extent overflows the supported size");
+        }
+        const std::optional<std::size_t> expected_position_values =
+            checked_product(frame_count, *position_values_per_frame);
+        const std::optional<std::size_t> expected_rotation_values =
+            checked_product(frame_count, *rotation_values_per_frame);
+        if (!expected_position_values || !expected_rotation_values) {
+            return std::unexpected("crop_move: constraint extent overflows the supported size");
+        }
+        if (auto valid = require_array_size("global_joints_positions",
+                                            constraint.global_joints_positions.size(),
+                                            *expected_position_values); !valid) {
+            return std::unexpected("crop_move: " + valid.error());
+        }
+        if (auto valid = require_array_size("global_joints_rots",
+                                            constraint.global_joints_rots.size(),
+                                            *expected_rotation_values); !valid) {
+            return std::unexpected("crop_move: " + valid.error());
+        }
+        if (auto valid = require_array_size("root_y_pos", constraint.root_y_pos.size(),
+                                            frame_count); !valid) {
+            return std::unexpected("crop_move: " + valid.error());
+        }
+    }
 
     // Upstream masked selection: mask = (frame_indices >= start) & (< end).
     std::vector<std::size_t> selected;
@@ -896,14 +1059,16 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
         if (constraint.has_heading) {
             out.heading_cos_sin = select_2(constraint.heading_cos_sin);
         }
+        out.resolved_skeleton_key = skeleton.key;
+        out.resolved_joint_count = 0;
         out.resolved = true;
         return out;
     }
 
     // fullbody / end-effector: crop the full FK arrays and rebuild the
     // constructor-derived fields exactly like upstream crop_move (which calls
-    // the constraint constructor again on the cropped arrays).
-    const std::size_t joint_count = skeleton.joints();
+    // the constraint constructor again on the cropped arrays).  joint_count was
+    // validated above against the resolved skeleton.
     out.global_joints_positions.resize(selected.size() * joint_count * kAxes);
     out.global_joints_rots.resize(selected.size() * joint_count * kRotationElements);
     for (std::size_t row = 0; row < selected.size(); ++row) {
@@ -923,6 +1088,8 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
     out.has_heading = true;
     out.pos_indices = constraint.pos_indices;
     out.rot_indices = constraint.rot_indices;
+    out.resolved_skeleton_key = skeleton.key;
+    out.resolved_joint_count = joint_count;
     out.resolved = true;
     return out;
 }

@@ -107,6 +107,30 @@ int main(int argc, char **argv) {
     assert(!meta["observed_sha256"].get<std::string>().empty());
     assert(!meta["mask_sha256"].get<std::string>().empty());
 
+    // P-17: a constraints path containing a backslash (the Windows path case)
+    // must be JSON-escaped in meta.json; the raw path made the document
+    // unparsable.  The directory name uses a backslash so the assertion is
+    // meaningful on POSIX too.
+    {
+        const auto escaped_directory = temporary / "windows\\style";
+        std::filesystem::create_directories(escaped_directory);
+        const auto escaped_constraints = escaped_directory / "constraints.json";
+        write_text(escaped_constraints, root2d_json);
+        const auto escaped_output = temporary / "condition-escaped";
+        std::string escaped_command = quote(argv[1]);
+        escaped_command += " " + quote(model_path) + " -";
+        escaped_command += " --constraints " + quote(escaped_constraints.string());
+        escaped_command += " --frames 5 --num-samples 2";
+        escaped_command += " --condition-out " + quote(escaped_output.string());
+        assert(std::system(escaped_command.c_str()) == 0);
+        std::ifstream escaped_meta_input(escaped_output / "meta.json", std::ios::binary);
+        assert(escaped_meta_input);
+        const std::string escaped_meta_raw{std::istreambuf_iterator<char>(escaped_meta_input), {}};
+        const auto escaped_meta = nlohmann::json::parse(escaped_meta_raw);
+        assert(escaped_meta["constraints"]["path"].get<std::string>() ==
+               escaped_constraints.string());
+    }
+
     std::filesystem::remove_all(temporary);
     std::filesystem::remove(model_path);
 

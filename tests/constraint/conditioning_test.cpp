@@ -593,6 +593,33 @@ void test_batched_shared(test_reporter& reporter) {
                    "batched: unknown skeleton key is rejected");
 }
 
+void test_request_limits(test_reporter& reporter) {
+    // P-11 regression: the public conditioning API must reject requests that
+    // would either allocate absurd amounts of memory (bad_alloc escaping the
+    // library) or, on a 32-bit size_t, wrap the frames * motion_dim product.
+    const kimodo::detail::skeleton_data& skeleton = soma30();
+    std::expected<condition_tensors, std::string> oversized = kimodo::detail::create_conditions(
+        skeleton, std::span<const kimodo::detail::constraint_set>{},
+        kimodo::detail::kMaxConditionFrames + 1, false, std::span<const float>{},
+        std::span<const float>{});
+    reporter.check(!oversized && oversized.error().find("exceeds the supported maximum") != std::string::npos,
+                   "limits: create_conditions rejects frames above the maximum");
+    std::vector<std::uint32_t> long_lengths{kimodo::detail::kMaxConditionFrames + 1};
+    std::expected<kimodo::detail::condition_batch, std::string> long_batch =
+        kimodo::detail::create_conditions_batched_shared(
+            skeleton, std::span<const kimodo::detail::constraint_set>{}, long_lengths, false,
+            std::span<const float>{}, std::span<const float>{});
+    reporter.check(!long_batch && long_batch.error().find("exceeds the supported maximum") != std::string::npos,
+                   "limits: batched conditioning rejects oversized sample lengths");
+    std::vector<std::uint32_t> too_many_lengths(kimodo::detail::kMaxConditionBatch + 1, 1);
+    std::expected<kimodo::detail::condition_batch, std::string> big_batch =
+        kimodo::detail::create_conditions_batched_shared(
+            skeleton, std::span<const kimodo::detail::constraint_set>{}, too_many_lengths, false,
+            std::span<const float>{}, std::span<const float>{});
+    reporter.check(!big_batch && big_batch.error().find("batch size") != std::string::npos,
+                   "limits: batched conditioning rejects an oversized batch");
+}
+
 void test_build_api(test_reporter& reporter) {
     const feature_stats stats = kimodo::detail::canonical_feature_stats(kSoma30Dim);
     const json constraints = golden_reference_constraints();
@@ -632,6 +659,7 @@ int main(int argc, char** argv) {
         test_defensive_bounds(reporter);
         test_empty_and_normalization_relationship(reporter);
         test_batched_shared(reporter);
+        test_request_limits(reporter);
         test_build_api(reporter);
     } catch (const std::exception& exception) {
         std::printf("[FAIL] unexpected exception: %s\n", exception.what());

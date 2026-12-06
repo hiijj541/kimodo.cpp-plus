@@ -171,6 +171,9 @@ no model downloads, no GPU, no text bundle.
 ```sh
 # required: vendored upstream post-processing stack + kimodo_plus bridge
 pip install -e python/
+# or a self-contained wheel (bundles the skeleton/demo assets into the package):
+pip wheel --no-deps python/ -w dist/
+pip install dist/kimodo_plus-1.0.0-py3-none-any.whl
 
 # optional: C++ motion correction (post-processing); also installable from its dir
 pip install -e python/MotionCorrection
@@ -181,8 +184,10 @@ pip install bvhio
 
 - Installed console scripts: `kimodo-plus-generate`, `kimodo-plus-convert`
   (plus the vendored `kimodo_convert`).
-- Assets resolve from `<repo>/assets` automatically; override with
-  `KIMODO_ASSETS_DIR=/path/to/assets`.
+- Assets resolve from `<repo>/assets` (editable install) or the wheel's bundled
+  `kimodo/assets`; override with `KIMODO_ASSETS_DIR=/path/to/assets`.
+- Distribution name is `kimodo-plus`; the package namespace stays `kimodo` for
+  the vendored imports, so do not co-install the upstream `kimodo` distribution.
 - Verification:
   `python -c "from kimodo.skeleton import build_skeleton; print(build_skeleton(30).nbjoints)"`
   → `30`.
@@ -323,4 +328,5 @@ checked in (`KIMODO_ROOT_PARITY_FIXTURE`, `KIMODO_LLM_TEXT_FIXTURE`); see
   provenance hashes are listed in [docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md)
   Appendix E and in [docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §5.
 - Vendored file hashes can be re-checked with
-  `sha256sum -c python/VENDOR_MANIFEST.sha256` (from `python/`).
+  `cd python && sha256sum -c VENDOR_MANIFEST.sha256` (or
+  `python tools/gen_vendor_manifest.py --check`).

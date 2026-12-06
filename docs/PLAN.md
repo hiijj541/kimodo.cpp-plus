@@ -12,7 +12,8 @@ SOMA 30 → 77 expansion, NPZ/BVH/CSV/MuJoCo/AMASS/SMPL-X export) is the
 upstream Python code vendored as-is.
 
 Status: **complete** — release-validated and pushed to `origin/main`: functional
-snapshot `006da64` plus the release-validation commit (this docs revision).
+snapshot `006da64`, the release-validation commit, and the post-audit fix +
+re-validation commits (this docs revision).
 This file records the final architecture, the task board outcome (T1–T11),
 evidence pointers and the deviations from the original plan. Feature-level
 status is in [docs/FEATURE_PARITY.md](FEATURE_PARITY.md); user docs in
@@ -93,29 +94,30 @@ did not edit `src/`; no agent committed to git.
 
 Full evidence and commands: [docs/ACCEPTANCE.md](ACCEPTANCE.md).
 
-Release validation (clean Release + Debug builds on the frozen tree):
-`ctest -E 'llm-text-session'` is **40/40 pass** on both — Release in 125.7 s;
-the Debug assert build passed 39/40 in the main sweep and the gated multiprompt
-E2E passed separately after its per-test timeout was raised from 900 s to 3600 s
-for assert builds (it had timed out at 900 s while making correct progress).
-`tests/parity/run_parity.sh` 83/83, `python -m pytest python/tests -q`
-192 passed / 5 skipped (75.9 s), no-GGML build 18/18. The only excluded test is
-the host-blocked `kimodo-llm-text-session-cpu` (captured 8B LLM2Vec fixture).
+Release validation on the audit-fix tree: clean Release build (exit 0),
+`ctest -E 'llm-text-session'` **43/43 pass** (44 registered, only the
+host-blocked `kimodo-llm-text-session-cpu` excluded), `tests/parity/run_parity.sh`
+**83/83 with zero skips** (strict skip policy), `python -m pytest python/tests -q`
+**199 passed / 5 skipped** (99.1 s), no-GGML build **18/18** (skip-77 for the
+model-dependent C API test). The Debug assert build is re-run in the follow-up
+validation commit; see docs/ACCEPTANCE.md §3.2.
 
 Model-free / always runnable (on the aarch64 development host):
 
-- `ctest -R 'constraint|integration'`: **27/27 pass** (7 constraint-module tests +
-  20 sampler/CFG/padding/feature-contract/CLI/sequence tests, including the T8b
-  `kimodo-integration-sequence-test`, the six multi-prompt CLI argument tests and
-  the real-weight gated `kimodo-integration-multiprompt-e2e`).
-- `tests/parity/run_parity.sh`: **83/83 checks PASS**, exit 0 — C++ vs vendored-
+- `ctest -R 'constraint|integration'`: **28/28 pass** (7 constraint-module tests +
+  21 sampler/CFG/padding/feature-contract/CLI/sequence tests, including the T8b
+  `kimodo-integration-sequence-test`, the six multi-prompt CLI argument tests,
+  the real-weight gated `kimodo-integration-multiprompt-e2e`, and the new
+  audit-fix CLI regression).
+- `tests/parity/run_parity.sh`: **83/83 checks PASS**, exit 0, zero skipped (strict
+  skip policy) — C++ vs vendored-
   upstream + numpy-oracle conditioning parity over 30 cases (observed raw
   ≤ 4.77e-07, normalized ≤ 8.64e-07, FK ≤ 6.26e-07, mask bit-identical), T5
   golden recomputation (19/19 exact), CLI error/edge paths (30/30), Python
   pipeline (81/81), phase-2 static parity (29/29: cosine schedule bit-identical
   to torch on all released step counts, DDIM ≤ 1.49e-08, CFG construction exact)
   and the real-GGUF feature pipeline (71/71). Report: `tests/parity/REPORT.md`.
-- `python -m pytest python/tests -q`: **192 passed, 5 skipped in 75.9 s**
+- `python -m pytest python/tests -q`: **199 passed, 5 skipped in 99.1 s**
   (vendored stack + bridge suite; the skips are documented optional-dependency
   cases; report in python/SMOKE_TEST.md, final run recorded in
   docs/ACCEPTANCE.md).

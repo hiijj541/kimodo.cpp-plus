@@ -1222,6 +1222,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="T9 Phase-2 C++ feature-pipeline parity")
     parser.add_argument("--json-out", type=Path, default=pc.OUT_DIR / "cpp_pipeline_verification.json")
+    parser.add_argument(
+        "--allow-skips",
+        action="store_true",
+        help="return success even when checks were skipped (default: skips exit non-zero)",
+    )
     args = parser.parse_args(argv)
 
     started = datetime.datetime.now(datetime.timezone.utc)
@@ -1312,6 +1317,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "summary": checker.summary(),
         "checks": checker.checks,
     }
+    result["allow_skips"] = bool(args.allow_skips)
     pc.write_json(args.json_out, result)
     summary = result["summary"]
     print(
@@ -1319,7 +1325,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"{summary['skipped']} skipped -> {args.json_out}",
         flush=True,
     )
-    return 0 if result["status"] in {"PASS", "SKIPPED"} else 1
+    if result["status"] == "FAIL":
+        return 1
+    if summary["skipped"] and not args.allow_skips:
+        print(
+            f"[cpp] {summary['skipped']} check(s) skipped; exiting non-zero "
+            "(pass --allow-skips to accept partial coverage)",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

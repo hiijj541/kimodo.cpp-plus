@@ -136,4 +136,17 @@ std::expected<std::vector<float>, std::string> build_attention_padding_bias(
     std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
     std::size_t prefix_tokens);
 
+// Per-key form of the same bias: row-major [batch, seq] with seq =
+// prefix_tokens + frames.  Prefix tokens are always valid (0.0) and motion keys
+// are 0.0 (valid) or -inf (padded).  The denoiser broadcasts this tiny buffer to
+// the [keys, queries, 1, batch] shape inside the ggml graph (ggml_repeat).  This
+// keeps the old batch*seq*seq host allocation and its per-layer upload out of
+// the DDIM loop; with B=8, T=2000 the old buffer was ~135 MB per call.
+//
+// Validation is identical to build_attention_padding_bias (the full matrix form
+// remains the reference for the parity probes).
+std::expected<std::vector<float>, std::string> build_attention_padding_key_bias(
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    std::size_t prefix_tokens);
+
 } // namespace kimodo::detail

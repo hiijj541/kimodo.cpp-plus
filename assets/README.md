@@ -13,11 +13,12 @@ reformatted or regenerated in place.
   and [`NOTICE`](../NOTICE) of this repository.
 - These are data files shipped inside that Apache-2.0 repository; they are
   redistributed here unmodified.
-- Third-party attribution notices that upstream attaches to this codebase live
-  in upstream `ATTRIBUTIONS.MD` (LLM2Vec, MIT licence; Unitree `mujoco`,
-  BSD-3-Clause, for the G1 MuJoCo XML lineage). **Do not delete or alter
-  licence/attribution notices** when these files, or data derived from them,
-  are redistributed.
+- Third-party attribution notices that upstream attaches to this codebase are
+  retained in this repository's `ATTRIBUTIONS.md` (LLM2Vec, MIT licence;
+  Unitree `mujoco`, BSD-3-Clause, for the G1 MuJoCo XML lineage) and in
+  `skeletons/g1skel34/ATTRIBUTIONS.md` next to the vendored model file.
+  **Do not delete or alter licence/attribution notices** when these files, or
+  data derived from them, are redistributed.
 - Model checkpoints and training data are licensed separately by NVIDIA
   ([NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/);
   the SMPL-X checkpoint uses the NVIDIA R&D Model License). No model weights
