@@ -265,6 +265,11 @@ def postprocess_output(
     local = output["local_rot_mats"]
     if local.dim() != 4:  # [T, J, 3, 3]
         raise BridgeError(f"post-processing expects unbatched output; got local_rot_mats {tuple(local.shape)}")
+    if int(local.shape[0]) < 2:
+        raise BridgeError(
+            f"post-processing requires at least 2 frames; got {int(local.shape[0])} frame(s). "
+            "Disable post-processing (--no-postprocess) or generate at least 2 frames."
+        )
     corrected = post_process_motion(
         local.unsqueeze(0),
         output["root_positions"].unsqueeze(0),

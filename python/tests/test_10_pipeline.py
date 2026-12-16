@@ -334,6 +334,31 @@ def test_process_sample_g1_postprocess(g1_features):
         assert torch.isfinite(value).all()
 
 
+@pytest.mark.skipif(not mo.postprocess_available(), reason="motion_correction extension not installed")
+def test_process_sample_single_frame_postprocess_rejected(soma_features):
+    features, meta = soma_features
+    single_meta = dict(meta)
+    single_meta["frames"] = 1
+    with pytest.raises(BridgeError, match="at least 2 frames"):
+        mo.process_sample(features[:1], single_meta, postprocess=True)
+    # A 1-frame sample still degrades explicit to the non-postprocessed path.
+    result = mo.process_sample(features[:1], single_meta, postprocess=False)
+    assert result.postprocessed is False
+    assert result.num_frames == 1
+
+
+@pytest.mark.skipif(not mo.postprocess_available(), reason="motion_correction extension not installed")
+def test_postprocess_output_zero_frames_rejected():
+    skeleton = build_skeleton(30)
+    output = {
+        "local_rot_mats": torch.eye(3).expand(0, 30, 3, 3).clone(),
+        "root_positions": torch.zeros(0, 3),
+        "foot_contacts": torch.zeros(0, 4),
+    }
+    with pytest.raises(BridgeError, match="at least 2 frames"):
+        mo.postprocess_output(output, skeleton)
+
+
 def test_postprocess_missing_extension_error(soma_features, monkeypatch):
     import kimodo_plus.motion as motion_module
 

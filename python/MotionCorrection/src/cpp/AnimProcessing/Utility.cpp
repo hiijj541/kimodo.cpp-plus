@@ -1118,7 +1118,12 @@ void Animation::CorrectMotion(
     // Calculate some weights so we can preserve velocities more strongly on frames where
     // the root velocity is low
     const uint32_t N = poses.size();
+    if (N == 0)
+    {
+        return;
+    }
     Eigen::VectorXd velocity_weights(N);
+    velocity_weights(0) = 1.0f;
     for (uint32_t frame = 1; frame < N; ++frame)
     {
         // work out xz velocity for this frame:
@@ -1133,7 +1138,10 @@ void Animation::CorrectMotion(
         v_mag = std::max(v_mag, 1.0f/1000.0f);
         velocity_weights(frame) = 1.0f / v_mag;
     }
-    velocity_weights[0] = velocity_weights[1];
+    if (N > 1)
+    {
+        velocity_weights[0] = velocity_weights[1];
+    }
 
     // Correct root y coordinates.
     // This will warp the root y coordinates in "poses" so they match the root y coordinates

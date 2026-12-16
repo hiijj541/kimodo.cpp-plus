@@ -123,3 +123,19 @@ def test_post_process_without_constraints():
     )
     assert torch.isfinite(out["posed_joints"]).all()
     assert tuple(out["posed_joints"].shape) == (1, motion["posed_joints"].shape[0], skeleton.nbjoints, 3)
+
+
+@pytest.mark.skipif(not MOTION_CORRECTION, reason="optional motion_correction extension not installed")
+@pytest.mark.parametrize("num_frames", [1, 0])
+def test_post_process_short_motion_is_safe(demo_root, num_frames):
+    """H-03: one-frame and zero-frame inputs must not read past velocity_weights."""
+    motion = load_demo_motion("kimodo-soma-rp/01_single_text_prompt/motion.npz")
+    skeleton = motion["skeleton"]
+    local = motion["local_rot_mats"][:num_frames]
+    root = motion["root_positions"][:num_frames]
+    contacts = motion["foot_contacts"].float()[:num_frames]
+    out = post_process_motion(local[None], root[None], contacts[None], skeleton, None)
+    assert tuple(out["local_rot_mats"].shape) == (1, num_frames, skeleton.nbjoints, 3, 3)
+    assert tuple(out["root_positions"].shape) == (1, num_frames, 3)
+    for value in out.values():
+        assert torch.isfinite(value).all()
