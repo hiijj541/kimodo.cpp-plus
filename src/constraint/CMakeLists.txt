@@ -114,16 +114,18 @@ if(KIMODO_BUILD_TESTS)
       "${KIMODO_CONSTRAINT_TEST_DATA_DIR}/conditioning")
 
   # CLI integration test: kmd-constraint-dump against every golden case.
-  add_executable(kimodo-constraint-dump-test
-    "${KIMODO_CONSTRAINT_TEST_INCLUDE_DIR}/constraint_dump_test.cpp")
-  target_link_libraries(kimodo-constraint-dump-test PRIVATE kimodo_constraint)
-  target_include_directories(kimodo-constraint-dump-test
-    PRIVATE "${KIMODO_CONSTRAINT_TEST_INCLUDE_DIR}")
+  # The test harness is POSIX-shell driven (fork/wait status and ::getpid);
+  # keep it off MSVC so the default Windows build stays green.
   if(NOT MSVC)
+    add_executable(kimodo-constraint-dump-test
+      "${KIMODO_CONSTRAINT_TEST_INCLUDE_DIR}/constraint_dump_test.cpp")
+    target_link_libraries(kimodo-constraint-dump-test PRIVATE kimodo_constraint)
+    target_include_directories(kimodo-constraint-dump-test
+      PRIVATE "${KIMODO_CONSTRAINT_TEST_INCLUDE_DIR}")
     target_compile_options(kimodo-constraint-dump-test PRIVATE -Wall -Wextra -Wpedantic)
+    add_test(NAME kimodo-constraint-dump-test
+      COMMAND kimodo-constraint-dump-test
+        "${KIMODO_CONSTRAINT_TEST_DATA_DIR}/conditioning"
+        "$<TARGET_FILE:kmd-constraint-dump>")
   endif()
-  add_test(NAME kimodo-constraint-dump-test
-    COMMAND kimodo-constraint-dump-test
-      "${KIMODO_CONSTRAINT_TEST_DATA_DIR}/conditioning"
-      "$<TARGET_FILE:kmd-constraint-dump>")
 endif()
