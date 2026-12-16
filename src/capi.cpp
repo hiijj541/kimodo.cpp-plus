@@ -23,6 +23,7 @@ struct kimodo_motion_features { kimodo::motion_features value; };
 static_assert(static_cast<int>(kimodo::cfg_type::nocfg) == KIMODO_CFG_NOCFG);
 static_assert(static_cast<int>(kimodo::cfg_type::regular) == KIMODO_CFG_REGULAR);
 static_assert(static_cast<int>(kimodo::cfg_type::separated) == KIMODO_CFG_SEPARATED);
+static_assert(sizeof(kimodo_cfg_type) == sizeof(int));
 namespace {
 void set_error(kimodo_model *model, char *buffer, int length, const std::string &message) noexcept {
     if (model) {
@@ -59,8 +60,9 @@ bool valid_feature_options(const kimodo_feature_options *o, std::string &error) 
         error = "invalid kimodo_feature_options";
         return false;
     }
-    if (static_cast<int>(o->cfg_type) < KIMODO_CFG_NOCFG ||
-        static_cast<int>(o->cfg_type) > KIMODO_CFG_SEPARATED) {
+    int cfg_kind = 0;
+    std::memcpy(&cfg_kind, &o->cfg_type, sizeof(cfg_kind));
+    if (cfg_kind < KIMODO_CFG_NOCFG || cfg_kind > KIMODO_CFG_SEPARATED) {
         error = "invalid kimodo_feature_options cfg_type";
         return false;
     }
@@ -166,7 +168,9 @@ std::expected<translated_feature_request, std::string> translate_feature_options
         options.frames_per_sample.assign(o.num_frames, o.num_frames + o.num_frames_count);
     options.diffusion_steps = o.diffusion_steps;
     options.seed = o.seed;
-    options.cfg = static_cast<kimodo::cfg_type>(static_cast<int>(o.cfg_type));
+    int cfg_kind = 0;
+    std::memcpy(&cfg_kind, &o.cfg_type, sizeof(cfg_kind));
+    options.cfg = static_cast<kimodo::cfg_type>(cfg_kind);
     options.text_cfg_weight = o.text_cfg_weight;
     options.constraint_cfg_weight = o.constraint_cfg_weight;
     options.has_first_heading_angle = o.has_first_heading_angle != 0;
@@ -332,7 +336,9 @@ const float *kimodo_motion_root_positions(const kimodo_motion *m) { return m && 
 
 /* ---- T8 additive feature API ---- */
 const char *kimodo_cfg_type_name(kimodo_cfg_type type) {
-    switch (type) {
+    int cfg_kind = 0;
+    std::memcpy(&cfg_kind, &type, sizeof(cfg_kind));
+    switch (cfg_kind) {
         case KIMODO_CFG_NOCFG: return kimodo::cfg_type_name(kimodo::cfg_type::nocfg);
         case KIMODO_CFG_REGULAR: return kimodo::cfg_type_name(kimodo::cfg_type::regular);
         case KIMODO_CFG_SEPARATED: return kimodo::cfg_type_name(kimodo::cfg_type::separated);
