@@ -122,3 +122,49 @@ def test_discover_default_dirs_env(tmp_path, monkeypatch):
     assert models.discover_motion_gguf("kimodo-soma-rp", search_dirs=[model_dir]) == model
     monkeypatch.setenv("KIMODO_PLUS_MODEL_DIRS", str(model_dir) + os.pathsep + str(tmp_path / "other"))
     assert model_dir in models.default_model_dirs()
+
+
+def test_motion_discovery_respects_version_and_variant(tmp_path, monkeypatch):
+    model_dir = tmp_path / "models"
+    v1_1 = _touch_gguf(model_dir, "Kimodo-SOMA-RP-v1.1-f32.gguf")
+    v1_2 = _touch_gguf(model_dir, "Kimodo-SOMA-RP-v1.2-f32.gguf")
+    ardyrep = _touch_gguf(model_dir, "Kimodo-SOMA-RP-ArdyRep-v1.2-f32.gguf")
+    _touch_gguf(model_dir, "Llama-3-Kimodo-Q8_0.gguf")
+    for variable in ("KIMODO_GGUF_DIR", "KIMODO_MODELS_DIR", "KIMODO_DATA_DIR", "KIMODO_PLUS_MODEL_DIRS", "KIMODO_MODEL_DIRS"):
+        monkeypatch.delenv(variable, raising=False)
+
+    # An explicit version request must select that exact version.
+    assert models.discover_motion_gguf("kimodo-soma-rp-v1.1", search_dirs=[model_dir]) == v1_1
+    assert models.resolve_artifacts("kimodo-soma-rp-v1.1", search_dirs=[model_dir])[0] == v1_1
+    assert models.discover_motion_gguf("kimodo-soma-rp-v1.2", search_dirs=[model_dir]) == v1_2
+    # Non-ArdyRep requests never pick the ArdyRep checkpoint.
+    assert models.discover_motion_gguf("kimodo-soma-rp", search_dirs=[model_dir]) == v1_2
+    # ArdyRep is only selected when explicitly requested.
+    assert models.discover_motion_gguf("kimodo-soma-rp-ardyrep", search_dirs=[model_dir]) == ardyrep
+
+    # A versionless alias falls back with a warning when the newest version is absent.
+    only_v1_1 = tmp_path / "only_v1_1"
+    only_v1_1_path = _touch_gguf(only_v1_1, "Kimodo-SOMA-RP-v1.1-f32.gguf")
+    with pytest.warns(UserWarning, match="Versionless model alias"):
+        assert models.discover_motion_gguf("kimodo-soma-rp", search_dirs=[only_v1_1]) == only_v1_1_path
+
+    # A missing explicit version is an error, not a silent downgrade.
+    only_v1_2 = tmp_path / "only_v1_2"
+    _touch_gguf(only_v1_2, "Kimodo-SOMA-RP-v1.2-f32.gguf")
+    with pytest.raises(ArtifactDiscoveryError, match="requested version"):
+        models.discover_motion_gguf("kimodo-soma-rp-v1.1", search_dirs=[only_v1_2])
+    with pytest.raises(ArtifactDiscoveryError, match="requested version"):
+        models.resolve_artifacts("kimodo-soma-rp-v1.1", search_dirs=[only_v1_2])
+
+
+def test_ardyrep_only_directory_rejects_default_model(tmp_path, monkeypatch):
+    model_dir = tmp_path / "models"
+    _touch_gguf(model_dir, "Kimodo-SOMA-RP-ArdyRep-v1.2-f32.gguf")
+    _touch_gguf(model_dir, "Kimodo-SOMA-RP-ArdyRep-v1.2-q4_k_m.gguf")
+    for variable in ("KIMODO_GGUF_DIR", "KIMODO_MODELS_DIR", "KIMODO_DATA_DIR", "KIMODO_PLUS_MODEL_DIRS", "KIMODO_MODEL_DIRS"):
+        monkeypatch.delenv(variable, raising=False)
+    assert models.discover_motion_gguf("kimodo-soma-rp", search_dirs=[model_dir]) is None
+    with pytest.raises(ArtifactDiscoveryError, match="No motion-model GGUF"):
+        models.resolve_artifacts("kimodo-soma-rp", search_dirs=[model_dir])
+    with pytest.raises(ArtifactDiscoveryError, match="No motion-model GGUF"):
+        models.resolve_artifacts(None, search_dirs=[model_dir])

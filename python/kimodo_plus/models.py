@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import warnings
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -318,13 +319,72 @@ def _version_from_name(name: str) -> tuple[int, ...]:
     return tuple(int(part) for part in match.group(1).split("."))
 
 
-def _motion_score(path: Path, skeleton_key: str | None) -> tuple:
+def _version_text_from_name(name: str) -> str | None:
+    match = re.search(r"v(\d+(?:\.\d+)*)", name.lower())
+    return f"v{match.group(1)}" if match is not None else None
+
+
+def _requested_version_token(model: str | None) -> str | None:
+    if model is None:
+        return None
+    text = str(model).strip()
+    if not text or text.lower().endswith(".gguf"):
+        return None
+    match = re.search(r"v(\d+(?:\.\d+)*)", text.lower())
+    return f"v{match.group(1)}" if match is not None else None
+
+
+def _spec_variant(spec: ModelSpec | None) -> str | None:
+    if spec is None:
+        return None
+    match = _REPO_NAME_PATTERN.match(spec.display_name)
+    if match is not None and match.group(4):
+        return match.group(4).lower()
+    if "ardyrep" in spec.short_key.lower():
+        return "ardyrep"
+    return None
+
+
+def _file_variant(name: str) -> str | None:
+    return "ardyrep" if "ardyrep" in name.lower() else None
+
+
+def _resolve_request_spec(model: str | None) -> tuple[ModelSpec | None, bool]:
+    """Resolve the request to a ModelSpec and record whether a version was explicit."""
+    text = str(model).strip() if model is not None else ""
+    if text.lower().endswith(".gguf"):
+        return None, False
+    effective = text or DEFAULT_MODEL
+    is_explicit_version = _requested_version_token(effective) is not None
+    try:
+        return resolve_model(effective), is_explicit_version
+    except ModelResolutionError:
+        return None, is_explicit_version
+
+
+def _spec_version_tuple(spec: ModelSpec | None) -> tuple[int, ...]:
+    if spec is None:
+        return (0,)
+    match = re.search(r"(\d+(?:\.\d+)*)$", spec.version)
+    if match is None:
+        return (0,)
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _motion_score(path: Path, skeleton_key: str | None, spec: ModelSpec | None = None) -> tuple:
     name = path.name.lower()
     skeleton_token = _SKELETON_TOKENS.get(skeleton_key or "", None)
     skeleton_match = 0 if skeleton_token is None else int(skeleton_token in name)
     f32 = int(any(token in name for token in _F32_TOKENS))
     quant = -int(any(token in name for token in _QUANT_TOKENS))
-    return (skeleton_match, f32, quant, _version_from_name(name), -len(name))
+    variant_token = _spec_variant(spec)
+    variant_match = int(variant_token is None or variant_token in name)
+    version_text = _version_text_from_name(name)
+    version_match = int(
+        spec is not None and version_text is not None
+        and _version_tuple(version_text) == _spec_version_tuple(spec)
+    )
+    return (variant_match, version_match, skeleton_match, f32, quant, _version_from_name(name), -len(name))
 
 
 def discover_motion_gguf(
@@ -332,13 +392,28 @@ def discover_motion_gguf(
     *,
     search_dirs: Sequence[str | os.PathLike[str]] | None = None,
     skeleton_key: str | None = None,
+    spec: ModelSpec | None = None,
 ) -> Path | None:
-    """Find the motion model GGUF matching a model name/skeleton. Returns None if not found."""
-    if skeleton_key is None and model is not None:
-        try:
-            skeleton_key = skeleton_key_for_model(model)
-        except ModelResolutionError:
-            skeleton_key = None
+    """Find the motion model GGUF matching a model name/skeleton. Returns None if not found.
+
+    A versioned request only accepts a GGUF whose file-name version matches the
+    requested ModelSpec.version and raises ArtifactDiscoveryError when the
+    discovered candidates disagree.  A versionless alias may fall back to
+    another version with a warning.  Non-ArdyRep requests never select an
+    ArdyRep checkpoint.
+    """
+    is_explicit_version = False
+    if spec is None:
+        if skeleton_key is None:
+            spec, is_explicit_version = _resolve_request_spec(model)
+            if spec is not None:
+                skeleton_key = spec.skeleton_key
+        elif model is not None:
+            candidate_spec, is_explicit_version = _resolve_request_spec(model)
+            if candidate_spec is not None and candidate_spec.skeleton_key == skeleton_key:
+                spec = candidate_spec
+    else:
+        is_explicit_version = _requested_version_token(model) is not None
     dirs = [Path(p) for p in search_dirs] if search_dirs else default_model_dirs()
     files = _iter_gguf_files(dirs)
     motion_files = [path for path in files if not _looks_like_text_bundle(path.name.lower())]
@@ -348,10 +423,42 @@ def discover_motion_gguf(
         if not matched:
             return None
         motion_files = matched
+    wanted_variant = _spec_variant(spec)
+    if wanted_variant is not None:
+        motion_files = [path for path in motion_files if _file_variant(path.name) == wanted_variant]
+    else:
+        motion_files = [path for path in motion_files if _file_variant(path.name) is None]
     if not motion_files:
         return None
-    motion_files.sort(key=lambda path: _motion_score(path, skeleton_key), reverse=True)
-    return motion_files[0]
+    if spec is not None and is_explicit_version:
+        wanted_version = _spec_version_tuple(spec)
+        matching = [
+            path
+            for path in motion_files
+            if _version_text_from_name(path.name) is not None
+            and _version_tuple(_version_text_from_name(path.name) or "") == wanted_version
+        ]
+        if not matching:
+            found = sorted({_version_text_from_name(path.name) or "unversioned" for path in motion_files})
+            raise ArtifactDiscoveryError(
+                f"No motion-model GGUF for {spec.short_key} matches the requested version "
+                f"{spec.version}. Found versions: {', '.join(found)}. "
+                "Pass --model-path /path/to/motion.gguf or use a matching checkpoint."
+            )
+        motion_files = matching
+    motion_files.sort(key=lambda path: _motion_score(path, skeleton_key, spec), reverse=True)
+    selected = motion_files[0]
+    if spec is not None and not is_explicit_version:
+        selected_version = _version_text_from_name(selected.name)
+        if selected_version is None or _version_tuple(selected_version) != _spec_version_tuple(spec):
+            warnings.warn(
+                f"Versionless model alias {model or DEFAULT_MODEL!r} resolves to {spec.short_key}; "
+                f"selected {selected.name} ({selected_version or 'unversioned'}) instead of "
+                f"version {spec.version}. Pass an explicit versioned model name to pin the checkpoint.",
+                UserWarning,
+                stacklevel=2,
+            )
+    return selected
 
 
 def discover_text_bundle(
@@ -411,13 +518,19 @@ def resolve_artifacts(
     dirs = [Path(p) for p in search_dirs] if search_dirs else default_model_dirs()
 
     if explicit_motion is None:
+        effective_model = model if model is not None and str(model).strip() else DEFAULT_MODEL
+        spec, _ = _resolve_request_spec(effective_model)
         skeleton_key: str | None = None
-        if model:
+        if spec is not None:
+            skeleton_key = spec.skeleton_key
+        else:
             try:
-                skeleton_key = skeleton_key_for_model(model)
+                skeleton_key = skeleton_key_for_model(effective_model)
             except ModelResolutionError:
                 skeleton_key = None
-        explicit_motion = discover_motion_gguf(model, search_dirs=dirs, skeleton_key=skeleton_key)
+        explicit_motion = discover_motion_gguf(
+            effective_model, search_dirs=dirs, skeleton_key=skeleton_key, spec=spec
+        )
         if explicit_motion is None and require_motion:
             searched = ", ".join(str(path) for path in dirs) or "<none>"
             raise ArtifactDiscoveryError(

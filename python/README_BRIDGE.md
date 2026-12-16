@@ -477,9 +477,14 @@ If `--model-path` / `--text-bundle` are not given, `.gguf` files are searched in
 2. `$KIMODO_GGUF_DIR`, `$KIMODO_MODELS_DIR`, `$KIMODO_DATA_DIR` (+ `$KIMODO_DATA_DIR/models`),
 3. `<repo>/models`, `<repo>`, `<cwd>/models`, `<cwd>`.
 
-Motion GGUFs are matched by family token (`soma`/`g1`/`smplx`, preferring `f32` and the
-newest version); the text bundle is a non-motion GGUF with `llama`/`llm`/`text` in its
-name (preferring a packed bundle with `q8_0`/`q4_k_m`). Explicit paths always win.
+Motion GGUFs are matched by family token (`soma`/`g1`/`smplx`), then by exact
+requested version and variant: non-ArdyRep requests never select `-ardyrep`
+checkpoints, an explicitly versioned model name raises `ArtifactDiscoveryError`
+when the requested version is absent (for example `kimodo-soma-rp-v1.1` will not
+silently load v1.2), and a versionless alias falls back to another version with a
+warning. Remaining ties prefer `f32` and the newest version. The text bundle is a
+non-motion GGUF with `llama`/`llm`/`text` in its name (preferring a packed bundle
+with `q8_0`/`q4_k_m`). Explicit paths always win.
 
 For the integration harnesses the bridge also honours `$KIMODO_LLM_TEXT_BUNDLE` (and
 `$KIMODO_PLUS_TEXT_BUNDLE`) as an explicit text-bundle path when `--text-bundle` is not
