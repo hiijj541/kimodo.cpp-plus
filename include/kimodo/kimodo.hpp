@@ -111,6 +111,20 @@ struct feature_options {
     std::vector<float> initial_noise;
 };
 
+namespace detail {
+
+inline constexpr unsigned maximum_feature_samples = 256;
+inline constexpr unsigned maximum_feature_frames = 10000;
+
+// Validate and resolve the requested per-sample frame counts.  Every bound
+// (1..10000 frames per sample, 1..256 samples) is checked before any
+// allocation or copy, so an oversized request is a structured error rather
+// than an uncaught std::bad_alloc.
+std::expected<std::vector<unsigned>, std::string> resolve_feature_counts(
+    const feature_options &options, unsigned &num_samples, unsigned &max_frames);
+
+} // namespace detail
+
 // Informational meta.json payload for a motion_features file (format
 // kimodo-motion-features-v1, spec section 9.4).
 struct motion_features_meta {

@@ -63,30 +63,6 @@ std::string json_float_array(std::span<const float> values) {
     return out;
 }
 
-// Resolve the per-sample frame counts exactly like upstream Kimodo.__call__:
-// a num_frames list implies num_samples = len(list); otherwise a single
-// length is repeated num_samples times.
-std::expected<std::vector<unsigned>, std::string> resolve_frame_counts(
-    const feature_options &options, unsigned &num_samples, unsigned &max_frames) {
-    std::vector<unsigned> frames;
-    if (!options.frames_per_sample.empty()) {
-        frames = options.frames_per_sample;
-    } else {
-        if (options.frames == 0) return std::unexpected("frames must be in 1..10000");
-        if (options.num_samples == 0) return std::unexpected("num_samples must be at least 1");
-        frames.assign(options.num_samples, options.frames);
-    }
-    if (frames.empty() || frames.size() > 256)
-        return std::unexpected("num_samples must be in 1..256");
-    max_frames = 0;
-    for (const unsigned value : frames) {
-        if (value < 1 || value > 10000) return std::unexpected("frames must be in 1..10000");
-        max_frames = std::max(max_frames, value);
-    }
-    num_samples = static_cast<unsigned>(frames.size());
-    return frames;
-}
-
 // Validate and expose the motion-GGUF metadata the runtime relies on.  The
 // denoiser hardcodes the latent width, layer count, attention head count,
 // feed-forward width, text token count and cosine base schedule; a file that
@@ -150,6 +126,39 @@ std::expected<model_info, std::string> read_model_info(const detail::gguf_file &
 }
 
 } // namespace
+
+namespace detail {
+
+// Resolve the per-sample frame counts exactly like upstream Kimodo.__call__:
+// a num_frames list implies num_samples = len(list); otherwise a single
+// length is repeated num_samples times.  Every limit is checked before the
+// result vector is allocated or copied so an invalid request yields a
+// structured error instead of an oversized allocation.
+std::expected<std::vector<unsigned>, std::string> resolve_feature_counts(
+    const feature_options &options, unsigned &num_samples, unsigned &max_frames) {
+    if (!options.frames_per_sample.empty()) {
+        if (options.frames_per_sample.size() > maximum_feature_samples)
+            return std::unexpected("num_samples must be in 1..256");
+        for (const unsigned value : options.frames_per_sample) {
+            if (value < 1 || value > maximum_feature_frames)
+                return std::unexpected("frames must be in 1..10000");
+        }
+        max_frames = 0;
+        for (const unsigned value : options.frames_per_sample)
+            max_frames = std::max(max_frames, value);
+        num_samples = static_cast<unsigned>(options.frames_per_sample.size());
+        return options.frames_per_sample;
+    }
+    if (options.frames < 1 || options.frames > maximum_feature_frames)
+        return std::unexpected("frames must be in 1..10000");
+    if (options.num_samples < 1 || options.num_samples > maximum_feature_samples)
+        return std::unexpected("num_samples must be in 1..256");
+    max_frames = options.frames;
+    num_samples = options.num_samples;
+    return std::vector<unsigned>(options.num_samples, options.frames);
+}
+
+} // namespace detail
 
 const char *cfg_type_name(cfg_type type) noexcept {
     switch (type) {
@@ -343,7 +352,7 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
     std::span<const std::array<float, embedding_width>> embeddings,
     const feature_options &options, const motion_condition *condition) const {
     unsigned num_samples = 0, max_frames = 0;
-    auto frames = resolve_frame_counts(options, num_samples, max_frames);
+    auto frames = detail::resolve_feature_counts(options, num_samples, max_frames);
     if (!frames) return std::unexpected(frames.error());
     if (embeddings.size() != num_samples)
         return std::unexpected("expected " + std::to_string(num_samples) + " embeddings, got " +
@@ -481,7 +490,7 @@ std::expected<motion_features, std::string> model::generate_text_features(
     std::span<const std::string> prompts, const feature_options &options,
     const motion_condition *condition) const {
     unsigned num_samples = 0, max_frames = 0;
-    auto frames = resolve_frame_counts(options, num_samples, max_frames);
+    auto frames = detail::resolve_feature_counts(options, num_samples, max_frames);
     if (!frames) return std::unexpected(frames.error());
     if (prompts.empty()) return std::unexpected("at least one prompt is required");
     if (prompts.size() != 1 && prompts.size() != static_cast<std::size_t>(num_samples))

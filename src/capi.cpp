@@ -60,6 +60,31 @@ bool valid_feature_options(const kimodo_feature_options *o, std::string &error) 
         error = "constraints_json exceeds the metadata safety limit";
         return false;
     }
+    if (o->num_samples > kimodo::detail::maximum_feature_samples) {
+        error = "num_samples must be in 1..256";
+        return false;
+    }
+    if (o->num_frames != nullptr) {
+        if (o->num_frames_count > kimodo::detail::maximum_feature_samples) {
+            error = "num_frames_count must be in 1..256";
+            return false;
+        }
+        for (std::uint32_t index = 0; index < o->num_frames_count; ++index) {
+            if (o->num_frames[index] < 1 ||
+                o->num_frames[index] > kimodo::detail::maximum_feature_frames) {
+                error = "frames must be in 1..10000";
+                return false;
+            }
+        }
+    } else if (o->frames < 1 || o->frames > kimodo::detail::maximum_feature_frames) {
+        error = "frames must be in 1..10000";
+        return false;
+    }
+    if (o->first_heading != nullptr &&
+        o->first_heading_count > kimodo::detail::maximum_feature_samples) {
+        error = "first_heading_count must be in 1..256";
+        return false;
+    }
     return true;
 }
 // Resolve the uniform frame count used by the constraint JSON path (upstream
@@ -96,7 +121,7 @@ struct translated_feature_request {
 };
 
 std::expected<translated_feature_request, std::string> translate_feature_options(
-    const kimodo_feature_options &o) {
+    const kimodo_feature_options &o, unsigned motion_dim) {
     translated_feature_request request;
     kimodo::feature_options &options = request.options;
     options.frames = o.frames;
@@ -110,12 +135,34 @@ std::expected<translated_feature_request, std::string> translate_feature_options
     options.constraint_cfg_weight = o.constraint_cfg_weight;
     options.has_first_heading_angle = o.has_first_heading_angle != 0;
     options.first_heading_angle = o.first_heading_angle;
-    if (o.initial_noise != nullptr)
+
+    // Resolve the batch and per-sample frame extents with the shared helper
+    // before any caller-sized array is copied, so every optional buffer can be
+    // checked against the exact expected element count first.
+    unsigned resolved_samples = 0;
+    unsigned resolved_max_frames = 0;
+    auto counts =
+        kimodo::detail::resolve_feature_counts(options, resolved_samples, resolved_max_frames);
+    if (!counts) return std::unexpected(counts.error());
+    request.batch = resolved_samples;
+    const std::uint64_t expected_feature_values =
+        static_cast<std::uint64_t>(resolved_samples) * resolved_max_frames * motion_dim;
+
+    if (o.initial_noise != nullptr) {
+        if (o.initial_noise_values != expected_feature_values)
+            return std::unexpected(
+                "initial_noise_values must equal num_samples * max_frames * motion_dim (" +
+                std::to_string(expected_feature_values) + ")");
         options.initial_noise.assign(o.initial_noise, o.initial_noise + o.initial_noise_values);
+    }
     request.has_constraints = o.constraints_json != nullptr && o.constraints_json[0] != '\0';
     if (o.observed != nullptr) {
         if (request.has_constraints)
             return std::unexpected("supply either constraints_json or observed/mask, not both");
+        if (o.condition_values != expected_feature_values)
+            return std::unexpected(
+                "condition_values must equal num_samples * max_frames * motion_dim (" +
+                std::to_string(expected_feature_values) + ")");
         request.condition.observed.assign(o.observed, o.observed + o.condition_values);
         request.condition.mask.assign(o.observed_mask, o.observed_mask + o.condition_values);
         request.has_condition = true;
@@ -124,18 +171,16 @@ std::expected<translated_feature_request, std::string> translate_feature_options
     // consumes motion_condition.first_heading on its own.  Always copy it, and
     // merge it into the constraint-built condition in apply_constraint_options;
     // dropping it silently used to train the initial heading on scalar 0.
-    if (o.first_heading != nullptr)
+    if (o.first_heading != nullptr) {
+        if (o.first_heading_count != resolved_samples)
+            return std::unexpected("first_heading_count must equal the resolved sample count (" +
+                                   std::to_string(resolved_samples) + ")");
         request.condition.first_heading.assign(o.first_heading, o.first_heading + o.first_heading_count);
+    }
     if (o.num_frames != nullptr && !request.has_constraints)
         request.condition.frames.assign(o.num_frames, o.num_frames + o.num_frames_count);
     if (request.condition.first_heading.size() > 0 || request.condition.frames.size() > 0)
         request.has_condition = true;
-    // One borrowed embedding is shared by the whole generated batch: replicate
-    // it to the effective sample count (the num_frames list length when
-    // supplied, otherwise num_samples).
-    request.batch = o.num_frames != nullptr
-                        ? o.num_frames_count
-                        : (o.num_samples == 0 ? 1u : o.num_samples);
     return request;
 }
 
@@ -237,7 +282,7 @@ kimodo_motion_features *kimodo_generate_features(kimodo_model *m, const kimodo_e
         if (!valid_feature_options(o, error)) { set_error(m, err, len, error); return nullptr; }
         if (!e || !e->data || e->values != kimodo::embedding_width) { set_error(m, err, len, "embedding must contain exactly 4096 values"); return nullptr; }
         if (!m || !m->value) { set_error(m, err, len, "invalid model"); return nullptr; }
-        auto request = translate_feature_options(*o);
+        auto request = translate_feature_options(*o, m->value->info().motion_dim);
         if (!request) { set_error(m, err, len, request.error()); return nullptr; }
         // M2: the C struct lends ONE embedding; the documented semantics are
         // "shared by every sample", so replicate it to the resolved batch.
@@ -265,7 +310,7 @@ kimodo_motion_features *kimodo_generate_text_features(kimodo_model *m, const cha
         if (!valid_feature_options(o, error)) { set_error(m, err, len, error); return nullptr; }
         if (!prompt) { set_error(m, err, len, "UTF-8 prompt is required"); return nullptr; }
         if (!m || !m->value) { set_error(m, err, len, "invalid model"); return nullptr; }
-        auto request = translate_feature_options(*o);
+        auto request = translate_feature_options(*o, m->value->info().motion_dim);
         if (!request) { set_error(m, err, len, request.error()); return nullptr; }
         const std::string prompts[] = {std::string(prompt)};
         if (request->has_constraints) {

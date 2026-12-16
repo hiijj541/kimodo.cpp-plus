@@ -282,10 +282,55 @@ int main(int argc, char **argv) {
     assert(kimodo_generate_features(nullptr, &embedding, &options, error, sizeof(error)) == nullptr);
     assert(std::strstr(error, "cfg_type") != nullptr);
     options.cfg_type = KIMODO_CFG_SEPARATED;
+    options.frames = 4;
+    options.num_samples = 1;
     // A null model fails before touching any generation state.
     error[0] = '\0';
     assert(kimodo_generate_features(nullptr, &embedding, &options, error, sizeof(error)) == nullptr);
     assert(std::strlen(error) > 0);
+
+    // H-01: batch/frame bounds are rejected before any caller-sized allocation.
+    {
+        kimodo_feature_options oversized = options;
+        oversized.num_samples = 300;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &oversized, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "num_samples") != nullptr);
+    }
+    {
+        kimodo_feature_options oversized = options;
+        oversized.frames = 20000;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &oversized, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "frames") != nullptr);
+    }
+    {
+        kimodo_feature_options oversized = options;
+        const std::uint32_t frame_list[300] = {};
+        oversized.num_frames = frame_list;
+        oversized.num_frames_count = 300;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &oversized, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "num_frames_count") != nullptr);
+    }
+    {
+        kimodo_feature_options invalid_value = options;
+        const std::uint32_t frame_list[1] = {10001};
+        invalid_value.num_frames = frame_list;
+        invalid_value.num_frames_count = 1;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &invalid_value, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "frames") != nullptr);
+    }
+    {
+        kimodo_feature_options invalid_count = options;
+        const float scalar = 0.f;
+        invalid_count.first_heading = &scalar;
+        invalid_count.first_heading_count = 257;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &invalid_count, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "first_heading_count") != nullptr);
+    }
     // Mismatched optional buffers are rejected.
     const float dummy = 0.f;
     options.observed = &dummy;

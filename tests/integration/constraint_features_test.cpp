@@ -205,6 +205,21 @@ int main() {
     }
     {
         auto opts = options;
+        opts.frames = 10001;
+        expect_error(opts, nullptr, "frames");
+    }
+    {
+        auto opts = options;
+        opts.num_samples = 300;
+        expect_error(opts, nullptr, "num_samples");
+    }
+    {
+        auto opts = options;
+        opts.frames_per_sample.assign(300, frames);
+        expect_error(opts, nullptr, "num_samples");
+    }
+    {
+        auto opts = options;
         opts.diffusion_steps = 0;
         expect_error(opts, nullptr, "diffusion_steps");
     }
@@ -265,6 +280,78 @@ int main() {
         bad.first_heading = {std::numeric_limits<float>::quiet_NaN()};
         auto opts = options;
         expect_error(opts, &bad, "heading");
+    }
+
+    // 6. C ABI shape validation: every optional caller buffer is checked
+    // against the exact expected element count before it is copied.  An
+    // oversized count paired with a small buffer must be a structured error,
+    // never an out-of-bounds read.
+    {
+        char error[512] = {};
+        kimodo_runtime_options runtime{};
+        runtime.size = sizeof(runtime);
+        kimodo_model *capi_model =
+            kimodo_model_load(path.string().c_str(), nullptr, nullptr, &runtime, error, sizeof(error));
+        assert(capi_model != nullptr);
+        const std::vector<float> embedding_values(4096, 0.1f);
+        const kimodo_embedding embedding{
+            embedding_values.data(), static_cast<std::uint32_t>(embedding_values.size())};
+        kimodo_feature_options capi_options{};
+        capi_options.size = sizeof(capi_options);
+        capi_options.frames = frames;
+        capi_options.num_samples = 1;
+        kimodo_motion_features *features = nullptr;
+
+        {
+            const float reduced_observed[4] = {};
+            const float reduced_mask[4] = {};
+            auto malformed = capi_options;
+            malformed.observed = reduced_observed;
+            malformed.observed_mask = reduced_mask;
+            malformed.condition_values = 100000;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &malformed, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "condition_values") != nullptr);
+        }
+        {
+            const float reduced_noise[4] = {};
+            auto malformed = capi_options;
+            malformed.initial_noise = reduced_noise;
+            malformed.initial_noise_values = 100000;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &malformed, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "initial_noise_values") != nullptr);
+        }
+        {
+            const float reduced_heading[1] = {};
+            auto malformed = capi_options;
+            malformed.num_samples = 2;
+            malformed.first_heading = reduced_heading;
+            malformed.first_heading_count = 1;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &malformed, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "first_heading_count") != nullptr);
+        }
+        {
+            auto malformed = capi_options;
+            malformed.num_samples = 300;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &malformed, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "num_samples") != nullptr);
+        }
+        {
+            auto malformed = capi_options;
+            malformed.frames = 20000;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &malformed, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "frames") != nullptr);
+        }
+        kimodo_model_free(capi_model);
     }
 
     std::filesystem::remove(path);
