@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+/* KIMODO_SHARED is defined for both the library and its consumers when the
+ * library is built as a shared object; KIMODO_BUILD is private to the build. */
 #if defined(KIMODO_SHARED)
 #  if defined(_WIN32) && !defined(__MINGW32__)
 #    if defined(KIMODO_BUILD)
@@ -28,6 +30,21 @@ extern "C" {
 
 #define KIMODO_CAPI_ABI_VERSION 1
 
+/*
+ * Lifecycle and ownership:
+ *   - kimodo_model, kimodo_motion and kimodo_motion_features are owning opaque
+ *     handles created by their matching entry points and released only with
+ *     kimodo_model_free / kimodo_motion_free / kimodo_motion_features_free.
+ *   - Pointers returned by accessors (last_error, motion buffers, model
+ *     metadata strings, feature buffers) are borrowed.  They stay valid until
+ *     the owning handle is freed, except kimodo_model_last_error whose returned
+ *     string stays valid until the next call to kimodo_model_last_error on the
+ *     same thread.  Never free a borrowed pointer.
+ *   - Error state is synchronized per model handle; generation calls on one
+ *     model are serialized internally by the model implementation.  Callers
+ *     must not free a handle while another thread is still inside a call that
+ *     uses it.
+ */
 typedef struct kimodo_model kimodo_model;
 typedef struct kimodo_motion kimodo_motion;
 
@@ -39,13 +56,19 @@ typedef enum kimodo_device {
 
 typedef struct kimodo_runtime_options {
     uint32_t size;              /* caller sets sizeof(kimodo_runtime_options) */
-    uint32_t threads;           /* 0 selects the runtime default */
-    kimodo_device device;
-    const char *backend_dir;    /* NULL selects the executable/library directory */
+    uint32_t threads;           /* 0 selects the runtime default; nonzero is not
+                                 * implemented in ABI v1 and returns an error
+                                 * (use KIMODO_THREADS instead) */
+    kimodo_device device;       /* KIMODO_DEVICE_AUTO only; other values are not
+                                 * implemented in ABI v1 and return an error */
+    const char *backend_dir;    /* NULL/empty only; non-empty is not implemented
+                                 * in ABI v1 and returns an error */
 } kimodo_runtime_options;
 
 typedef struct kimodo_generation_options {
-    uint32_t size;              /* caller sets sizeof(kimodo_generation_options) */
+    uint32_t size;              /* caller sets sizeof(kimodo_generation_options);
+                                 * sizes >= sizeof are accepted so extensions can
+                                 * append fields at the end (ABI prefix) */
     uint64_t seed;
     uint32_t frames;
     uint32_t diffusion_steps;
@@ -65,9 +88,13 @@ KIMODO_API int kimodo_abi_version(void);
 /*
  * Load a converted motion model. `text_gguf` is optional only for a
  * precomputed-embedding workflow; ordinary prompt generation requires it.
- * `text_adapter_gguf` is the merged or separately converted LLM2Vec adapter.
+ * `text_gguf` points to a merged native text bundle; `text_adapter_gguf` is
+ * reserved in ABI v1 (separate text adapters are unsupported) and must be
+ * NULL or an empty string.  `options` may be NULL for runtime defaults; any
+ * non-default threads/device/backend_dir value reports "not implemented".
  * On failure returns NULL and writes a NUL-terminated reason if `err` permits.
  */
+/* Returns an owning model handle (release with kimodo_model_free) or NULL. */
 KIMODO_API kimodo_model *kimodo_model_load(
     const char *motion_gguf,
     const char *text_gguf,
@@ -77,6 +104,8 @@ KIMODO_API kimodo_model *kimodo_model_load(
     int err_len);
 
 KIMODO_API void kimodo_model_free(kimodo_model *model);
+/* Borrowed pointer valid until the next kimodo_model_last_error call on this
+ * thread or until the model is freed (NULL model returns "invalid model"). */
 KIMODO_API const char *kimodo_model_last_error(const kimodo_model *model);
 
 /* Prompt is UTF-8. Returns an owning motion or NULL on failure. */
@@ -118,7 +147,9 @@ typedef enum kimodo_cfg_type {
 } kimodo_cfg_type;
 
 /* Parameters for the raw-feature generation entry points.  All pointers stay
- * owned by the caller and are only read during the call. */
+ * owned by the caller and are only read during the call.  `size` must be at
+ * least sizeof(kimodo_feature_options); larger sizes are accepted as a
+ * prefix-compatible extension. */
 typedef struct kimodo_feature_options {
     uint32_t size;              /* caller sets sizeof(kimodo_feature_options) */
     uint64_t seed;
@@ -137,10 +168,12 @@ typedef struct kimodo_feature_options {
     uint32_t initial_noise_values;
     /* Externally built normalized condition (spec sections 7 and 9.4).
      * observed and observed_mask must be supplied together; condition_values is
-     * num_samples * max_frames * motion_dim.  first_heading is an independent
-     * optional [num_samples] per-sample initial heading; it is honoured with or
-     * without observed/mask and is merged into the constraint-built condition
-     * on the constraints_json path. */
+     * num_samples * max_frames * motion_dim and must be zero when observed is
+     * NULL.  first_heading is an optional [num_samples] per-sample initial
+     * heading; it is honoured with or without observed/mask and is merged into
+     * the constraint-built condition on the constraints_json path.  Supplying
+     * first_heading together with has_first_heading_angle != 0 is a conflict
+     * and returns an error instead of silently overriding the scalar angle. */
     const float *observed;
     const float *observed_mask;
     uint32_t condition_values;
@@ -148,7 +181,8 @@ typedef struct kimodo_feature_options {
     uint32_t first_heading_count;
 } kimodo_feature_options;
 
-/* Owning batch of UNNORMALIZED motion-representation features [B,T,D]. */
+/* Owning batch of UNNORMALIZED motion-representation features [B,T,D].
+ * Release with kimodo_motion_features_free; accessor buffers are borrowed. */
 typedef struct kimodo_motion_features kimodo_motion_features;
 
 /* Embedding- and text-conditioned batched generation (CFG type/weights,

@@ -18,12 +18,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -350,6 +352,40 @@ int main() {
             features = kimodo_generate_features(capi_model, &embedding, &malformed, error, sizeof(error));
             assert(features == nullptr);
             assert(std::strstr(error, "frames") != nullptr);
+        }
+        // L-035: concurrent error reporting on one model handle must be
+        // synchronized (no data race on the stored last_error string).
+        {
+            std::atomic<bool> thread_failure{false};
+            const float reduced_observed[4] = {};
+            const float reduced_mask[4] = {};
+            kimodo_feature_options malformed = capi_options;
+            malformed.observed = reduced_observed;
+            malformed.observed_mask = reduced_mask;
+            malformed.condition_values = 100000;
+            std::vector<std::thread> workers;
+            for (int worker = 0; worker < 4; ++worker) {
+                workers.emplace_back([&] {
+                    char local_error[256];
+                    for (int iteration = 0; iteration < 50; ++iteration) {
+                        auto local_options = malformed;
+                        local_error[0] = '\0';
+                        kimodo_motion_features *result = kimodo_generate_features(
+                            capi_model, &embedding, &local_options, local_error, sizeof(local_error));
+                        if (result != nullptr || std::strstr(local_error, "condition_values") == nullptr) {
+                            thread_failure.store(true);
+                            break;
+                        }
+                        const char *last_message = kimodo_model_last_error(capi_model);
+                        if (last_message == nullptr || last_message[0] == '\0') {
+                            thread_failure.store(true);
+                            break;
+                        }
+                    }
+                });
+            }
+            for (auto &worker : workers) worker.join();
+            assert(!thread_failure.load());
         }
         kimodo_model_free(capi_model);
     }

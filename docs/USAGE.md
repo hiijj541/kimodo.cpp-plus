@@ -466,6 +466,19 @@ Notes:
 - `kimodo_model_skeleton(model)`, `kimodo_model_joints(model)`,
   `kimodo_model_motion_dim(model)`, `kimodo_cfg_type_parse(name)` and
   `kimodo_cfg_type_name(type)` are the new metadata helpers.
+- `kimodo_runtime_options` currently accepts only its default values
+  (`threads == 0`, `device == KIMODO_DEVICE_AUTO`, `backend_dir == NULL`).
+  Non-default values are reported as structured `not implemented` errors rather
+  than silently ignored; configure the runtime through the `KIMODO_THREADS` and
+  `KIMODO_BACKEND` environment variables or the build configuration instead.
+- `kimodo_model_load` takes a merged native text bundle as `text_gguf`; the
+  separate `text_adapter_gguf` argument is reserved in ABI v1 and must be NULL or
+  empty (a non-empty value returns an explicit unsupported error).
+- Struct `size` fields accept `size >= sizeof(struct)` (prefix-compatible
+  extension); anything smaller is rejected as an invalid options struct.
+- `kimodo_model_last_error` returns a thread-local borrowed copy valid until the
+  next call on the same thread; handles returned by the C API are owning and must
+  be released with their matching `*_free` function.
 
 ## 8. Python pipeline and CLI
 

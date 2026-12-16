@@ -5,11 +5,16 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <vector>
 
-struct kimodo_model { std::unique_ptr<kimodo::model> value; std::string last_error; };
+struct kimodo_model {
+    std::unique_ptr<kimodo::model> value;
+    mutable std::mutex error_mutex;
+    std::string last_error;
+};
 struct kimodo_motion { kimodo::motion_data value; };
 struct kimodo_motion_features { kimodo::motion_features value; };
 
@@ -20,17 +25,40 @@ static_assert(static_cast<int>(kimodo::cfg_type::regular) == KIMODO_CFG_REGULAR)
 static_assert(static_cast<int>(kimodo::cfg_type::separated) == KIMODO_CFG_SEPARATED);
 namespace {
 void set_error(kimodo_model *model, char *buffer, int length, const std::string &message) noexcept {
-    if (model) model->last_error = message;
+    if (model) {
+        try {
+            const std::lock_guard<std::mutex> guard(model->error_mutex);
+            model->last_error = message;
+        } catch (...) {
+            // Error reporting must never escape through the exception firewall.
+        }
+    }
     if (!buffer || length <= 0) return;
     const size_t n = std::min(message.size(), static_cast<size_t>(length - 1));
     std::memcpy(buffer, message.data(), n); buffer[n] = '\0';
 }
+void clear_error(kimodo_model *model) noexcept {
+    if (!model) return;
+    try {
+        const std::lock_guard<std::mutex> guard(model->error_mutex);
+        model->last_error.clear();
+    } catch (...) {
+        // Clearing is best-effort and must not abort the C ABI.
+    }
+}
+bool valid_struct_size(uint32_t actual, size_t required) noexcept { return actual >= required; }
 bool valid_options(const kimodo_generation_options *o, std::string &error) {
-    if (!o || o->size != sizeof(*o)) { error = "invalid kimodo_generation_options"; return false; }
+    if (!o || !valid_struct_size(o->size, sizeof(*o))) {
+        error = "invalid kimodo_generation_options";
+        return false;
+    }
     return true;
 }
 bool valid_feature_options(const kimodo_feature_options *o, std::string &error) {
-    if (!o || o->size != sizeof(*o)) { error = "invalid kimodo_feature_options"; return false; }
+    if (!o || !valid_struct_size(o->size, sizeof(*o))) {
+        error = "invalid kimodo_feature_options";
+        return false;
+    }
     if (static_cast<int>(o->cfg_type) < KIMODO_CFG_NOCFG ||
         static_cast<int>(o->cfg_type) > KIMODO_CFG_SEPARATED) {
         error = "invalid kimodo_feature_options cfg_type";
@@ -54,6 +82,14 @@ bool valid_feature_options(const kimodo_feature_options *o, std::string &error) 
     }
     if ((o->initial_noise == nullptr) != (o->initial_noise_values == 0)) {
         error = "initial_noise and initial_noise_values must be supplied together";
+        return false;
+    }
+    if (o->observed == nullptr && o->condition_values != 0) {
+        error = "condition_values requires observed and observed_mask";
+        return false;
+    }
+    if (o->first_heading != nullptr && o->has_first_heading_angle != 0) {
+        error = "first_heading and has_first_heading_angle are mutually exclusive";
         return false;
     }
     if (o->constraints_json != nullptr && std::strlen(o->constraints_json) > 16u * 1024u * 1024u) {
@@ -210,7 +246,7 @@ kimodo_motion_features *finish_features(
     kimodo_model *m, std::expected<kimodo::motion_features, std::string> generated,
     char *err, int len) {
     if (!generated) { set_error(m, err, len, generated.error()); return nullptr; }
-    m->last_error.clear();
+    clear_error(m);
     return new kimodo_motion_features{std::move(*generated)};
 }
 } // namespace
@@ -219,7 +255,30 @@ int kimodo_abi_version(void) { return KIMODO_CAPI_ABI_VERSION; }
 kimodo_model *kimodo_model_load(const char *motion, const char *text, const char *adapter, const kimodo_runtime_options *options, char *err, int err_len) {
     try {
         if (!motion || !*motion) { set_error(nullptr, err, err_len, "motion_gguf is required"); return nullptr; }
-        if (options && options->size != sizeof(*options)) { set_error(nullptr, err, err_len, "invalid kimodo_runtime_options"); return nullptr; }
+        if (options && !valid_struct_size(options->size, sizeof(*options))) {
+            set_error(nullptr, err, err_len, "invalid kimodo_runtime_options");
+            return nullptr;
+        }
+        if (options) {
+            if (options->threads != 0) {
+                set_error(nullptr, err, err_len,
+                          "kimodo_runtime_options.threads is not implemented in ABI v1 "
+                          "(use the KIMODO_THREADS environment variable)");
+                return nullptr;
+            }
+            if (options->device != KIMODO_DEVICE_AUTO) {
+                set_error(nullptr, err, err_len,
+                          "kimodo_runtime_options.device is not implemented in ABI v1 "
+                          "(select a backend with KIMODO_BACKEND=cpu or the build configuration)");
+                return nullptr;
+            }
+            if (options->backend_dir != nullptr && options->backend_dir[0] != '\0') {
+                set_error(nullptr, err, err_len,
+                          "kimodo_runtime_options.backend_dir is not implemented in ABI v1 "
+                          "(backends are registered statically at build time)");
+                return nullptr;
+            }
+        }
         if (adapter && *adapter) { set_error(nullptr, err, err_len, "separate text adapters are unsupported; convert a merged native text bundle"); return nullptr; }
         auto loaded = kimodo::model::load(motion, text ? text : "");
         if (!loaded) { set_error(nullptr, err, err_len, loaded.error()); return nullptr; }
@@ -228,7 +287,17 @@ kimodo_model *kimodo_model_load(const char *motion, const char *text, const char
     catch (...) { set_error(nullptr, err, err_len, "unknown C++ exception"); return nullptr; }
 }
 void kimodo_model_free(kimodo_model *m) { delete m; }
-const char *kimodo_model_last_error(const kimodo_model *m) { return m ? m->last_error.c_str() : "invalid model"; }
+const char *kimodo_model_last_error(const kimodo_model *m) {
+    if (!m) return "invalid model";
+    static thread_local std::string error_copy;
+    try {
+        const std::lock_guard<std::mutex> guard(m->error_mutex);
+        error_copy = m->last_error;
+    } catch (...) {
+        return "error unavailable";
+    }
+    return error_copy.c_str();
+}
 kimodo_motion *kimodo_generate(kimodo_model *m, const char *prompt, const kimodo_generation_options *o, char *err, int len) {
     try {
         std::string error;
@@ -237,7 +306,7 @@ kimodo_motion *kimodo_generate(kimodo_model *m, const char *prompt, const kimodo
         if (!valid_options(o, error)) { set_error(m, err, len, error); return nullptr; }
         auto generated = m->value->generate_text(prompt, o->frames, o->diffusion_steps, o->seed, o->text_cfg_weight, o->constraint_cfg_weight);
         if (!generated) { set_error(m, err, len, generated.error()); return nullptr; }
-        m->last_error.clear(); return new kimodo_motion{std::move(*generated)};
+        clear_error(m); return new kimodo_motion{std::move(*generated)};
     } catch (const std::exception &x) { set_error(m, err, len, x.what()); return nullptr; }
     catch (...) { set_error(m, err, len, "unknown C++ exception"); return nullptr; }
 }
@@ -251,7 +320,7 @@ kimodo_motion *kimodo_generate_embedding(kimodo_model *m, const kimodo_embedding
         std::copy_n(e->data, values.size(), values.data());
         auto generated = m->value->generate_embedding(values, o->frames, o->diffusion_steps, o->seed, o->text_cfg_weight, o->constraint_cfg_weight);
         if (!generated) { set_error(m, err, len, generated.error()); return nullptr; }
-        m->last_error.clear(); return new kimodo_motion{std::move(*generated)};
+        clear_error(m); return new kimodo_motion{std::move(*generated)};
     } catch (const std::exception &x) { set_error(m, err, len, x.what()); return nullptr; }
     catch (...) { set_error(m, err, len, "unknown C++ exception"); return nullptr; }
 }
@@ -272,9 +341,13 @@ const char *kimodo_cfg_type_name(kimodo_cfg_type type) {
 }
 int kimodo_cfg_type_parse(const char *name) {
     if (!name) return -1;
-    const auto parsed = kimodo::parse_cfg_type(name);
-    if (!parsed) return -1;
-    return static_cast<int>(*parsed);
+    try {
+        const auto parsed = kimodo::parse_cfg_type(name);
+        if (!parsed) return -1;
+        return static_cast<int>(*parsed);
+    } catch (...) {
+        return -1;
+    }
 }
 kimodo_motion_features *kimodo_generate_features(kimodo_model *m, const kimodo_embedding *e, const kimodo_feature_options *o, char *err, int len) {
     try {
@@ -364,7 +437,7 @@ kimodo_motion *kimodo_motion_from_features(kimodo_model *m, const kimodo_motion_
         if (!f) { set_error(m, err, len, "invalid motion features"); return nullptr; }
         auto decoded = m->value->decode_features(f->value, sample);
         if (!decoded) { set_error(m, err, len, decoded.error()); return nullptr; }
-        m->last_error.clear();
+        clear_error(m);
         return new kimodo_motion{std::move(*decoded)};
     } catch (const std::exception &x) { set_error(m, err, len, x.what()); return nullptr; }
     catch (...) { set_error(m, err, len, "unknown C++ exception"); return nullptr; }

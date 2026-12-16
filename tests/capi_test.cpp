@@ -23,34 +23,46 @@ static void put_key_uint(std::ofstream &out, const char *key, std::uint64_t valu
 }
 static void motion_gguf(const char *path) {
     std::ofstream out(path, std::ios::binary);
-    put(out, std::uint32_t{0x46554747}); put(out, std::uint32_t{3}); put(out, std::uint64_t{0}); put(out, std::uint64_t{5});
+    put(out, std::uint32_t{0x46554747}); put(out, std::uint32_t{3}); put(out, std::uint64_t{0}); put(out, std::uint64_t{17});
     put_key_string(out, "general.architecture", "kimodo-motion");
+    put_key_string(out, "general.name", "kimodo-capi-fixture");
     put_key_uint(out, "kimodo.format_version", 1);
     put_key_string(out, "kimodo.skeleton", "smplx22");
     put_key_uint(out, "kimodo.text_embedding_width", 4096);
     put_key_string(out, "kimodo.model_identity", "fixture-v1");
+    put_key_uint(out, "kimodo.motion_dim", 273);
+    put_key_uint(out, "kimodo.body_dim", 268);
+    put_key_uint(out, "kimodo.global_root_dim", 5);
+    put_key_uint(out, "kimodo.local_root_dim", 4);
+    put_key_uint(out, "kimodo.hidden_size", 1024);
+    put_key_uint(out, "kimodo.layers", 16);
+    put_key_uint(out, "kimodo.heads", 8);
+    put_key_uint(out, "kimodo.feed_forward_size", 2048);
+    put_key_uint(out, "kimodo.num_text_tokens", 50);
+    put_key_uint(out, "kimodo.base_diffusion_steps", 1000);
+    put_key_uint(out, "kimodo.fps", 30);
 }
 
 int main(int argc, char **argv) {
-    // A ctest run without the configured real-weight fixture must report a
-    // skip (77, wired to SKIP_RETURN_CODE in CMake), not silently pass or fail:
-    // the assert-driven checks only have meaning once the model can be loaded.
-    if (argc < 2 || argv[1][0] == '\0' || !std::filesystem::is_regular_file(argv[1])) {
-        std::printf("kimodo-capi-test: skipped (model fixture argv[1] is missing)\n");
-        return 77;
-    }
+    // L-041: weight-independent ABI checks must run even when the real-weight
+    // fixture is absent; only the weight-gated section reports SKIP 77.
     assert(kimodo_abi_version() == 1);
-    char error[64];
+    char error[128];
     auto *model = kimodo_model_load("does-not-exist.gguf", nullptr, nullptr, nullptr, error, sizeof(error));
     assert(model == nullptr && std::strlen(error) > 0);
     const char *path = "kimodo-test-motion.gguf";
     motion_gguf(path);
     model = kimodo_model_load(path, nullptr, nullptr, nullptr, error, sizeof(error));
     assert(model == nullptr);
-    assert(std::strlen(error) > 0);
+    assert(std::strlen(error) > 0 && std::strstr(error, "tensor") != nullptr);
     // A tensorless metadata-only fixture must never be treated as a model.
     std::remove(path);
     assert(kimodo_generate_embedding(nullptr, nullptr, nullptr, error, sizeof(error)) == nullptr);
+
+    if (argc < 2 || argv[1][0] == '\0' || !std::filesystem::is_regular_file(argv[1])) {
+        std::printf("kimodo-capi-test: skipped weight-gated checks (model fixture argv[1] is missing)\n");
+        return 77;
+    }
 
     if (argc == 2 || argc == 3) {
         // ctest passes the configured text bundle as argv[2].  A directory (or

@@ -5,6 +5,7 @@
 
 #include <kimodo/kimodo_capi.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -122,6 +123,64 @@ void test_embedding_batch_e2e(const char *motion_gguf) {
     options.initial_noise = nullptr;
     options.initial_noise_values = 0;
 
+    // L-027 numeric oracle: with a non-uniform padding batch, every sample's
+    // valid frames must match an unpadded single-sample run with the same
+    // noise slice, embedding and guidance weights.
+    {
+        const std::uint32_t oracle_frames[2] = {4, 8};
+        kimodo_feature_options batch_options{};
+        batch_options.size = sizeof(batch_options);
+        batch_options.seed = 17;
+        batch_options.diffusion_steps = 1;
+        batch_options.cfg_type = KIMODO_CFG_SEPARATED;
+        batch_options.text_cfg_weight = 2.f;
+        batch_options.constraint_cfg_weight = 2.f;
+        batch_options.num_frames = oracle_frames;
+        batch_options.num_frames_count = 2;
+        const std::size_t max_frames_oracle = 8;
+        const std::size_t slice_values = max_frames_oracle * static_cast<std::size_t>(motion_dim);
+        std::vector<float> oracle_noise(2 * slice_values);
+        for (std::size_t index = 0; index < oracle_noise.size(); ++index)
+            oracle_noise[index] = 0.01f * std::sin(static_cast<float>(index + 1) * 0.37f);
+        batch_options.initial_noise = oracle_noise.data();
+        batch_options.initial_noise_values = static_cast<std::uint32_t>(oracle_noise.size());
+        error[0] = '\0';
+        kimodo_motion_features *batch_features =
+            kimodo_generate_features(model, &embedding, &batch_options, error, sizeof(error));
+        if (!batch_features) std::printf("oracle batch error: %s\n", error);
+        assert(batch_features != nullptr);
+        const float *batch_values = kimodo_motion_features_data(batch_features);
+        for (std::size_t sample = 0; sample < 2; ++sample) {
+            const std::size_t sample_frames = oracle_frames[sample];
+            kimodo_feature_options single_options = batch_options;
+            single_options.frames = static_cast<std::uint32_t>(sample_frames);
+            single_options.num_samples = 1;
+            single_options.num_frames = nullptr;
+            single_options.num_frames_count = 0;
+            std::vector<float> single_noise(sample_frames * static_cast<std::size_t>(motion_dim));
+            std::copy_n(oracle_noise.data() + sample * slice_values, single_noise.size(),
+                        single_noise.data());
+            single_options.initial_noise = single_noise.data();
+            single_options.initial_noise_values = static_cast<std::uint32_t>(single_noise.size());
+            error[0] = '\0';
+            kimodo_motion_features *single_features =
+                kimodo_generate_features(model, &embedding, &single_options, error, sizeof(error));
+            if (!single_features) std::printf("oracle single error: %s\n", error);
+            assert(single_features != nullptr);
+            const float *single_values = kimodo_motion_features_data(single_features);
+            float max_difference = 0.f;
+            for (std::size_t index = 0; index < single_noise.size(); ++index)
+                max_difference = std::max(
+                    max_difference,
+                    std::abs(batch_values[sample * slice_values + index] - single_values[index]));
+            if (max_difference > 5e-4f)
+                std::printf("oracle sample %zu max_abs=%g\n", sample, max_difference);
+            assert(max_difference <= 5e-4f);
+            kimodo_motion_features_free(single_features);
+        }
+        kimodo_motion_features_free(batch_features);
+    }
+
     kimodo_model_free(model);
     std::printf("capi embedding batch e2e passed (num_samples=2, num_frames list, masked attention)\n");
 }
@@ -217,7 +276,15 @@ void test_first_heading_e2e(const char *motion_gguf) {
     assert(copy_values(switch_off) == baseline_values);
     kimodo_motion_features_free(switch_off);
 
+    // L-041: with the scalar switch ON the angle must change the result.
+    options.has_first_heading_angle = 1;
+    kimodo_motion_features *switch_on = generate();
+    const std::vector<float> switch_on_values = copy_values(switch_on);
+    kimodo_motion_features_free(switch_on);
+    assert(switch_on_values != baseline_values);
+
     // Per-sample headings without observed/mask must change the result.
+    options.has_first_heading_angle = 0;
     options.first_heading_angle = 0.0f;
     options.first_heading = per_sample_headings;
     options.first_heading_count = 2;
@@ -382,7 +449,85 @@ int main(int argc, char **argv) {
     assert(kimodo_model_joints(nullptr) == 0);
     assert(kimodo_model_skeleton(nullptr) == nullptr);
 
+    // L-036: size fields are prefix-compatible (larger accepted, smaller rejected).
+    {
+        struct padded_runtime_options {
+            kimodo_runtime_options fields;
+            std::uint32_t trailing;
+        } padded_runtime{};
+        padded_runtime.fields.size = sizeof(padded_runtime);
+        error[0] = '\0';
+        assert(kimodo_model_load("missing.gguf", nullptr, nullptr,
+                                 reinterpret_cast<const kimodo_runtime_options *>(&padded_runtime),
+                                 error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid kimodo_runtime_options") == nullptr);
+        assert(std::strstr(error, "not implemented") == nullptr);
+
+        struct padded_feature_options {
+            kimodo_feature_options fields;
+            std::uint32_t trailing;
+        } padded_features{};
+        padded_features.fields.size = sizeof(padded_features);
+        padded_features.fields.frames = 4;
+        padded_features.fields.num_samples = 1;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding,
+                                        reinterpret_cast<const kimodo_feature_options *>(&padded_features),
+                                        error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid kimodo_feature_options") == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+    }
+
+    // M-10 / L-039: non-default runtime options and separate adapters are
+    // reported as structured not-implemented/unsupported errors.
+    {
+        kimodo_runtime_options runtime{};
+        runtime.size = sizeof(runtime);
+        error[0] = '\0';
+        runtime.threads = 4;
+        assert(kimodo_model_load("missing.gguf", nullptr, nullptr, &runtime, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "not implemented") != nullptr);
+        runtime.threads = 0;
+        runtime.device = KIMODO_DEVICE_CPU;
+        error[0] = '\0';
+        assert(kimodo_model_load("missing.gguf", nullptr, nullptr, &runtime, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "not implemented") != nullptr);
+        runtime.device = KIMODO_DEVICE_AUTO;
+        runtime.backend_dir = "some-directory";
+        error[0] = '\0';
+        assert(kimodo_model_load("missing.gguf", nullptr, nullptr, &runtime, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "not implemented") != nullptr);
+        runtime.backend_dir = nullptr;
+        error[0] = '\0';
+        assert(kimodo_model_load("missing.gguf", "missing.gguf", "separate.gguf", &runtime,
+                                 error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "adapter") != nullptr);
+    }
+
+    // L-038: symmetric condition_values and scalar/per-sample heading conflict.
+    {
+        kimodo_feature_options malformed = options;
+        malformed.condition_values = 7;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &malformed, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "condition_values") != nullptr);
+    }
+    {
+        const float heading_value = 0.25f;
+        kimodo_feature_options malformed = options;
+        malformed.first_heading = &heading_value;
+        malformed.first_heading_count = 1;
+        malformed.has_first_heading_angle = 1;
+        malformed.first_heading_angle = 0.5f;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &malformed, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "mutually exclusive") != nullptr);
+    }
+
     // Legacy structs keep their v1 layouts (size fields and field order).
+    static_assert(sizeof(kimodo_embedding) >= sizeof(const float *) + sizeof(std::uint32_t));
+    static_assert(offsetof(kimodo_runtime_options, size) == 0);
+    static_assert(offsetof(kimodo_feature_options, size) == 0);
     static_assert(offsetof(kimodo_generation_options, size) == 0);
     static_assert(offsetof(kimodo_generation_options, seed) >= sizeof(std::uint32_t));
     static_assert(offsetof(kimodo_generation_options, frames) > offsetof(kimodo_generation_options, seed));

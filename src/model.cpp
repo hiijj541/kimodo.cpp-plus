@@ -406,6 +406,8 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
                 if (condition->frames[b] != (*frames)[b])
                     return std::unexpected("condition frames do not match the generation frames");
         if (!condition->first_heading.empty()) {
+            if (options.has_first_heading_angle)
+                return std::unexpected("first_heading and has_first_heading_angle are mutually exclusive");
             if (condition->first_heading.size() != num_samples)
                 return std::unexpected("condition first heading dimensions do not match the generation batch");
             for (unsigned b = 0; b < num_samples; ++b) {

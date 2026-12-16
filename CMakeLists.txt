@@ -28,7 +28,16 @@ set(KIMODO_MULTIPROMPT_FIXTURE "" CACHE PATH "Optional extracted upstream multi-
 add_library(kimodo src/capi.cpp src/model.cpp src/gguf.cpp src/diffusion.cpp src/motion_rep.cpp src/motion_decode.cpp)
 add_library(kimodo::kimodo ALIAS kimodo)
 target_include_directories(kimodo PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
-target_compile_definitions(kimodo PRIVATE KIMODO_BUILD KIMODO_SHARED)
+# Propagate the shared-library export/import switch to consumers only when the
+# library really is a shared object.  The default build is static, so defining
+# KIMODO_SHARED there would make public headers claim a DLL/visibility contract
+# that does not exist.  KIMODO_BUILD stays private to the library compilation.
+get_target_property(_kimodo_library_type kimodo TYPE)
+if(_kimodo_library_type STREQUAL "SHARED_LIBRARY" OR _kimodo_library_type STREQUAL "MODULE_LIBRARY")
+  target_compile_definitions(kimodo PUBLIC KIMODO_SHARED PRIVATE KIMODO_BUILD)
+else()
+  target_compile_definitions(kimodo PRIVATE KIMODO_BUILD)
+endif()
 set_target_properties(kimodo PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 add_executable(kmd-inspect src/inspect.cpp)
 target_link_libraries(kmd-inspect PRIVATE kimodo)

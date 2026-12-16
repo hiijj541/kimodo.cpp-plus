@@ -194,6 +194,44 @@ void test_pad_mask_helpers() {
     assert(!kimodo::detail::build_attention_padding_key_bias(mask, 0, 4, prefix));
     assert(!kimodo::detail::build_attention_padding_key_bias({}, 2, 4, prefix));
 
+    // L-027 numeric masked-attention oracle: softmax(scores + additive bias)
+    // must equal softmax over valid keys only for the non-uniform mask above.
+    {
+        const std::vector<float> key_scores = {0.2f, -0.3f, 0.5f, 0.1f, 0.4f, -0.2f, 0.7f};
+        assert(key_scores.size() == sequence);
+        for (std::size_t b = 0; b < batch; ++b) {
+            std::vector<bool> is_valid_key(sequence, true);
+            for (std::size_t key = prefix; key < sequence; ++key)
+                is_valid_key[key] = mask[b * frames + (key - prefix)] > 0.5f;
+            float maximum = -std::numeric_limits<float>::infinity();
+            for (std::size_t key = 0; key < sequence; ++key)
+                if (is_valid_key[key]) maximum = std::max(maximum, key_scores[key]);
+            float reference_sum = 0.f;
+            for (std::size_t key = 0; key < sequence; ++key) {
+                if (!is_valid_key[key]) continue;
+                reference_sum += std::exp(key_scores[key] - maximum);
+            }
+            for (std::size_t query = 0; query < sequence; ++query) {
+                const std::size_t row = (b * sequence + query) * sequence;
+                float biased_maximum = -std::numeric_limits<float>::infinity();
+                for (std::size_t key = 0; key < sequence; ++key)
+                    biased_maximum = std::max(biased_maximum, key_scores[key] + bias[row + key]);
+                assert(std::isfinite(biased_maximum));
+                float biased_sum = 0.f;
+                for (std::size_t key = 0; key < sequence; ++key)
+                    biased_sum += std::exp(key_scores[key] + bias[row + key] - biased_maximum);
+                for (std::size_t key = 0; key < sequence; ++key) {
+                    const float actual =
+                        std::exp(key_scores[key] + bias[row + key] - biased_maximum) / biased_sum;
+                    const float expected = is_valid_key[key]
+                        ? std::exp(key_scores[key] - maximum) / reference_sum
+                        : 0.f;
+                    assert(std::abs(actual - expected) <= 1e-6f);
+                    if (!is_valid_key[key]) assert(actual == 0.f);
+                }
+            }
+        }
+    }
     // m8: the builder validates the [batch, frames] mask extent itself, so a
     // direct caller can never read outside the mask.  An absent/empty mask is
     // rejected (only validate_pad_mask/pad_mask_all_valid give it "no
