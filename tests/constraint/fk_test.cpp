@@ -304,6 +304,34 @@ void check_invalid_inputs(test_reporter& reporter) {
         threw = true;
     }
     reporter.check(threw, "global_rots_to_local_rots rejects mismatched buffer sizes");
+
+    // M-02: malformed hip indices must be rejected by every heading entry point
+    // before indexing the posed-joint buffer (previously an out-of-bounds read).
+    skeleton_data malformed = *skeleton;
+    malformed.hip_indices = {{1000, 1001}};
+    std::vector<float> posed(static_cast<std::size_t>(skeleton->joints()) * 3, 0.0F);
+    auto expect_hip_error = [&](const char* label, auto&& call) {
+        bool rejected = false;
+        try {
+            call();
+        } catch (const std::invalid_argument& error) {
+            rejected = std::string(error.what()).find("hip indices") != std::string::npos;
+        }
+        reporter.check(rejected, std::string(label) + " rejects malformed hip indices");
+    };
+    expect_hip_error("compute_heading_angle", [&] {
+        (void)kimodo::detail::compute_heading_angle(malformed, posed);
+    });
+    expect_hip_error("compute_heading_angles", [&] {
+        (void)compute_heading_angles(malformed, posed);
+    });
+    expect_hip_error("compute_global_root_headings", [&] {
+        (void)compute_global_root_headings(malformed, posed);
+    });
+    malformed.hip_indices = {{-1, 0}};
+    expect_hip_error("compute_heading_angle (negative hip)", [&] {
+        (void)kimodo::detail::compute_heading_angle(malformed, posed);
+    });
 }
 
 } // namespace

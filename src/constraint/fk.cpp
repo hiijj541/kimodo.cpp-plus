@@ -25,6 +25,17 @@ static constexpr std::size_t kPositionStride = 3;
                                 " floats, got " + std::to_string(actual));
 }
 
+// Heading helpers index posed joints through skeleton.hip_indices; reject
+// malformed hand-built tables before touching the posed-joint buffer.
+void validate_hip_indices(const skeleton_data& skeleton, const char* function) {
+    const joint_count_t joints = skeleton.joints();
+    if (joints == 0 ||
+        skeleton.hip_indices[0] < 0 || static_cast<joint_count_t>(skeleton.hip_indices[0]) >= joints ||
+        skeleton.hip_indices[1] < 0 || static_cast<joint_count_t>(skeleton.hip_indices[1]) >= joints) {
+        throw std::invalid_argument(std::string(function) + ": malformed hip indices");
+    }
+}
+
 // The upstream FK assumes a single root at joint 0 and a topologically ordered
 // hierarchy (kinematics.compute_idx_levels() iterates joints 1..J-1 and requires
 // the parent to have already been assigned a level). The generated data is
@@ -47,10 +58,7 @@ void validate_skeleton(const skeleton_data& skeleton) {
             throw std::invalid_argument("forward_kinematics: skeleton hierarchy is not topologically ordered");
         }
     }
-    if (skeleton.hip_indices[0] < 0 || static_cast<joint_count_t>(skeleton.hip_indices[0]) >= joints ||
-        skeleton.hip_indices[1] < 0 || static_cast<joint_count_t>(skeleton.hip_indices[1]) >= joints) {
-        throw std::invalid_argument("forward_kinematics: malformed hip indices");
-    }
+    validate_hip_indices(skeleton, "forward_kinematics");
 }
 
 // Per-skeleton scratch: the neutral joints (optionally recentered) and the
@@ -246,6 +254,7 @@ void global_rots_to_local_rots(const skeleton_data& skeleton,
 }
 
 float compute_heading_angle(const skeleton_data& skeleton, std::span<const float> posed_joints_one_frame) {
+    validate_hip_indices(skeleton, "compute_heading_angle");
     const joint_count_t joints = skeleton.joints();
     if (posed_joints_one_frame.size() != joints * kPositionStride) {
         throw std::invalid_argument("compute_heading_angle: posed_joints must be [J * 3]");
@@ -266,6 +275,7 @@ float compute_heading_angle(const skeleton_data& skeleton, std::span<const float
 }
 
 std::vector<float> compute_heading_angles(const skeleton_data& skeleton, std::span<const float> posed_joints) {
+    validate_hip_indices(skeleton, "compute_heading_angles");
     const joint_count_t joints = skeleton.joints();
     const std::size_t position_stride = joints * kPositionStride;
     if (position_stride == 0 || posed_joints.size() % position_stride != 0) {
@@ -280,6 +290,7 @@ std::vector<float> compute_heading_angles(const skeleton_data& skeleton, std::sp
 }
 
 std::vector<float> compute_global_root_headings(const skeleton_data& skeleton, std::span<const float> posed_joints) {
+    validate_hip_indices(skeleton, "compute_global_root_headings");
     const std::vector<float> headings = compute_heading_angles(skeleton, posed_joints);
     std::vector<float> cos_sin(headings.size() * 2);
     for (std::size_t frame = 0; frame < headings.size(); ++frame) {
