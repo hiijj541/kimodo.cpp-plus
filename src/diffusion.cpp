@@ -14,6 +14,19 @@ bool finite_span(std::span<const float> values) noexcept {
     return true;
 }
 
+constexpr std::size_t maximum_diffusion_allocation_elements = std::size_t{1} << 28;
+
+std::expected<std::size_t, std::string> checked_allocation_count(
+    const char *label, std::initializer_list<std::size_t> factors) {
+    std::size_t product = 1;
+    for (const std::size_t factor : factors) {
+        if (factor != 0 && product > maximum_diffusion_allocation_elements / factor)
+            return std::unexpected(std::string(label) + " exceed the supported allocation limit");
+        product *= factor;
+    }
+    return product;
+}
+
 // Every branch of the upstream CFG batch sees the same observed tensor; only
 // the mask differs.  `masked` selects the real feature mask (constraint
 // branch) versus zeros (text / unconditional branches).
@@ -147,9 +160,12 @@ std::expected<diffusion_schedule, std::string> make_cosine_schedule(
 
 std::expected<void, std::string> ddim_step(const diffusion_schedule &s, std::uint32_t index,
     const float *x_t, const float *pred, float *out, std::size_t values) {
-    if (!x_t || !pred || !out || index >= s.alpha_cumprod.size()) return std::unexpected("invalid DDIM input");
+    if (!x_t || !pred || !out || index >= s.alpha_cumprod.size() ||
+        s.alpha_cumprod_prev.size() != s.alpha_cumprod.size())
+        return std::unexpected("invalid DDIM input");
     const float alpha = s.alpha_cumprod[index], previous = s.alpha_cumprod_prev[index];
-    if (!(alpha > 0.f && alpha <= 1.f && previous > 0.f && previous <= 1.f)) return std::unexpected("invalid DDIM alpha");
+    if (!(alpha > 0.f && alpha < 1.f && previous > 0.f && previous <= 1.f))
+        return std::unexpected("invalid DDIM alpha");
     // Upstream buffers (kimodo/model/diffusion.py:77-81):
     //   sqrt_recip_alphas_cumprod   = rsqrt(alphas_cumprod)
     //   sqrt_recipm1_alphas_cumprod = rsqrt(alphas_cumprod / (1 - alphas_cumprod))
@@ -160,7 +176,9 @@ std::expected<void, std::string> ddim_step(const diffusion_schedule &s, std::uin
     for (std::size_t i = 0; i < values; ++i) {
         if (!std::isfinite(x_t[i]) || !std::isfinite(pred[i])) return std::unexpected("non-finite DDIM input");
         const float epsilon = (reciprocal * x_t[i] - pred[i]) / reciprocal_m1;
-        out[i] = pred[i] * std::sqrt(previous) + std::sqrt(1.f - previous) * epsilon;
+        const float updated = pred[i] * std::sqrt(previous) + std::sqrt(1.f - previous) * epsilon;
+        if (!std::isfinite(updated)) return std::unexpected("non-finite DDIM output");
+        out[i] = updated;
     }
     return {};
 }
@@ -197,13 +215,17 @@ std::expected<cfg_batch, std::string> build_cfg_batch(
     std::size_t dim) {
     if (batch == 0 || frames == 0 || dim == 0)
         return std::unexpected("invalid CFG batch dimensions");
-    if (motion.size() != batch * frames * dim)
+    const auto motion_count = checked_allocation_count("invalid CFG motion dimensions", {batch, frames, dim});
+    if (!motion_count) return std::unexpected(motion_count.error());
+    if (motion.size() != *motion_count)
         return std::unexpected("invalid CFG motion dimensions");
-    if (!embeddings.empty() && embeddings.size() != batch * 4096)
+    const auto embedding_count = checked_allocation_count("invalid CFG embedding dimensions", {batch, 4096});
+    if (!embedding_count) return std::unexpected(embedding_count.error());
+    if (!embeddings.empty() && embeddings.size() != *embedding_count)
         return std::unexpected("invalid CFG embedding dimensions");
-    if (!observed.empty() && observed.size() != batch * frames * dim)
+    if (!observed.empty() && observed.size() != *motion_count)
         return std::unexpected("invalid CFG observed dimensions");
-    if (!observed_mask.empty() && observed_mask.size() != batch * frames * dim)
+    if (!observed_mask.empty() && observed_mask.size() != *motion_count)
         return std::unexpected("invalid CFG observed mask dimensions");
     if (!headings.empty() && headings.size() != batch)
         return std::unexpected("invalid CFG heading dimensions");
@@ -212,17 +234,28 @@ std::expected<cfg_batch, std::string> build_cfg_batch(
             return std::unexpected(valid.error());
     }
     const std::size_t branch_count = cfg_batch_multiplier(type);
+    const auto row_count = checked_allocation_count("invalid CFG batch dimensions", {branch_count, batch});
+    if (!row_count) return std::unexpected(row_count.error());
+    const auto motion_mask_count =
+        checked_allocation_count("invalid CFG batch dimensions", {*row_count, frames, 2, dim});
+    if (!motion_mask_count) return std::unexpected(motion_mask_count.error());
+    const auto text_count =
+        checked_allocation_count("invalid CFG batch dimensions", {*row_count, 4096});
+    if (!text_count) return std::unexpected(text_count.error());
+    const auto pad_mask_count =
+        checked_allocation_count("invalid CFG batch dimensions", {*row_count, frames});
+    if (!pad_mask_count) return std::unexpected(pad_mask_count.error());
     cfg_batch result;
     result.type = type;
     result.multiplier = branch_count;
     result.batch = batch;
     result.frames = frames;
     result.dim = dim;
-    const std::size_t rows = branch_count * batch;
-    result.motion_and_mask.assign(rows * frames * 2 * dim, 0.f);
-    result.text.assign(rows * 4096, 0.f);
+    const std::size_t rows = *row_count;
+    result.motion_and_mask.assign(*motion_mask_count, 0.f);
+    result.text.assign(*text_count, 0.f);
     result.headings.assign(rows, 0.f);
-    result.pad_mask.assign(rows * frames, 1.f);
+    result.pad_mask.assign(*pad_mask_count, 1.f);
     for (std::size_t branch = 0; branch < branch_count; ++branch) {
         const bool with_mask = branch_has_mask(type, branch);
         const bool with_text = branch_has_text(type, branch);
@@ -239,10 +272,11 @@ std::expected<cfg_batch, std::string> build_cfg_batch(
                 const std::size_t source = (b * frames + t) * dim;
                 const std::size_t destination = (row * frames + t) * 2 * dim;
                 for (std::size_t d = 0; d < dim; ++d) {
+                    const bool has_observed = !observed.empty();
                     const float mask_value =
-                        with_mask && !observed_mask.empty() ? observed_mask[source + d] : 0.f;
+                        with_mask && has_observed && !observed_mask.empty() ? observed_mask[source + d] : 0.f;
                     const float observed_value =
-                        !observed.empty() ? observed[source + d] : 0.f;
+                        has_observed ? observed[source + d] : 0.f;
                     // Exact upstream concat-mode blend; the observed tensor is
                     // passed to every branch even where the mask is zero.
                     result.motion_and_mask[destination + d] =
@@ -262,16 +296,21 @@ std::expected<std::vector<float>, std::string> reduce_cfg(
     if (batch == 0 || frames == 0 || dim == 0)
         return std::unexpected("invalid CFG reduction dimensions");
     const std::size_t branch_count = cfg_batch_multiplier(type);
-    const std::size_t values = batch * frames * dim;
-    if (prediction.size() != branch_count * values)
+    const auto value_count = checked_allocation_count("invalid CFG prediction dimensions", {batch, frames, dim});
+    if (!value_count) return std::unexpected(value_count.error());
+    const auto prediction_count =
+        checked_allocation_count("invalid CFG prediction dimensions", {branch_count, *value_count});
+    if (!prediction_count) return std::unexpected(prediction_count.error());
+    const std::size_t values = *value_count;
+    if (prediction.size() != *prediction_count)
         return std::unexpected("invalid CFG prediction dimensions");
-    if (!finite_span(prediction))
-        return std::unexpected("non-finite CFG prediction");
     std::vector<float> result(values);
     if (type == cfg_type::nocfg) {
         std::memcpy(result.data(), prediction.data(), values * sizeof(float));
         return result;
     }
+    if (!finite_span(prediction))
+        return std::unexpected("non-finite CFG prediction");
     if (!std::isfinite(text_weight) || !std::isfinite(constraint_weight))
         return std::unexpected("invalid CFG guidance weights");
     if (type == cfg_type::regular) {
@@ -294,8 +333,11 @@ std::expected<std::vector<float>, std::string> reduce_cfg(
 std::expected<void, std::string> validate_pad_mask(
     std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
     std::vector<std::size_t> *lengths) {
-    if (batch == 0 || frames == 0 || pad_mask.size() != batch * frames)
+    if (batch == 0 || frames == 0)
         return std::unexpected("invalid attention padding mask dimensions");
+    const auto mask_count = checked_allocation_count("invalid attention padding mask dimensions", {batch, frames});
+    if (!mask_count || pad_mask.size() != *mask_count)
+        return std::unexpected(mask_count ? "invalid attention padding mask dimensions" : mask_count.error());
     if (lengths) lengths->assign(batch, 0);
     for (std::size_t b = 0; b < batch; ++b) {
         bool ended = false;
@@ -311,8 +353,6 @@ std::expected<void, std::string> validate_pad_mask(
             if (valid) ++length;
             else ended = true;
         }
-        if (length == 0)
-            return std::unexpected("attention padding mask leaves a sample with no valid frames");
         if (lengths) (*lengths)[b] = length;
     }
     return {};
@@ -324,7 +364,9 @@ bool pad_mask_all_valid(std::span<const float> pad_mask, std::size_t batch,
     // the exact [batch, frames] extent (a zero batch/frames extent can never
     // describe a non-empty mask).
     if (pad_mask.empty()) return true;
-    if (batch == 0 || frames == 0 || pad_mask.size() != batch * frames) return false;
+    if (batch == 0 || frames == 0) return false;
+    if (batch > std::numeric_limits<std::size_t>::max() / frames) return false;
+    if (pad_mask.size() != batch * frames) return false;
     for (float value : pad_mask)
         if (!(value > 0.5f)) return false;
     return true;
@@ -335,10 +377,18 @@ std::expected<std::vector<float>, std::string> build_attention_padding_bias(
     std::size_t prefix_tokens) {
     // Reject every shape that would make the [batch, frames] indexing below
     // read outside the caller's mask instead of trusting the caller.
-    if (batch == 0 || frames == 0 || pad_mask.size() != batch * frames)
+    if (batch == 0 || frames == 0)
+        return std::unexpected("invalid attention padding mask dimensions");
+    const auto mask_count = checked_allocation_count("invalid attention padding mask dimensions", {batch, frames});
+    if (!mask_count || pad_mask.size() != *mask_count)
+        return std::unexpected(mask_count ? "invalid attention padding mask dimensions" : mask_count.error());
+    if (prefix_tokens > std::numeric_limits<std::size_t>::max() - frames)
         return std::unexpected("invalid attention padding mask dimensions");
     const std::size_t sequence = prefix_tokens + frames;
-    std::vector<float> bias(batch * sequence * sequence, 0.f);
+    const auto bias_count = checked_allocation_count(
+        "invalid attention padding mask dimensions", {batch, sequence, sequence});
+    if (!bias_count) return std::unexpected(bias_count.error());
+    std::vector<float> bias(*bias_count, 0.f);
     for (std::size_t b = 0; b < batch; ++b) {
         for (std::size_t query = 0; query < sequence; ++query) {
             float *row = bias.data() + (b * sequence + query) * sequence;
@@ -354,10 +404,18 @@ std::expected<std::vector<float>, std::string> build_attention_padding_bias(
 std::expected<std::vector<float>, std::string> build_attention_padding_key_bias(
     std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
     std::size_t prefix_tokens) {
-    if (batch == 0 || frames == 0 || pad_mask.size() != batch * frames)
+    if (batch == 0 || frames == 0)
+        return std::unexpected("invalid attention padding mask dimensions");
+    const auto mask_count = checked_allocation_count("invalid attention padding mask dimensions", {batch, frames});
+    if (!mask_count || pad_mask.size() != *mask_count)
+        return std::unexpected(mask_count ? "invalid attention padding mask dimensions" : mask_count.error());
+    if (prefix_tokens > std::numeric_limits<std::size_t>::max() - frames)
         return std::unexpected("invalid attention padding mask dimensions");
     const std::size_t sequence = prefix_tokens + frames;
-    std::vector<float> bias(batch * sequence, 0.0F);
+    const auto bias_count = checked_allocation_count(
+        "invalid attention padding mask dimensions", {batch, sequence});
+    if (!bias_count) return std::unexpected(bias_count.error());
+    std::vector<float> bias(*bias_count, 0.0F);
     for (std::size_t b = 0; b < batch; ++b) {
         float *row = bias.data() + b * sequence;
         for (std::size_t key = 0; key < frames; ++key) {

@@ -71,8 +71,9 @@ std::expected<void, std::string> regular_cfg(
 //
 // Inputs are the single-pass tensors: motion [B,T,D], embeddings [B,4096],
 // observed [B,T,D] (empty means zeros), observed_mask [B,T,D] (empty means
-// zeros), headings [B] and the per-frame x_pad_mask [B,T] (empty means all
-// valid).  The denoiser input is the upstream concat-mode tensor
+// zeros; when observed is empty the mask is also treated as zero, matching
+// upstream's both-zero behavior), headings [B] and the per-frame x_pad_mask
+// [B,T] (empty means all valid).  The denoiser input is the upstream concat-mode tensor
 // cat([x*(1-motion_mask)+observed*motion_mask, motion_mask], -1), so the
 // stored motion_and_mask is row-major [Branches*B, T, 2D].
 //
@@ -111,8 +112,9 @@ std::expected<std::vector<float>, std::string> reduce_cfg(
 
 // Validate an x_pad_mask [batch, frames]: finite, values interpreted as valid
 // when > 0.5, and each sample's valid frames must be a contiguous prefix
-// (upstream length_to_mask semantics).  When lengths is not null it receives
-// the per-sample valid frame counts.
+// (upstream length_to_mask semantics).  A sample with zero valid frames is
+// accepted and reported with length 0, matching upstream length_to_mask.  When
+// lengths is not null it receives the per-sample valid frame counts.
 std::expected<void, std::string> validate_pad_mask(
     std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
     std::vector<std::size_t> *lengths = nullptr);

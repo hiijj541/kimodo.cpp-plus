@@ -469,7 +469,7 @@ std::expected<std::vector<float>, std::string> run_two_stage_denoiser(
     const ggml_motion_weights &weights, std::span<const float> x,
     std::span<const float> embedding, std::span<const float> timesteps,
     std::span<const float> headings, std::span<const float> mask,
-    std::size_t batch, std::size_t frames) {
+    std::size_t batch, std::size_t frames) try {
     const size_t dim=weights.motion_dim(), root_input_dim=2*dim, body_input_dim=2*dim-1;
     if (!batch || !frames || !dim || x.size()!=batch*frames*root_input_dim || mask.size()!=batch*frames)
         return std::unexpected("invalid two-stage denoiser input dimensions");
@@ -497,6 +497,8 @@ std::expected<std::vector<float>, std::string> run_two_stage_denoiser(
     std::vector<float> output(batch*frames*dim);
     for(std::size_t b=0;b<batch;++b)for(std::size_t t=0;t<frames;++t){const auto r=(b*frames+t)*5, q=(b*frames+t)*(dim-5), o=(b*frames+t)*dim;std::memcpy(output.data()+o,root->data()+r,5*sizeof(float));std::memcpy(output.data()+o+5,body->data()+q,(dim-5)*sizeof(float));}
     return output;
+} catch (const std::exception &error) {
+    return std::unexpected(error.what());
 }
 
 std::expected<std::vector<float>, std::string> run_cfg_denoiser_conditioned(
@@ -505,7 +507,7 @@ std::expected<std::vector<float>, std::string> run_cfg_denoiser_conditioned(
     std::span<const float> observed, std::span<const float> observed_mask,
     std::span<const float> timesteps, std::span<const float> headings,
     std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
-    float text_weight, float constraint_weight) {
+    float text_weight, float constraint_weight) try {
     const std::size_t dim = weights.motion_dim();
     if (!dim || !batch || !frames || motion.size() != batch*frames*dim ||
         (!embeddings.empty() && embeddings.size() != batch*4096) ||
@@ -531,6 +533,8 @@ std::expected<std::vector<float>, std::string> run_cfg_denoiser_conditioned(
                                              prepared->pad_mask, rows, frames);
     if (!prediction) return std::unexpected(prediction.error());
     return reduce_cfg(mode, *prediction, text_weight, constraint_weight, batch, frames, dim);
+} catch (const std::exception &error) {
+    return std::unexpected(error.what());
 }
 
 std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser(

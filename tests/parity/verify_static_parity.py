@@ -465,6 +465,7 @@ def section_pad_attention(checker: Checker, probe_dir: Path, reference: Upstream
             results[fields[0]] = fields[1:]
         expected_ok = {
             "valid_prefix": [4, 3],
+            "all_padding": [0],
             "full": [3, 3],
         }
         for case_name, expected_lengths in expected_ok.items():
@@ -477,12 +478,12 @@ def section_pad_attention(checker: Checker, probe_dir: Path, reference: Upstream
                 "validate_pad_mask accepts contiguous-prefix masks and reports lengths",
                 f"result={fields}",
             )
-        for case_name in ("hole", "all_padding", "non_finite"):
+        for case_name in ("hole", "non_finite"):
             fields = results.get(case_name, ["MISSING"])
             checker.ok(
                 f"pad_validation[{case_name}]",
                 fields[0] == "ERR",
-                "validate_pad_mask rejects a hole / empty sample / non-finite mask",
+                "validate_pad_mask rejects a hole / non-finite mask",
                 f"result={fields[:2]}",
             )
         # Python side: length_to_mask must produce the same masks the C++ port consumes.

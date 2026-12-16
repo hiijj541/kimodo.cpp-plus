@@ -55,20 +55,55 @@ int main(int argc, char **argv) {
             throw std::runtime_error(weights.error());
         }
         const std::string prefix = fixture_directory + "/";
+        const std::vector<float> initial_noise =
+            read_f32_vector(prefix + "sampling_initial_noise.f32");
+        const std::vector<float> text_features =
+            read_f32_vector(prefix + "text_features.f32");
+        const std::size_t frames = static_cast<std::size_t>(std::stoul(argv[3]));
+        const unsigned steps = static_cast<unsigned>(std::stoul(argv[4]));
         auto sampled = kimodo::detail::sample_motion_from_noise(
-            **weights, read_f32_vector(prefix + "sampling_initial_noise.f32"),
-            read_f32_vector(prefix + "text_features.f32"),
-            static_cast<std::size_t>(std::stoul(argv[3])),
-            static_cast<unsigned>(std::stoul(argv[4])), 2.0F, 2.0F);
+            **weights, initial_noise, text_features, frames, steps, 2.0F, 2.0F);
         if (!sampled) {
             throw std::runtime_error(sampled.error());
         }
         const std::vector<float> expected = read_f32_vector(prefix + "sampling_final_state.f32");
+        // L-025: verify the sampled extent before indexing so a size mismatch
+        // cannot read past the returned vector.
+        if (sampled->size() != expected.size()) {
+            std::fprintf(stderr, "sampler2: sampled size %zu != expected size %zu\n",
+                         sampled->size(), expected.size());
+            return 1;
+        }
         float max_difference = 0.0F;
         for (std::size_t index = 0; index < expected.size(); ++index) {
             max_difference = std::max(max_difference, std::abs(expected[index] - (*sampled)[index]));
         }
         std::printf("sampler max_abs=%g\n", max_difference);
+
+        // Multi-step regression: a longer schedule must stay deterministic,
+        // finite and the same extent as the initial noise.
+        const unsigned multi_steps = steps + 1;
+        auto multi_first = kimodo::detail::sample_motion_from_noise(
+            **weights, initial_noise, text_features, frames, multi_steps, 2.0F, 2.0F);
+        auto multi_second = kimodo::detail::sample_motion_from_noise(
+            **weights, initial_noise, text_features, frames, multi_steps, 2.0F, 2.0F);
+        if (!multi_first || !multi_second || multi_first->size() != expected.size() ||
+            multi_second->size() != expected.size()) {
+            std::fprintf(stderr, "sampler2: multi-step sampling failed or changed size\n");
+            return 1;
+        }
+        for (const float value : *multi_first) {
+            if (!std::isfinite(value)) {
+                std::fprintf(stderr, "sampler2: multi-step output contains non-finite value\n");
+                return 1;
+            }
+        }
+        if (*multi_first != *multi_second) {
+            std::fprintf(stderr, "sampler2: multi-step sampling is not deterministic\n");
+            return 1;
+        }
+        std::printf("sampler multi-step steps=%u size=%zu finite=1 deterministic=1\n",
+                    multi_steps, multi_first->size());
         return max_difference < 3.0e-3F ? 0 : 1;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());
