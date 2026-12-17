@@ -195,8 +195,10 @@ The install tree contains:
 Third-party trees (`ggml/`, `third_party/`) and test/parity binaries are not
 installed. When built with GGML, the installed static `kimodo` library keeps
 its GGML dependency out of the export (link the matching GGML libraries from
-the build tree separately where the GGML-backed entry points are used); the
-installed CLI tools are linked executables.
+the build tree separately where the GGML-backed entry points are used), and the
+installed CLI tools still need the GGML shared libraries from the build tree
+(`build/ggml/src/libggml*.so`) at runtime, for example via `LD_LIBRARY_PATH`,
+because third-party libraries are not installed.
 
 ### 3.6 Go demo build (optional)
 
