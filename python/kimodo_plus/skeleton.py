@@ -301,7 +301,17 @@ def load_stats(
             )
     elif path.suffix == ".json":
         with open(path, encoding="utf-8") as handle:
-            return stats_from_spec(json.load(handle))
+            loaded = stats_from_spec(json.load(handle))
+        if loaded is None:
+            raise FeatureFormatError(f"stats JSON {path} did not contain a statistics mapping")
+        if skeleton is not None:
+            expected = motion_dim(skeleton)
+            if int(loaded.mean.shape[0]) != expected:
+                raise FeatureFormatError(
+                    f"stats {path} has dimension {int(loaded.mean.shape[0])}, expected {expected} "
+                    "for the skeleton"
+                )
+        return loaded
     elif path.suffix == ".npz":
         with np.load(path) as data:
             if "mean" not in data or "std" not in data:

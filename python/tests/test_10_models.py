@@ -168,3 +168,16 @@ def test_ardyrep_only_directory_rejects_default_model(tmp_path, monkeypatch):
         models.resolve_artifacts("kimodo-soma-rp", search_dirs=[model_dir])
     with pytest.raises(ArtifactDiscoveryError, match="No motion-model GGUF"):
         models.resolve_artifacts(None, search_dirs=[model_dir])
+
+
+def test_registry_matches_upstream_tmr_and_ardyrep_version_format():
+    assert "tmr-soma-rp" in models.MODEL_SPECS
+    tmr = models.resolve_model("TMR-SOMA-RP-v1")
+    assert tmr.short_key == "tmr-soma-rp" and tmr.family == "TMR"
+    assert tmr.skeleton_key == "soma30"
+    assert "nvidia/TMR-SOMA-RP-v1" in [spec.repo_id for spec in models.MODEL_INFOS]
+    assert models.resolve_model("tmr").short_key == "tmr-soma-rp"
+    ardyrep = models.resolve_model("Kimodo-SOMA-RP-ArdyRep-v1.2")
+    assert ardyrep.short_key == "kimodo-soma-rp-ardyrep"
+    assert ardyrep.version == "ArdyRep-v1.2"
+    assert models._version_tuple(ardyrep.version) == (1, 2)

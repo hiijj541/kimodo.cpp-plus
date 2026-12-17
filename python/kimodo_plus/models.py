@@ -35,6 +35,11 @@ KIMODO_REPO_IDS = [
     "nvidia/Kimodo-G1-SEED-v1",
 ]
 
+# TMR models share the same repo-name grammar and skeletons (registry.py).
+TMR_REPO_IDS = [
+    "nvidia/TMR-SOMA-RP-v1",
+]
+
 DEFAULT_MODEL = "kimodo-soma-rp"
 SUPPORTED_FPS = 30.0
 
@@ -97,7 +102,7 @@ def _parse_repo_id(repo_id: str) -> ModelSpec | None:
     version = f"v{ver}"
     if variant:
         short_key = f"{short_key}-{variant.lower()}"
-        version = f"{variant}-{ver}"
+        version = f"{variant}-v{ver}"
     return ModelSpec(
         repo_id=repo_id,
         short_key=short_key,
@@ -118,7 +123,7 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 
 def _build_registry() -> tuple[list[ModelSpec], dict[str, ModelSpec], dict[str, str]]:
     infos: list[ModelSpec] = []
-    for repo_id in KIMODO_REPO_IDS:
+    for repo_id in KIMODO_REPO_IDS + TMR_REPO_IDS:
         info = _parse_repo_id(repo_id)
         if info is None:  # pragma: no cover - guarded by the literal list above
             raise ValueError(f"Registry repo ID does not match expected pattern: {repo_id}")

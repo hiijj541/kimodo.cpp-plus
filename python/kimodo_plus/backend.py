@@ -34,9 +34,11 @@ without GGUF weights or a built C++ binary.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shlex
+import string
 import shutil
 import subprocess
 import tempfile
@@ -173,7 +175,11 @@ def _describe_dir(directory: Path, max_entries: int = 12) -> str:
     return ", ".join(shown) + suffix
 
 
-def find_features_files(root: str | os.PathLike[str]) -> list[Path]:
+def find_features_files(
+    root: str | os.PathLike[str],
+    *,
+    num_samples: int | None = None,
+) -> list[Path]:
     """Find feature files in a directory (or return a single feature file path).
 
     Recognized layouts (per the documented C++ contract):
@@ -181,6 +187,11 @@ def find_features_files(root: str | os.PathLike[str]) -> list[Path]:
       - `DIR/features_00.f32`, `DIR/features_01.f32`, ... (one per sample),
       - any `*.f32` whose name contains "feature" (single sample fallback),
       - the same patterns recursively if the CLI wrote into a subdirectory.
+
+    When `num_samples` is greater than one the numbered per-sample layout wins
+    over a leftover single-sample `features.f32`; a residual single file next
+    to numbered files is reported with a warning instead of being mistaken for
+    the output of the run.
     """
     path = Path(root)
     if path.is_file():
@@ -188,8 +199,6 @@ def find_features_files(root: str | os.PathLike[str]) -> list[Path]:
     if not path.is_dir():
         raise FeatureFormatError(f"feature output path does not exist: {path}")
     single = path / "features.f32"
-    if single.is_file():
-        return [single]
     numbered = [
         item
         for item in path.glob("features_*.f32")
@@ -197,6 +206,23 @@ def find_features_files(root: str | os.PathLike[str]) -> list[Path]:
     ]
     if numbered:
         numbered.sort(key=lambda item: int(re.search(r"_(\d+)\.f32$", item.name).group(1)))  # type: ignore[union-attr]
+    is_multi_sample = num_samples is not None and int(num_samples) > 1
+    if is_multi_sample:
+        if numbered:
+            if single.is_file():
+                warnings.warn(
+                    f"ignoring residual single-sample feature file {single} in {path}: "
+                    f"{len(numbered)} numbered per-sample files were found for "
+                    f"num_samples={num_samples}",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            return numbered
+        if single.is_file():
+            return [single]
+    elif single.is_file():
+        return [single]
+    elif numbered:
         return numbered
     loose = sorted(item for item in path.glob("*.f32") if item.is_file() and "feature" in item.name.lower())
     if loose:
@@ -207,6 +233,32 @@ def find_features_files(root: str | os.PathLike[str]) -> list[Path]:
     if nested:
         return nested
     return []
+
+
+_STALE_FEATURE_OUTPUT_RE = re.compile(
+    r"^(?:features\.f32|features_\d+\.f32|meta\.json|meta_\d+\.json|meta\d+\.json|features_\d+\.json)$"
+)
+
+
+def _remove_stale_feature_outputs(features_dir: Path) -> list[Path]:
+    """Remove contract-named feature/meta files left in a reused output directory.
+
+    Only files that belong to the documented feature-output naming contract are
+    removed; unrelated user files in the directory are left untouched.
+    """
+    removed: list[Path] = []
+    try:
+        entries = list(features_dir.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if entry.is_file() and _STALE_FEATURE_OUTPUT_RE.fullmatch(entry.name):
+            try:
+                entry.unlink()
+                removed.append(entry)
+            except OSError:
+                continue
+    return removed
 
 
 def _meta_candidates(features_path: Path) -> list[Path]:
@@ -222,7 +274,6 @@ def _meta_candidates(features_path: Path) -> list[Path]:
             parent / f"{stem}.json",
         ]
     candidates.append(parent / "meta.json")
-    candidates.append(parent.parent / "meta.json")
     return candidates
 
 
@@ -364,7 +415,7 @@ def load_features_dir(
             :class:`FeatureFormatError` is raised.
     """
     root_path = Path(root)
-    files = find_features_files(root_path)
+    files = find_features_files(root_path, num_samples=num_samples)
     if not files:
         where = _describe_dir(root_path) if root_path.is_dir() else "<not a directory>"
         raise FeatureFormatError(
@@ -424,6 +475,16 @@ def load_features_dir(
             meta,
             expected_joints=expected_joints if meta.get("joints") is None else None,
         )
+        joints_for_dimension = meta.get("joints")
+        if joints_for_dimension is None and expected_joints is not None:
+            joints_for_dimension = expected_joints
+        if joints_for_dimension is not None:
+            expected_dim = 9 + 12 * int(joints_for_dimension)
+            if int(dim) != expected_dim:
+                raise FeatureFormatError(
+                    f"{features_path}: motion_dim={dim} does not match "
+                    f"9 + 12 * joints={expected_dim} (joints={joints_for_dimension})"
+                )
         if "frames" not in meta:
             meta["frames"] = frames
         if "motion_dim" not in meta:
@@ -468,7 +529,8 @@ def load_features_dir(
         raise FeatureFormatError(
             f"expected {num_samples} sample feature file(s) for num_samples={num_samples}, "
             f"found {len(samples)} under {root_path} ({[path.name for path in files]}). "
-            "The C++ CLI should write features_XX.f32 (+ meta_XX.json) per sample."
+            "A reused --cpp-output-dir can contain residual feature files from an earlier run; "
+            "use a fresh directory or remove leftover features.f32/features_XX.f32 files."
         )
     return samples
 
@@ -541,7 +603,7 @@ class GenerationRequest:
     expected_joints: int | None = None
     fps: float | None = None
     extra_args: tuple[str, ...] = ()
-    timeout: float | None = DEFAULT_TIMEOUT_SECONDS
+    timeout: float | None = None
     env: dict[str, str] = field(default_factory=dict)
     keep_output: bool = False
     workdir: str | None = None
@@ -570,33 +632,87 @@ class GenerationRequest:
                 "an embedding-only request needs a frame count: set GenerationRequest.frames "
                 "(a prompt segment provides it otherwise)"
             )
-        if self.frames is not None and int(self.frames) <= 0:
-            raise BackendContractError(f"frames must be positive; got {self.frames}")
-        if self.embedding is not None and not Path(self.embedding).is_file():
-            raise BackendContractError(f"embedding file does not exist: {self.embedding}")
+        if self.frames is not None and not (1 <= int(self.frames) <= 10000):
+            raise BackendContractError(f"frames must be in 1..10000; got {self.frames}")
+        if self.embedding is not None:
+            embedding_path = Path(self.embedding)
+            if not embedding_path.is_file():
+                raise BackendContractError(f"embedding file does not exist: {self.embedding}")
+            embedding_bytes = embedding_path.stat().st_size
+            if embedding_bytes != 4096 * 4:
+                raise BackendContractError(
+                    f"embedding file {embedding_path} must contain exactly 4096 float32 values "
+                    f"(16384 bytes); got {embedding_bytes} bytes"
+                )
+            embedding_values = np.fromfile(embedding_path, dtype="<f4")
+            if embedding_values.size != 4096 or not np.isfinite(embedding_values).all():
+                raise BackendContractError(
+                    f"embedding file {embedding_path} must contain 4096 finite float32 values"
+                )
         for text, frames in self.segments:
             if not isinstance(text, str):
                 raise BackendContractError(f"prompt segments must be (str, int) pairs; got {text!r}")
-            if int(frames) <= 0:
-                raise BackendContractError(f"prompt segment {text!r} has non-positive frame count {frames}")
-        if int(self.steps) <= 0:
-            raise BackendContractError(f"steps must be positive; got {self.steps}")
-        if int(self.num_samples) <= 0:
-            raise BackendContractError(f"num_samples must be positive; got {self.num_samples}")
-        if int(self.num_transition_frames) < 0:
+            if not (1 <= int(frames) <= 10000):
+                raise BackendContractError(
+                    f"prompt segment {text!r} has non-positive or out-of-range frame count {frames} "
+                    "(must be in 1..10000)"
+                )
+        if not (1 <= int(self.steps) <= 1000):
+            raise BackendContractError(f"steps must be in 1..1000; got {self.steps}")
+        if not (1 <= int(self.num_samples) <= 256):
+            raise BackendContractError(f"num_samples must be in 1..256; got {self.num_samples}")
+        transition_frames = int(self.num_transition_frames)
+        if not (0 <= transition_frames <= 60):
             raise BackendContractError(
-                f"num_transition_frames must be non-negative; got {self.num_transition_frames}"
+                f"num_transition_frames must be in 0..60; got {self.num_transition_frames}"
+            )
+        if len(self.segments) > 1:
+            if transition_frames < 1:
+                raise BackendContractError(
+                    f"num_transition_frames must be in 1..60 for multi-prompt runs; "
+                    f"got {self.num_transition_frames}"
+                )
+            for text, frames in self.segments:
+                segment_frames = int(frames)
+                if segment_frames < 2:
+                    raise BackendContractError(
+                        f"multi-prompt segment {text!r} frame count must be in 2..10000; got {frames}"
+                    )
+                if transition_frames >= segment_frames:
+                    raise BackendContractError(
+                        f"num_transition_frames={transition_frames} must be shorter than "
+                        f"every multi-prompt segment ({text!r} has {frames} frames)"
+                    )
+            if sum(int(frames) for _text, frames in self.segments) > 10000:
+                raise BackendContractError(
+                    "total multi-prompt frames must be in 1..10000; got "
+                    f"{sum(int(frames) for _text, frames in self.segments)}"
+                )
+        if not math.isfinite(float(self.first_heading_angle)):
+            raise BackendContractError(
+                f"first_heading_angle must be finite; got {self.first_heading_angle}"
             )
         if self.cfg_type not in (None, "nocfg", "regular", "separated"):
             raise BackendContractError(f"cfg_type must be nocfg/regular/separated; got {self.cfg_type!r}")
+        if self.cfg_type in ("regular", "separated") and self.cfg_weights is None:
+            raise BackendContractError(f"cfg_type={self.cfg_type!r} requires cfg_weights")
         if self.cfg_weights is not None:
-            if self.cfg_type in (None, "separated") and len(self.cfg_weights) != 2:
+            for weight in self.cfg_weights:
+                if not math.isfinite(float(weight)):
+                    raise BackendContractError(f"CFG weights must be finite; got {self.cfg_weights}")
+            if self.cfg_type is None:
+                if len(self.cfg_weights) not in (1, 2):
+                    raise BackendContractError(
+                        f"CFG needs one weight (regular) or two weights [text, constraint]; "
+                        f"got {self.cfg_weights}"
+                    )
+            elif self.cfg_type == "separated" and len(self.cfg_weights) != 2:
                 raise BackendContractError(
                     f"separated CFG needs two weights [text, constraint]; got {self.cfg_weights}"
                 )
-            if self.cfg_type == "regular" and len(self.cfg_weights) != 1:
+            elif self.cfg_type == "regular" and len(self.cfg_weights) != 1:
                 raise BackendContractError(f"regular CFG needs one weight; got {self.cfg_weights}")
-            if self.cfg_type == "nocfg":
+            elif self.cfg_type == "nocfg":
                 raise BackendContractError("--cfg_weight is not used with cfg_type=nocfg")
         if self.output_dir is not None and Path(self.output_dir).exists() and not Path(self.output_dir).is_dir():
             raise BackendContractError(f"output_dir exists and is not a directory: {self.output_dir}")
@@ -605,8 +721,6 @@ class GenerationRequest:
     def text_cfg(self) -> float | None:
         if not self.cfg_weights:
             return None
-        if self.cfg_type == "regular":
-            return float(self.cfg_weights[0])
         return float(self.cfg_weights[0])
 
     def constraint_cfg(self) -> float | None:
@@ -638,9 +752,9 @@ class CommandPlan:
     argv: list[str]
     style: str = "unknown"
     features_dir: Path | None = None
-    # True only when this bridge created the directory (temporary directory or
-    # explicit --cpp-output-dir).  Cleanup must never remove a user-supplied
-    # fixture directory such as the one behind --features.
+    # True only when this bridge created a temporary scratch directory.  A
+    # caller-supplied directory (--cpp-output-dir or the fixture behind
+    # --features) is never removed by cleanup.
     has_created_features_directory: bool = False
     meta_out: Path | None = None
     effective_seed: int | None = None
@@ -739,6 +853,28 @@ class BackendCapabilities:
     def supports_features_output(self) -> bool:
         return self.group_option("features_out") is not None
 
+    def _option_usage_text(self, flag: str) -> str:
+        index = self.help_text.find(flag)
+        if index < 0:
+            return ""
+        remainder = self.help_text[index + len(flag):]
+        return re.split(r"\s+--", remainder, maxsplit=1)[0]
+
+    @property
+    def is_cfg_weight_multi_token(self) -> bool:
+        """True when `--cfg-weight` is documented as a space-separated list.
+
+        CLIs built on argparse `nargs='*'` (or similar) expect
+        `--cfg-weight W W` rather than the single comma-separated token the
+        kimodo.cpp-plus CLI accepts (`--cfg-weight W[,W]`).
+        """
+        usage = self._option_usage_text("--cfg-weight").strip()
+        if not usage:
+            return False
+        if "..." in usage:
+            return True
+        return len(usage.split()) >= 2
+
     @property
     def supports_sequence(self) -> bool:
         return self.has(*OPTION_ALIASES["sequence"]) or "--sequence" in self.flags
@@ -760,7 +896,7 @@ class BackendCapabilities:
     def is_usable(self) -> bool:
         return (
             self.probed
-            and self.style in ("flags", "positional", "positional_flags")
+            and self.style in ("flags", "positional_flags")
             and self.supports_features_output
         )
 
@@ -795,8 +931,9 @@ def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def default_binary_search_dirs() -> list[Path]:
+def default_binary_search_dirs(env: Mapping[str, str] | None = None) -> list[Path]:
     """Directories searched for a C++ generation executable (order matters)."""
+    environment = os.environ if env is None else env
     dirs: list[Path] = []
 
     def add(path: Path) -> None:
@@ -807,7 +944,7 @@ def default_binary_search_dirs() -> list[Path]:
         if resolved not in dirs:
             dirs.append(resolved)
 
-    raw = os.environ.get("KIMODO_PLUS_CPP_SEARCH_DIRS")
+    raw = environment.get("KIMODO_PLUS_CPP_SEARCH_DIRS")
     if raw:
         for part in raw.split(os.pathsep):
             if part.strip():
@@ -835,13 +972,13 @@ def default_binary_search_dirs() -> list[Path]:
     return [path for path in dirs if path.is_dir()]
 
 
-def _resolve_candidate(path: str | os.PathLike[str]) -> Path | None:
+def _resolve_candidate(path: str | os.PathLike[str], *, env_path: str | None = None) -> Path | None:
     candidate = Path(path).expanduser()
     if candidate.is_file():
         return candidate
     if candidate.parent != Path(".") and not candidate.is_file():
         return None
-    found = shutil.which(str(path))
+    found = shutil.which(str(path), path=env_path)
     return Path(found) if found else None
 
 
@@ -857,7 +994,7 @@ def discover_binary(
     Resolution order:
       1. explicit `--binary` / `binary=` argument,
       2. `$KIMODO_PLUS_CPP` (path or executable name),
-      3. `$KIMODO_PLUS_CPP_DIR` + default names,
+      3. `$KIMODO_PLUS_CPP_DIR` and explicit `search_dirs` + default names,
       4. `PATH` (default binary names),
       5. build directories (`$KIMODO_PLUS_CPP_SEARCH_DIRS`, `<repo>/build*`,
          `cmake-build*`, `<cwd>/build*`, plus their `bin/`).
@@ -865,10 +1002,11 @@ def discover_binary(
     Raises :class:`BackendDiscoveryError` with every location tried on failure.
     """
     environment = os.environ if env is None else env
+    env_path = environment.get("PATH", os.environ.get("PATH", os.defpath))
     tried: list[str] = []
 
     if explicit is not None:
-        resolved = _resolve_candidate(explicit)
+        resolved = _resolve_candidate(explicit, env_path=env_path)
         if resolved is not None:
             return resolved
         raise BackendDiscoveryError(
@@ -878,7 +1016,7 @@ def discover_binary(
 
     env_binary = environment.get("KIMODO_PLUS_CPP")
     if env_binary:
-        resolved = _resolve_candidate(env_binary)
+        resolved = _resolve_candidate(env_binary, env_path=env_path)
         if resolved is not None:
             return resolved
         raise BackendDiscoveryError(
@@ -887,26 +1025,20 @@ def discover_binary(
         )
 
     env_dir = environment.get("KIMODO_PLUS_CPP_DIR")
-    dirs: list[Path] = []
+    priority_dirs: list[Path] = []
     if env_dir:
-        env_path = Path(env_dir).expanduser()
-        if not env_path.is_dir():
+        env_directory_path = Path(env_dir).expanduser()
+        if not env_directory_path.is_dir():
             raise BackendDiscoveryError(f"$KIMODO_PLUS_CPP_DIR={env_dir!r} is not a directory")
-        dirs.append(env_path)
+        priority_dirs.append(env_directory_path)
     if search_dirs:
-        dirs.extend(Path(item).expanduser() for item in search_dirs)
-    dirs.extend(default_binary_search_dirs())
-
-    for name in names:
-        found = shutil.which(name)
-        if found:
-            return Path(found)
-        tried.append(f"PATH:{name}")
+        priority_dirs.extend(Path(item).expanduser() for item in search_dirs)
 
     seen: set[Path] = set()
-    for directory in dirs:
+
+    def search_directory(directory: Path) -> Path | None:
         if directory in seen or not directory.is_dir():
-            continue
+            return None
         seen.add(directory)
         for name in names:
             for candidate in (directory / name, directory / "bin" / name):
@@ -920,7 +1052,24 @@ def discover_binary(
                     if any(token in lowered for token in ("kmd", "kimodo")) and "generate" in lowered:
                         return item
         except OSError:  # pragma: no cover
-            continue
+            return None
+        return None
+
+    for directory in priority_dirs:
+        found = search_directory(directory)
+        if found is not None:
+            return found
+
+    for name in names:
+        found = shutil.which(name, path=env_path)
+        if found:
+            return Path(found)
+        tried.append(f"PATH:{name}")
+
+    for directory in default_binary_search_dirs(environment):
+        found = search_directory(directory)
+        if found is not None:
+            return found
 
     raise BackendDiscoveryError(
         "could not find the C++ generation executable. Tried:\n  "
@@ -954,6 +1103,9 @@ class CppBackend:
         verbose: bool = False,
     ) -> None:
         self._binary = binary
+        if command_template is None:
+            environment = env if env is not None else os.environ
+            command_template = environment.get("KIMODO_PLUS_CPP_TEMPLATE") or None
         self._command_template = command_template
         self._search_dirs = list(search_dirs) if search_dirs else None
         self._extra_env = dict(env) if env else {}
@@ -1033,7 +1185,12 @@ class CppBackend:
         if caps.style == "positional_flags":
             return self._plan_positional_flags(request, caps)
         if caps.style == "positional":
-            return self._plan_positional(request, caps)
+            raise BackendContractError(
+                f"{caps.binary!r} advertises only the legacy positional kimodo.cpp CLI shape, "
+                "which cannot write --features-out features (any flag switches it into flag mode). "
+                "Rebuild kimodo.cpp-plus, pass --command-template, or use a CLI that exposes "
+                "flag-style generation options."
+            )
         raise BackendContractError(
             f"could not determine the CLI style of {caps.binary!r} from --help. "
             "Expected either a flag-style CLI advertising --features-out (plus --text/--prompt "
@@ -1068,6 +1225,15 @@ class CppBackend:
         if request.seed is not None:
             return int(request.seed)
         return int.from_bytes(os.urandom(8), "little") % (2**63)
+
+    @staticmethod
+    def _extra_args_override_request(extra_args: Sequence[str], option_groups: Sequence[str]) -> bool:
+        aliases = {alias for group in option_groups for alias in OPTION_ALIASES[group]}
+        for token in extra_args:
+            for alias in aliases:
+                if token == alias or token.startswith(alias + "="):
+                    return True
+        return False
 
     def _append_multi_prompt_args(
         self,
@@ -1108,7 +1274,8 @@ class CppBackend:
         frames_list_flag = caps.option(*OPTION_ALIASES["frames_list"])
         if frames_list_flag is None:  # pragma: no cover - guarded by supports_multi_prompt
             raise BackendContractError("multi-prompt requires a --num-frames per-segment list flag")
-        argv.extend([frames_list_flag, ",".join(str(int(value)) for value in request.num_frames)])
+        if not self._extra_args_override_request(request.extra_args, ("frames_list", "frames")):
+            argv.extend([frames_list_flag, ",".join(str(int(value)) for value in request.num_frames)])
 
     def _append_prompt_and_frames(
         self,
@@ -1135,6 +1302,8 @@ class CppBackend:
                 argv.extend([prompt_file_flag, str(prompt_file)])
             else:
                 raise caps.require_option("prompt", reason="a text prompt was passed")
+        if self._extra_args_override_request(request.extra_args, ("frames", "frames_list")):
+            return
         frames_flag = caps.require_option("frames", reason="the number of frames must be forwarded")
         argv.extend([frames_flag, ",".join(str(int(value)) for value in request.num_frames)])
 
@@ -1184,7 +1353,10 @@ class CppBackend:
                 "a CFG-type flag nor CFG weights"
             )
         if request.cfg_weights:
-            if request.cfg_type in (None, "separated"):
+            effective_cfg_type = request.cfg_type
+            if effective_cfg_type is None:
+                effective_cfg_type = "regular" if len(request.cfg_weights) == 1 else "separated"
+            if effective_cfg_type in (None, "separated"):
                 text_flag = caps.group_option("text_cfg")
                 constraint_flag = caps.group_option("constraint_cfg")
                 if text_flag is not None and constraint_flag is not None:
@@ -1197,17 +1369,40 @@ class CppBackend:
                     # The fallback flag takes ONE comma-separated token
                     # (--cfg-weight TEXT,CONSTRAINT).  Two separate argv tokens
                     # would be parsed as an unknown positional option.
-                    argv.extend(
-                        [
-                            weight_flag,
-                            f"{float(request.cfg_weights[0]):g},{float(request.cfg_weights[1]):g}",
-                        ]
-                    )
-            elif request.cfg_type == "regular":
-                weight_flag = caps.group_option("cfg_weight") or caps.group_option("text_cfg")
-                if weight_flag is None:
-                    raise BackendContractError("regular CFG requires a --cfg-weight/--text-cfg flag in the C++ CLI")
-                argv.extend([weight_flag, f"{float(request.cfg_weights[0]):g}"])
+                    if caps.is_cfg_weight_multi_token:
+                        argv.extend(
+                            [
+                                weight_flag,
+                                f"{float(request.cfg_weights[0]):g}",
+                                f"{float(request.cfg_weights[1]):g}",
+                            ]
+                        )
+                    else:
+                        argv.extend(
+                            [
+                                weight_flag,
+                                f"{float(request.cfg_weights[0]):g},{float(request.cfg_weights[1]):g}",
+                            ]
+                        )
+            elif effective_cfg_type == "regular":
+                weight_value = f"{float(request.cfg_weights[0]):g}"
+                weight_flag = caps.group_option("cfg_weight")
+                if weight_flag is not None:
+                    argv.extend([weight_flag, weight_value])
+                else:
+                    text_flag = caps.group_option("text_cfg")
+                    constraint_flag = caps.group_option("constraint_cfg")
+                    if text_flag is not None and constraint_flag is not None:
+                        argv.extend([text_flag, weight_value, constraint_flag, weight_value])
+                    elif text_flag is not None:
+                        argv.extend([text_flag, weight_value])
+                    elif constraint_flag is not None:
+                        argv.extend([constraint_flag, weight_value])
+                    else:
+                        raise BackendContractError(
+                            "regular CFG requires a --cfg-weight, --text-cfg or --constraint-cfg "
+                            "flag in the C++ CLI"
+                        )
 
         heading_flag = caps.group_option("first_heading")
         if heading_flag is not None:
@@ -1276,81 +1471,11 @@ class CppBackend:
         if seed_flag is not None:
             argv.extend([seed_flag, str(effective_seed)])
 
-        # scratch decoded output is only needed by CLIs without a features-output flag (the
-        # legacy decoded path); avoid the extra decode work when features are requested.
-        output_flag = caps.group_option("output")
-
         meta_out = self._append_feature_flags(argv, caps, features_dir, request, notes)
         argv.extend(str(item) for item in request.extra_args)
         return CommandPlan(
             argv=argv,
             style="flags",
-            features_dir=features_dir,
-            has_created_features_directory=has_created_features_directory,
-            meta_out=meta_out,
-            effective_seed=effective_seed,
-            notes=notes,
-        )
-
-    def _plan_positional(self, request: GenerationRequest, caps: BackendCapabilities) -> CommandPlan:
-        features_dir, has_created_features_directory = self._prepare_output_dir(request)
-        notes: list[str] = []
-        if request.embedding is not None:
-            raise BackendContractError(
-                "the positional kimodo.cpp CLI does not accept --embedding; use a flag-style CLI "
-                "or --command-template for embedding input"
-            )
-        if request.model_path is None:
-            raise BackendContractError(
-                "the positional kimodo.cpp CLI needs an explicit motion GGUF as first argument; "
-                "pass --model-path /path/to/motion.gguf (or --model /path/to/motion.gguf)"
-            )
-        prompt_files = self._prompt_files(request, features_dir)
-        effective_seed = self._effective_seed(request)
-        motion_path = str(request.model_path)
-        text_bundle = str(request.text_bundle) if request.text_bundle else ""
-        if not text_bundle:
-            notes.append("no text bundle given; the positional CLI may require one (pass --text-bundle)")
-        argv: list[str] = [str(self.binary), motion_path]
-        if text_bundle:
-            argv.append(text_bundle)
-        if request.is_multi_prompt:
-            if not caps.supports_sequence:
-                raise BackendContractError(
-                    f"{caps.binary} has no --sequence mode; multi-prompt generation needs it"
-                )
-            argv.extend(
-                [
-                    "--sequence",
-                    str(int(request.num_transition_frames)),
-                    str(int(request.steps)),
-                    str(effective_seed),
-                    str(features_dir),
-                ]
-            )
-            for (text, frames), prompt_file in zip(request.segments, prompt_files):
-                argv.extend([str(int(frames)), str(prompt_file)])
-        else:
-            argv.extend(
-                [
-                    str(prompt_files[0]),
-                    str(request.num_frames[0]),
-                    str(int(request.steps)),
-                    str(effective_seed),
-                    str(features_dir),
-                ]
-            )
-        if int(request.num_samples) > 1:
-            samples_flag = caps.group_option("num_samples")
-            if samples_flag is None:
-                raise BackendContractError(
-                    "positional CLI has no --num-samples flag; cannot request multiple samples"
-                )
-        meta_out = self._append_feature_flags(argv, caps, features_dir, request, notes)
-        argv.extend(str(item) for item in request.extra_args)
-        return CommandPlan(
-            argv=argv,
-            style="positional",
             features_dir=features_dir,
             has_created_features_directory=has_created_features_directory,
             meta_out=meta_out,
@@ -1414,8 +1539,31 @@ class CppBackend:
         prompt_files = self._prompt_files(request, features_dir)
         effective_seed = self._effective_seed(request)
         meta_out = features_dir / "meta.json"
+        template = self._command_template
+        if isinstance(template, str):
+            tokens = shlex.split(template)
+        else:
+            tokens = list(template or ())
+        has_binary_reference = False
+        for token in tokens:
+            try:
+                parsed_fields = [
+                    field_name for _, field_name, _, _ in string.Formatter().parse(token) if field_name
+                ]
+            except ValueError as error:
+                raise BackendContractError(f"invalid command template: {error}") from error
+            for field_name in parsed_fields:
+                root_name = field_name.split(".")[0].split("[")[0]
+                if root_name == "binary":
+                    has_binary_reference = True
+        if has_binary_reference:
+            binary_token = str(self.binary)
+        elif self._binary or self._resolved_binary:
+            binary_token = str(self.binary)
+        else:
+            binary_token = ""
         mapping = {
-            "binary": str(self.binary) if self._binary or self._resolved_binary else "",
+            "binary": binary_token,
             "model": request.model or "",
             "model_path": request.model_path or "",
             "gguf": request.model_path or "",
@@ -1443,18 +1591,19 @@ class CppBackend:
             "meta_out": str(meta_out),
             "output_dir": str(features_dir),
         }
-        template = self._command_template
-        if isinstance(template, str):
-            tokens = shlex.split(template)
-        else:
-            tokens = list(template or ())
         try:
             argv = [token.format_map(_TemplateDict(mapping)) for token in tokens]
-        except IndexError as error:  # pragma: no cover - defensive
+        except (IndexError, ValueError) as error:
             raise BackendContractError(f"invalid command template: {error}") from error
         argv = [token for token in argv if token != ""]
         if not argv:
             raise BackendContractError("command template expanded to an empty command")
+        if argv[0].startswith("-"):
+            raise BackendContractError(
+                "command template expanded to a command without an executable name: "
+                f"argv starts with {argv[0]!r}. Reference {{binary}} first or supply a literal "
+                "executable name."
+            )
         notes: list[str] = []
         if not any(str(features_dir) == token for token in argv):
             notes.append(
@@ -1478,16 +1627,19 @@ class CppBackend:
         """Run the C++ CLI and load the emitted features/meta."""
         request.validate()
         plan = self.plan(request)
+        if plan.features_dir is not None:
+            _remove_stale_feature_outputs(plan.features_dir)
         env = self._child_env(request)
         started = time.time()
         if self._verbose:
             print(f"[kimodo_plus] backend command: {plan.shell()}")
+        effective_timeout = request.timeout if request.timeout is not None else self._timeout
         try:
             completed = self._runner(
                 plan.argv,
                 capture_output=True,
                 text=True,
-                timeout=request.timeout if request.timeout is not None else self._timeout,
+                timeout=effective_timeout,
                 env=env,
                 cwd=request.workdir,
             )
@@ -1497,7 +1649,7 @@ class CppBackend:
             ) from error
         except subprocess.TimeoutExpired as error:
             raise BackendExecutionError(
-                f"generation timed out after {request.timeout or self._timeout}s: {plan.shell()}"
+                f"generation timed out after {effective_timeout}s: {plan.shell()}"
             ) from error
         except OSError as error:  # pragma: no cover - permission problems
             raise BackendExecutionError(f"could not execute {plan.argv[0]!r}: {error}") from error
@@ -1637,39 +1789,54 @@ def create_backend(
     search_dirs: Sequence[str | os.PathLike[str]] | None = None,
     env: Mapping[str, str] | None = None,
     expected_skeleton: str | None = None,
+    timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
     verbose: bool = False,
 ) -> CppBackend | MockBackend:
     """Build a backend from CLI options / environment.
 
     `kind`:
       - `auto` (default): `--features DIR` -> :class:`MockBackend`; else the C++ backend.
-      - `cpp`: always the C++ subprocess backend.
+      - `cpp`: always the C++ subprocess backend (cannot be combined with features).
       - `mock`/`features`: replay a features fixture (requires `features`).
+
+    `$KIMODO_PLUS_FEATURES` supplies a fixture directory for any kind and
+    `$KIMODO_PLUS_CPP_TEMPLATE` supplies a default command template when
+    `command_template` is not passed explicitly.
     """
     environment = os.environ if env is None else env
     resolved_kind = (kind or "auto").strip().lower()
+    if command_template is None:
+        command_template = environment.get("KIMODO_PLUS_CPP_TEMPLATE") or None
+    if features is None:
+        features = environment.get("KIMODO_PLUS_FEATURES") or None
     if resolved_kind == "auto":
-        if features is None:
-            features = environment.get("KIMODO_PLUS_FEATURES")
-        resolved_kind = "mock" if features else environment.get("KIMODO_PLUS_BACKEND", "cpp").strip().lower() or "cpp"
+        resolved_kind = (
+            "mock" if features else environment.get("KIMODO_PLUS_BACKEND", "cpp").strip().lower() or "cpp"
+        )
         if resolved_kind in ("mock", "features") and not features:
             raise BackendContractError(
                 "mock/features backend selected but no --features DIR was provided "
                 "(or $KIMODO_PLUS_FEATURES)"
             )
+    if resolved_kind == "cpp":
+        if features is not None:
+            raise BackendContractError(
+                "the cpp backend cannot be combined with --features / $KIMODO_PLUS_FEATURES; "
+                "omit one or use --backend auto/mock to replay a precomputed features fixture"
+            )
+        return CppBackend(
+            binary,
+            command_template=command_template,
+            search_dirs=search_dirs,
+            env=env,
+            timeout=timeout,
+            verbose=verbose,
+        )
     if resolved_kind in ("mock", "features"):
         if not features:
             raise BackendContractError("the mock/features backend needs --features DIR with features.f32/meta.json")
         return MockBackend(fixture_dir=features, expected_skeleton=expected_skeleton)
-    if resolved_kind != "cpp":
-        raise BackendContractError(f"unknown backend {kind!r}; expected auto/cpp/mock/features")
-    return CppBackend(
-        binary,
-        command_template=command_template,
-        search_dirs=search_dirs,
-        env=env,
-        verbose=verbose,
-    )
+    raise BackendContractError(f"unknown backend {kind!r}; expected auto/cpp/mock/features")
 
 
 __all__ = [

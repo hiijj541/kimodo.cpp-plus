@@ -25,6 +25,15 @@ REPO_ROOT = PYTHON_DIR.parent
 
 EXPECTED_SKELETONS = {"smplx22": 22, "somaskel30": 30, "g1skel34": 34, "somaskel77": 77}
 
+try:
+    import bvhio  # noqa: F401
+
+    HAVE_BVHIO = True
+except Exception:  # noqa: BLE001
+    HAVE_BVHIO = False
+
+requires_bvhio = pytest.mark.skipif(not HAVE_BVHIO, reason="optional dependency bvhio is not installed")
+
 
 def npz_to_torch(path):
     """Load every array of a Kimodo demo .npz as torch tensors."""

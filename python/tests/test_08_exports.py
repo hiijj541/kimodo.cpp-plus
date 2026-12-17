@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import torch
 
-from conftest import load_demo_motion, max_abs_diff
+from conftest import HAVE_BVHIO, load_demo_motion, max_abs_diff, requires_bvhio
 from kimodo.exports import (
     AMASSConverter,
     MujocoQposConverter,
@@ -37,16 +37,6 @@ from kimodo.exports import (
 )
 from kimodo.geometry import axis_angle_to_matrix
 from kimodo.skeleton import build_skeleton
-
-try:
-    import bvhio  # noqa: F401
-
-    HAVE_BVHIO = True
-except Exception:  # noqa: BLE001
-    HAVE_BVHIO = False
-
-requires_bvhio = pytest.mark.skipif(not HAVE_BVHIO, reason="optional dependency bvhio is not installed")
-
 
 def _synthetic_smplx_motion(sk22, num_frames=40, seed=0):
     g = torch.Generator().manual_seed(seed)

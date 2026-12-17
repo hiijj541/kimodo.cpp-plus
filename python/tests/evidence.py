@@ -92,9 +92,14 @@ def main(tmpdir):
     line("")
     line("[5] Exports")
     kp = Path(tmpdir) / "kimodo.npz"
-    save_kimodo_npz(str(kp), complete_motion_dict(local, root, skeleton, 30.0))
+    npz_payload = complete_motion_dict(local, root, skeleton, 30.0)
+    _, _, posed_joints_norootpos = skeleton.fk(local, root)
+    npz_payload["posed_joints_norootpos"] = posed_joints_norootpos
+    assert len(npz_payload) == 8, sorted(npz_payload)
+    save_kimodo_npz(str(kp), npz_payload)
     loaded, num_joints = load_motion_file(str(kp))
-    line("    Kimodo NPZ reload: J =", num_joints, " local max|d| =", max_abs_diff(loaded["local_rot_mats"], local))
+    assert "posed_joints_norootpos" in loaded and len(loaded) == 8, sorted(loaded)
+    line("    Kimodo NPZ reload: J =", num_joints, " keys =", len(loaded), " local max|d| =", max_abs_diff(loaded["local_rot_mats"], local))
     try:
         bp = Path(tmpdir) / "motion.bvh"
         save_motion_bvh(str(bp), local, root, skeleton=skeleton, fps=30.0, standard_tpose=True)

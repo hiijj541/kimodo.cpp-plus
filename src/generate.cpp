@@ -38,6 +38,38 @@ void write_f32(const std::filesystem::path &path, const std::vector<float> &valu
     if (!out) throw std::runtime_error("cannot write " + path.string());
 }
 
+bool is_contract_feature_output_name(const std::string &name) {
+    if (name == "features.f32" || name == "meta.json") return true;
+    const auto is_numbered = [&](const std::string &prefix, const std::string &suffix) {
+        if (name.size() <= prefix.size() + suffix.size()) return false;
+        if (name.compare(0, prefix.size(), prefix) != 0) return false;
+        if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+        for (std::size_t index = prefix.size(); index < name.size() - suffix.size(); ++index)
+            if (!std::isdigit(static_cast<unsigned char>(name[index]))) return false;
+        return true;
+    };
+    return is_numbered("features_", ".f32") || is_numbered("meta_", ".json") ||
+           is_numbered("meta", ".json") || is_numbered("features_", ".json");
+}
+
+// Remove stale contract-named feature/meta files from a reused output directory
+// before writing a new run; unrelated files are left untouched (M-15).
+void remove_stale_feature_outputs(const std::filesystem::path &directory) {
+    std::error_code error;
+    if (!std::filesystem::is_directory(directory, error)) return;
+    std::filesystem::directory_iterator iterator(directory, error);
+    const std::filesystem::directory_iterator end;
+    while (!error && iterator != end) {
+        const auto entry = *iterator;
+        iterator.increment(error);
+        std::error_code type_error;
+        if (!entry.is_regular_file(type_error)) continue;
+        if (!is_contract_feature_output_name(entry.path().filename().string())) continue;
+        std::error_code remove_error;
+        std::filesystem::remove(entry.path(), remove_error);
+    }
+}
+
 void write_text(const std::filesystem::path &path, const std::string &text) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) throw std::runtime_error("cannot open " + path.string());
@@ -523,6 +555,7 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
     }
     if (!options.features_out.empty()) {
         std::filesystem::create_directories(options.features_out);
+        remove_stale_feature_outputs(options.features_out);
         const bool multi = features.num_samples > 1;
         for (unsigned sample = 0; sample < features.num_samples; ++sample) {
             auto slice = kimodo::motion_features_sample(features, sample);
@@ -678,6 +711,7 @@ void run_flag_mode(int argc, char **argv) {
     }
     if (!options.features_out.empty()) {
         std::filesystem::create_directories(options.features_out);
+        remove_stale_feature_outputs(options.features_out);
         const bool multi = features.num_samples > 1;
         for (unsigned sample = 0; sample < features.num_samples; ++sample) {
             auto slice = kimodo::motion_features_sample(features, sample);

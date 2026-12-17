@@ -114,3 +114,55 @@ def test_skeleton_assets_build_all_skeletons(skeleton_assets_root):
         assert torch.isfinite(skeleton.neutral_joints).all()
         assert skeleton.left_foot_joint_idx and skeleton.right_foot_joint_idx
         assert len(skeleton.hip_joint_idx) == 2
+
+
+def test_asset_helpers_do_not_check_existence(monkeypatch, tmp_path):
+    from kimodo import assets
+
+    missing = tmp_path / "missing-assets"
+    monkeypatch.setattr(assets, "SKELETONS_ROOT", missing / "skeletons")
+    monkeypatch.setattr(assets, "DEMO_ASSETS_ROOT", missing / "demo")
+    assert assets.skeleton_asset_path("smplx22", "beta.npy") == (
+        missing / "skeletons" / "smplx22" / "beta.npy"
+    )
+    assert assets.demo_asset_path("example") == missing / "demo" / "example"
+    with pytest.raises(FileNotFoundError, match="Kimodo asset not found"):
+        assets.require_skeleton_asset("smplx22", "beta.npy")
+    with pytest.raises(FileNotFoundError, match="KIMODO_ASSETS_DIR"):
+        assets.require_demo_asset("example")
+
+
+def test_exports_import_with_empty_assets_override_and_keep_zero_fallback(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    empty_assets = tmp_path / "empty-assets"
+    empty_assets.mkdir()
+    environment = dict(os.environ)
+    environment["KIMODO_ASSETS_DIR"] = str(empty_assets)
+    code = (
+        "import numpy as np\n"
+        "from kimodo.assets import skeleton_asset_path, require_skeleton_asset\n"
+        "assert str(skeleton_asset_path('smplx22', 'beta.npy')).startswith("
+        + repr(str(empty_assets))
+        + ")\n"
+        "try:\n"
+        "    require_skeleton_asset('smplx22', 'beta.npy')\n"
+        "except FileNotFoundError as error:\n"
+        "    assert 'KIMODO_ASSETS_DIR' in str(error)\n"
+        "else:\n"
+        "    raise AssertionError('expected missing asset error')\n"
+        "from kimodo.exports.smplx import AMASSConverter\n"
+        "from kimodo.exports.mujoco import MujocoQposConverter\n"
+        "converter = AMASSConverter(fps=30, skeleton=None)\n"
+        "assert converter.output_dict_base['betas'].shape == (16,)\n"
+        "assert np.all(converter.output_dict_base['betas'] == 0)\n"
+        "assert converter.default_frame_params['pose_hand'].shape == (90,)\n"
+        "print('ok')\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=environment, check=False
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "ok"

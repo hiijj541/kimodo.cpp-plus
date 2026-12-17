@@ -504,6 +504,25 @@ def _pseudo_model_name(skeleton_key: str) -> str:
     return models.model_name_for_skeleton(skeleton_key)
 
 
+def _is_same_file_path(first: str | os.PathLike[str], second: str | os.PathLike[str]) -> bool:
+    first_path = Path(first).expanduser()
+    second_path = Path(second).expanduser()
+    try:
+        if first_path.exists() and second_path.exists():
+            return os.path.samefile(first_path, second_path)
+    except OSError:
+        pass
+    try:
+        return first_path.resolve(strict=False) == second_path.resolve(strict=False)
+    except OSError:
+        return first_path.absolute() == second_path.absolute()
+
+
+def _skeleton_choice_flags(skeleton_key: str) -> dict[str, bool]:
+    canonical = skel.canonical_skeleton_key(skeleton_key)
+    return {"is_g1": canonical == "g1skel34", "is_smplx": canonical == "smplx22"}
+
+
 def _fixture_skeleton(backend: Any) -> str | None:
     if isinstance(backend, backend_mod.MockBackend) and backend.samples:
         try:
@@ -521,7 +540,7 @@ def resolve_model_choice(args: argparse.Namespace, backend: Any) -> ModelChoice:
     default_model_unmodified = model_arg == DEFAULT_MODEL
 
     if model_arg and str(model_arg).lower().endswith(".gguf"):
-        if model_path_arg is not None and Path(model_path_arg).expanduser() != Path(model_arg).expanduser():
+        if model_path_arg is not None and not _is_same_file_path(model_path_arg, model_arg):
             raise BridgeError(
                 f"--model {model_arg!r} looks like a GGUF path but --model-path {model_path_arg!r} "
                 "was also given and differs; pass only one of them"
@@ -534,6 +553,7 @@ def resolve_model_choice(args: argparse.Namespace, backend: Any) -> ModelChoice:
             skeleton_key=skeleton_key,
             source="path",
             model_path=model_arg,
+            **_skeleton_choice_flags(skeleton_key),
         )
 
     if model_path_arg is not None:
@@ -572,6 +592,7 @@ def resolve_model_choice(args: argparse.Namespace, backend: Any) -> ModelChoice:
             spec=spec,
             source="path",
             model_path=model_path_arg,
+            **_skeleton_choice_flags(skeleton_key),
         )
 
     if fixture_key is not None:
@@ -583,6 +604,7 @@ def resolve_model_choice(args: argparse.Namespace, backend: Any) -> ModelChoice:
                 skeleton_key=fixture_key,
                 fps=skel.fps_from_meta(backend.samples[0].meta),
                 source="features",
+                **_skeleton_choice_flags(fixture_key),
             )
         spec = models.resolve_model(model_arg)
         if spec.skeleton_key != fixture_key:
@@ -597,6 +619,7 @@ def resolve_model_choice(args: argparse.Namespace, backend: Any) -> ModelChoice:
             fps=skel.fps_from_meta(backend.samples[0].meta),
             spec=spec,
             source="features",
+            **_skeleton_choice_flags(fixture_key),
         )
 
     spec = models.resolve_model(model_arg)
@@ -606,24 +629,21 @@ def resolve_model_choice(args: argparse.Namespace, backend: Any) -> ModelChoice:
         skeleton_key=spec.skeleton_key,
         spec=spec,
         source="registry",
-        is_g1=spec.is_g1,
-        is_smplx=spec.is_smplx,
+        **_skeleton_choice_flags(spec.skeleton_key),
     )
 
 
 def _resolve_backend(args: argparse.Namespace, skeleton_key: str | None = None):
-    features = args.features or os.environ.get("KIMODO_PLUS_FEATURES")
-    if args.dry_run and features is None:
-        # Dry-run only needs the binary contract; a features fixture is unnecessary.
-        pass
-    return backend_mod.create_backend(
-        args.backend,
-        binary=args.binary,
-        command_template=args.command_template,
-        features=features,
-        expected_skeleton=skeleton_key,
-        verbose=args.verbose,
-    )
+    backend_kwargs: Dict[str, Any] = {
+        "binary": args.binary,
+        "command_template": args.command_template,
+        "features": args.features,
+        "expected_skeleton": skeleton_key,
+        "verbose": args.verbose,
+    }
+    if args.timeout is not None:
+        backend_kwargs["timeout"] = args.timeout
+    return backend_mod.create_backend(args.backend, **backend_kwargs)
 
 
 def _resolve_artifacts(
@@ -797,7 +817,11 @@ def _run(args: argparse.Namespace) -> int:
         # the C++ executable is missing; capabilities are cached for the later steps.
         backend.capabilities()
     choice = resolve_model_choice(args, backend)
-    fps = float(args.fps) if args.fps is not None else float(choice.fps or DEFAULT_FPS)
+    explicit_fps = float(args.fps) if args.fps is not None else None
+    # Planning fps converts --duration seconds to frames; processing fps stays
+    # per-sample meta.json unless --fps explicitly overrides it (L-069).
+    fps = explicit_fps if explicit_fps is not None else float(choice.fps or DEFAULT_FPS)
+    dry_run = bool(args.dry_run)
     session_skeleton = skel.build_skeleton_for(choice.skeleton_key)
 
     # 2. generation inputs (upstream semantics) ----------------------------------------
@@ -853,7 +877,7 @@ def _run(args: argparse.Namespace) -> int:
         else:
             print(f"Using CFG: cfg_type={ct!r}")
     use_postprocess = resolve_postprocess(choice.resolved_model, args.no_postprocess)
-    if use_postprocess and not motion.postprocess_available():
+    if use_postprocess and not dry_run and not motion.postprocess_available():
         raise BridgeError(
             "motion post-processing is enabled by default for this model but the optional "
             "'motion_correction' extension is not importable. Install it with "
@@ -864,7 +888,6 @@ def _run(args: argparse.Namespace) -> int:
         print(f"Feature frame rate: {fps:g} fps; skeleton: {choice.skeleton_key} ({session_skeleton.nbjoints} joints)")
 
     # 6. resolve model artifacts / build the request ------------------------------------
-    dry_run = bool(args.dry_run)
     model_path: str | None = None
     text_bundle: str | None = None
     if not isinstance(backend, backend_mod.MockBackend):
@@ -911,7 +934,12 @@ def _run(args: argparse.Namespace) -> int:
     print(f"Generating with {len(request.segments)} prompt segment(s), {request.num_samples} sample(s), "
           f"{int(request.steps)} diffusion steps...")
     result = backend.generate(request)
-    eprint = getattr(sys, "stderr", None)
+    if (
+        args.keep_cpp_output
+        and isinstance(backend, backend_mod.CppBackend)
+        and result.features_dir is not None
+    ):
+        print(f"Kept C++ backend output in {result.features_dir}")
     if verbose or result.stdout.strip():
         if verbose and result.stdout.strip():
             print(result.stdout.strip()[-4000:])
@@ -930,7 +958,7 @@ def _run(args: argparse.Namespace) -> int:
         postprocess=use_postprocess,
         contact_threshold=float(args.contact_threshold),
         root_margin=float(args.root_margin),
-        fps=fps,
+        fps=explicit_fps,
     )
     if verbose:
         for index, item in enumerate(outputs):

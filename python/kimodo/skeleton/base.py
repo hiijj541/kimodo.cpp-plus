@@ -7,7 +7,7 @@ from typing import Optional
 
 import torch
 
-from kimodo.assets import skeleton_asset_path
+from kimodo.assets import require_skeleton_asset
 
 from .kinematics import fk
 from .transforms import (
@@ -61,7 +61,7 @@ class SkeletonBase(torch.nn.Module):
         if folder is None:
             # Take the skeleton asset folder of the repo from the name
             # in case we don't override it
-            folder = str(skeleton_asset_path(self.name))
+            folder = str(require_skeleton_asset(self.name))
 
         self.folder = folder
 

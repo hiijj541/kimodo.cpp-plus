@@ -311,11 +311,11 @@ kmd-generate /models/kimodo-smplx-rp-v1-f32.gguf - \
 | text bundle (positional) | `TEXT_BUNDLE` | `--text-bundle` / discovery; `-` when `--embedding` is used |
 | prompt | `--text STRING` (preferred) or `--prompt FILE` | inline text is passed via `--text`; falls back to a written prompt file + `--prompt` |
 | embedding | `--embedding FILE` | precomputed 4096-float f32 embedding; no text encoder needed |
-| frames | `--frames N` / `--num-frames N[,N...]` | `--frames` for one shared length; per-sample lists via template/`extra_args` |
+| frames | `--frames N` / `--num-frames N[,N...]` | `--frames` for one shared length; when `extra_args` already contains a frames flag (e.g. `--backend-arg='--num-frames 8,10'`) the bridge omits its own `--frames` |
 | samples | `--num-samples N` | forwarded for `num_samples > 1` |
 | steps / seed | `--steps N` / `--seed N` | forwarded (a random seed is drawn and printed when `--seed` is omitted) |
 | CFG type | `--cfg-type nocfg\|regular\|separated` | forwarded |
-| CFG weights | `--text-cfg W` + `--constraint-cfg W` (preferred) or `--cfg-weight W[,W]` | separated -> text/constraint pair (verified); regular -> single weight |
+| CFG weights | `--text-cfg W` + `--constraint-cfg W` (preferred) or `--cfg-weight W[,W]` | separated -> text/constraint pair (verified); regular -> one weight (via `--cfg-weight` when available, else matching `--text-cfg`/`--constraint-cfg` pair); a `--cfg-weight` documented as a space-separated list gets two separate tokens |
 | constraints | `--constraints FILE` | forwarded (C++ builds the normalized observed/mask internally) |
 | first heading | `--first-heading-angle RAD` | forwarded (always, including 0) |
 | feature output | `--features-out DIR` | required; writes `features.f32` / `features_XX.f32` + `meta*.json` |
@@ -352,16 +352,18 @@ optionally, `--text-bundle`; the bridge then passes everything as flags. Also ac
 `--meta-out FILE`. An alias table (`kimodo_plus.backend.OPTION_ALIASES`) covers common
 spellings (`--features_out`, `--num_frames`, `--cfg_type`, `--first_heading_angle`, ...).
 
-### 6.4 Style B — legacy positional CLI extended with `--features-out`
+### 6.4 Style B — legacy positional CLI (rejected)
 
 ```text
 kmd-generate MOTION.gguf TEXT_BUNDLE PROMPT.txt FRAMES STEPS SEED OUTPUT_DIR \
-  [--sequence TRANSITION STEPS SEED OUTPUT_DIR FRAME PROMPT.txt ...] [--features-out DIR]
+  [--sequence TRANSITION STEPS SEED OUTPUT_DIR FRAME PROMPT.txt ...]
 ```
 
-The bridge writes prompt files into its scratch directory, passes the legacy positional
-arguments, then appends the feature/meta/constraints/CFG/heading flags that `--help`
-advertises. Multi-prompt uses the legacy `--sequence` mode.
+The legacy positional form cannot emit `--features-out`: on the real `kmd-generate` any
+`--` flag switches the parser into flag mode, so positional arguments mixed with
+`--features-out` are not usable. The bridge still recognizes the help shape but rejects
+it with a `BackendContractError`; use the hybrid style above, a flag-style CLI, or
+`--command-template`.
 
 ### 6.5 Custom CLI via command template
 
@@ -374,6 +376,12 @@ Placeholders: `{binary} {model} {model_path} {gguf} {text_bundle} {prompt} {text
 {prompt_file} {frames} {frames_csv} {steps} {seed} {effective_seed} {constraints} {cfg_type}
 {cfg_weight} {text_cfg} {constraint_cfg} {first_heading_angle} {num_samples}
 {num_transition_frames} {embedding} {features_out} {meta_out} {output_dir}`.
+
+When a template references `{binary}`, the binary is discovered through the normal
+`--binary` / `$KIMODO_PLUS_CPP` / `$KIMODO_PLUS_CPP_DIR` / `PATH` / build-dir order.
+`$KIMODO_PLUS_CPP_TEMPLATE` supplies a default template when `--command-template` is not
+given. A template that expands to an empty argv or to a first token starting with `-` is
+rejected before execution (including in `--dry-run`).
 
 ### 6.6 T11 binding checklist (real binary + weights)
 
@@ -503,8 +511,8 @@ for the C++ text encoder.
   forwards the request; it does **not** re-implement upstream transition assembly in
   Python. Residual gap: per-segment post-processing (upstream post-processes each segment
   during multi-prompt) is not reproduced -- the bridge post-processes the stitched
-  sequence once. Legacy positional / `--sequence` auto-detection is kept for older
-  binaries.
+  sequence once and emits a `UserWarning` about that limitation. The legacy positional
+  shape is detected but rejected because it cannot write `--features-out`.
 - `--num_samples` is forwarded for multi-prompt runs: upstream passes it to
   `_multiprompt`, where it is the independent sample batch size (one stitched sequence
   per sample; only the single-prompt branch replaces it with `len(prompts)`). The bridge
@@ -566,7 +574,7 @@ Bridge tests (this task):
 
 | file | coverage |
 |---|---|
-| `python/tests/test_10_backend.py` | features/meta IO + validation, binary discovery (explicit/env/dir/PATH), `--help` capability probing for all three CLI styles (incl. the real T8 hybrid help), fake C++ binaries end-to-end (flag style, legacy positional + `--sequence`, hybrid positional+flags incl. embedding/`-` sentinel and multi-sample, command template), failure/no-output/missing-flag paths, MockBackend, request validation |
+| `python/tests/test_10_backend.py` | features/meta IO + validation, binary discovery (explicit/env/dir/PATH), `--help` capability probing (incl. the real T8 hybrid help), fake C++ binaries end-to-end (flag style, hybrid positional+flags incl. embedding/`-` sentinel and multi-sample, command template), legacy positional rejection, failure/no-output/missing-flag paths, MockBackend, request validation |
 | `python/tests/test_10_pipeline.py` | encode->inverse round-trip on real demo motions (unnormalized + normalized), stats loading, SOMA EE/fullbody post-processing, G1 post-processing, 30->77 expansion (incl. 4->6 foot contacts), NPZ reload equality, BVH parse-back, G1 CSV round-trip, AMASS round-trip, format/naming rules, MockBackend end-to-end |
 | `python/tests/test_10_generate_cli.py` | upstream parameter surface/defaults (C1-C15), CFG resolution matrix, postprocess default rule, meta/input_folder handling, full CLI runs via `--features` (SOMA/G1/multi-prompt/multi-sample), dry-run, error paths |
 | `python/tests/test_10_convert_cli.py` | argparse surface identical to upstream `motion_convert`, delegation kwargs, NPZ->BVH->NPZ end-to-end, error return code |

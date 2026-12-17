@@ -311,7 +311,7 @@ def test_discover_binary_explicit_and_env(tmp_path, monkeypatch):
 
 
 def test_discover_binary_missing_raises(monkeypatch):
-    monkeypatch.setattr(be, "default_binary_search_dirs", lambda: [])
+    monkeypatch.setattr(be, "default_binary_search_dirs", lambda env=None: [])
     for variable in ("KIMODO_PLUS_CPP", "KIMODO_PLUS_CPP_DIR"):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("PATH", "/nonexistent-bin-dir")
@@ -414,25 +414,15 @@ def test_cpp_backend_num_samples_files(tmp_path):
     assert [sample.features.shape for sample in result.samples] == [(12, 369), (12, 369)]
 
 
-def test_cpp_backend_positional_style(tmp_path, monkeypatch):
+def test_cpp_backend_positional_style_rejected(tmp_path):
     fake = _fake_positional_binary(tmp_path)
-    log = tmp_path / "argv.json"
-    monkeypatch.setenv("FAKE_ARGV_LOG", str(log))
     backend = be.CppBackend(fake)
     caps = backend.capabilities()
     assert caps.style == "positional"
+    assert caps.is_usable is False
     request = _request(model_path="motion.gguf", text_bundle="text.gguf", cfg_type=None, cfg_weights=None)
-    result = backend.generate(request)
-    assert result.samples[0].features.shape == (12, 369)
-    assert result.samples[0].meta["prompt"] == "A person walks forward."
-    argv = json.loads(log.read_text())
-    assert argv[0] == "motion.gguf"
-    assert argv[1] == "text.gguf"
-    assert argv[2].endswith("prompt.txt")
-    assert argv[3] == "12"
-    assert argv[4] == "7"
-    assert argv[5] == "11"
-    assert "--features-out" in argv
+    with pytest.raises(BackendContractError, match="legacy positional"):
+        backend.generate(request)
 
 
 def test_cpp_backend_missing_features_flag_raises(tmp_path):
@@ -481,10 +471,8 @@ def test_cpp_backend_multi_prompt_rejected_for_flag_style(tmp_path):
         backend.build_command(request)
 
 
-def test_cpp_backend_positional_sequence_mode(tmp_path, monkeypatch):
+def test_cpp_backend_positional_sequence_mode_rejected(tmp_path):
     fake = _fake_positional_binary(tmp_path)
-    log = tmp_path / "argv.json"
-    monkeypatch.setenv("FAKE_ARGV_LOG", str(log))
     backend = be.CppBackend(fake)
     request = _request(
         segments=(("walk.", 10), ("jump.", 10)),
@@ -493,9 +481,8 @@ def test_cpp_backend_positional_sequence_mode(tmp_path, monkeypatch):
         cfg_type=None,
         cfg_weights=None,
     )
-    plan = backend.plan(request)
-    assert "--sequence" in plan.argv
-    assert plan.argv[plan.argv.index("--sequence") + 1] == "5"
+    with pytest.raises(BackendContractError, match="legacy positional"):
+        backend.plan(request)
 
 
 # --------------------------------------------------------------------------------------
@@ -808,3 +795,354 @@ def test_cpp_backend_positional_flags_errors(tmp_path):
     with pytest.raises(BackendContractError, match="second positional argument"):
         backend.build_command(_request(segments=(("walk.", 12),), model_path="motion.gguf", text_bundle=None))
 
+
+
+# --------------------------------------------------------------------------------------
+# audit regression tests: M-15..M-19, L-061..L-064, L-066, L-068, L-070, L-072, L-073,
+# L-075, L-076
+# --------------------------------------------------------------------------------------
+
+
+def test_find_features_files_multi_prefers_numbered_and_warns_residual(tmp_path):
+    directory = tmp_path / "mixed"
+    directory.mkdir()
+    (directory / "features.f32").write_bytes(b"\x00" * 16)
+    for index in (0, 1):
+        (directory / f"features_{index:02d}.f32").write_bytes(b"\x00" * 16)
+    with pytest.warns(UserWarning, match="residual single-sample"):
+        found = be.find_features_files(directory, num_samples=2)
+    assert [path.name for path in found] == ["features_00.f32", "features_01.f32"]
+    assert be.find_features_files(directory, num_samples=1) == [directory / "features.f32"]
+
+
+def test_load_features_dir_reports_residual_output_directory(tmp_path):
+    fixture = _fixture(tmp_path, frames=7, num_samples=1)
+    with pytest.raises(FeatureFormatError, match="reused --cpp-output-dir") as info:
+        be.load_features_dir(fixture, num_samples=2)
+    assert "C++ CLI should write" not in str(info.value)
+
+
+def test_cpp_backend_reused_output_directory_cleans_stale_feature_files(tmp_path):
+    fake = _fake_flag_binary(tmp_path)
+    output_dir = tmp_path / "reuse"
+    backend = be.CppBackend(fake)
+    first = backend.generate(
+        _request(
+            model_path="motion.gguf",
+            text_bundle="text.gguf",
+            num_samples=1,
+            output_dir=str(output_dir),
+            keep_output=True,
+        )
+    )
+    assert len(first.samples) == 1
+    assert (output_dir / "features.f32").is_file()
+    unrelated = output_dir / "user_note.txt"
+    unrelated.write_text("keep", encoding="utf-8")
+    (output_dir / "features_99.f32").write_bytes(b"\x00" * 8)
+    (output_dir / "meta_99.json").write_text("{}", encoding="utf-8")
+    second = backend.generate(
+        _request(
+            model_path="motion.gguf",
+            text_bundle="text.gguf",
+            num_samples=2,
+            output_dir=str(output_dir),
+            keep_output=True,
+        )
+    )
+    assert len(second.samples) == 2
+    assert [sample.features.shape for sample in second.samples] == [(12, 369), (12, 369)]
+    assert not (output_dir / "features.f32").exists()
+    assert not (output_dir / "features_99.f32").exists()
+    assert not (output_dir / "meta_99.json").exists()
+    assert unrelated.is_file()
+
+
+def test_template_binary_placeholder_resolved_from_env(tmp_path):
+    fake = _fake_template_binary(tmp_path)
+    template = "{binary} --write-features {features_out} --my-frames {frames}"
+    backend = be.CppBackend(None, command_template=template, env={"KIMODO_PLUS_CPP": str(fake)})
+    plan = backend.plan(_request())
+    assert plan.argv[0] == str(fake)
+    result = backend.generate(_request())
+    assert result.samples[0].features.shape == (12, 369)
+
+
+def test_template_without_executable_name_is_rejected(tmp_path):
+    fake = _fake_template_binary(tmp_path)
+    backend = be.CppBackend(fake, command_template="--write-features {features_out} --my-frames {frames}")
+    with pytest.raises(BackendContractError, match="without an executable name"):
+        backend.plan(_request())
+
+
+def test_cpp_backend_timeout_uses_backend_default_and_request_override(tmp_path):
+    fake = _fake_flag_binary(tmp_path)
+    recorded = []
+    real_run = __import__("subprocess").run
+
+    def recording_runner(argv, **kwargs):
+        recorded.append(kwargs.get("timeout"))
+        return real_run(argv, **kwargs)
+
+    backend = be.CppBackend(fake, timeout=7, runner=recording_runner)
+    default_request = _request(model_path="motion.gguf", text_bundle="text.gguf")
+    assert default_request.timeout is None
+    backend.generate(default_request)
+    assert recorded[0] == 60  # --help probe
+    assert recorded[-1] == 7
+    backend.generate(
+        _request(model_path="motion.gguf", text_bundle="text.gguf", timeout=3)
+    )
+    assert recorded[-1] == 3
+
+
+def test_cpp_backend_timeout_error_reports_resolved_timeout(tmp_path):
+    fake = _fake_flag_binary(tmp_path)
+    real_run = __import__("subprocess").run
+
+    def timeout_runner(argv, **kwargs):
+        if "--help" in argv:
+            return real_run(argv, **kwargs)
+        raise __import__("subprocess").TimeoutExpired(argv, kwargs.get("timeout"))
+
+    backend = be.CppBackend(fake, timeout=7, runner=timeout_runner)
+    with pytest.raises(BackendExecutionError, match="timed out after 7"):
+        backend.generate(_request(model_path="motion.gguf", text_bundle="text.gguf"))
+    backend = be.CppBackend(fake, timeout=7, runner=timeout_runner)
+    with pytest.raises(BackendExecutionError, match="timed out after 3"):
+        backend.generate(
+            _request(model_path="motion.gguf", text_bundle="text.gguf", timeout=3)
+        )
+
+
+def test_create_backend_forwards_timeout(tmp_path):
+    fake = _fake_flag_binary(tmp_path)
+    backend = be.create_backend("cpp", binary=fake, timeout=9)
+    assert isinstance(backend, be.CppBackend) and backend._timeout == 9
+
+
+def test_discover_binary_dir_before_path_and_uses_environment(tmp_path):
+    path_dir = tmp_path / "path-bin"
+    environment_dir = tmp_path / "env-bin"
+    for directory in (path_dir, environment_dir):
+        directory.mkdir()
+        script = directory / "kmd-generate"
+        script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+    environment = {"PATH": str(path_dir), "KIMODO_PLUS_CPP_DIR": str(environment_dir)}
+    assert be.discover_binary(env=environment) == environment_dir / "kmd-generate"
+    assert be.discover_binary(env={"PATH": str(path_dir)}) == path_dir / "kmd-generate"
+
+
+def test_default_binary_search_dirs_accepts_injected_environment(tmp_path, monkeypatch):
+    injected = tmp_path / "injected"
+    injected.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setenv("KIMODO_PLUS_CPP_SEARCH_DIRS", str(other))
+    dirs = be.default_binary_search_dirs({"KIMODO_PLUS_CPP_SEARCH_DIRS": str(injected)})
+    assert injected.resolve() in dirs
+    assert other.resolve() not in dirs
+
+
+def test_extra_backend_frames_argument_suppresses_generated_frames_flag(tmp_path):
+    fake = _fake_hybrid_binary(tmp_path)
+    backend = be.CppBackend(fake)
+    request = _request(
+        model_path="motion.gguf",
+        text_bundle="text.gguf",
+        extra_args=("--num-frames", "8,10"),
+    )
+    plan = backend.plan(request)
+    assert "--frames" not in plan.argv
+    assert plan.argv.count("--num-frames") == 1
+    assert plan.argv[plan.argv.index("--num-frames") + 1] == "8,10"
+
+
+def _capability_backend(tmp_path, help_text):
+    backend = be.CppBackend(tmp_path / "kmd-generate")
+    backend._resolved_binary = tmp_path / "kmd-generate"
+    backend._caps = be.BackendCapabilities.from_help(backend._resolved_binary, help_text)
+    return backend
+
+
+def test_cfg_weight_space_separated_cli_gets_two_tokens(tmp_path):
+    help_text = (
+        "usage: kmd-generate --gguf M --text T --frames N --steps N --seed N --cfg-type T "
+        "--cfg-weight W [W ...] --features-out DIR --meta-out FILE"
+    )
+    backend = _capability_backend(tmp_path, help_text)
+    caps = backend.capabilities()
+    assert caps.is_cfg_weight_multi_token is True
+    plan = backend.plan(
+        _request(
+            model_path="motion.gguf",
+            text_bundle="text.gguf",
+            cfg_type="separated",
+            cfg_weights=(2.0, 3.0),
+        )
+    )
+    index = plan.argv.index("--cfg-weight")
+    assert plan.argv[index + 1 : index + 3] == ["2", "3"]
+    assert "2,3" not in plan.argv
+
+
+def test_cfg_weight_comma_cli_keeps_single_token(tmp_path):
+    help_text = (
+        "usage: kmd-generate --gguf M --text T --frames N --steps N --seed N --cfg-type T "
+        "--cfg-weight W[,W] --features-out DIR --meta-out FILE"
+    )
+    backend = _capability_backend(tmp_path, help_text)
+    caps = backend.capabilities()
+    assert caps.is_cfg_weight_multi_token is False
+    plan = backend.plan(
+        _request(
+            model_path="motion.gguf",
+            text_bundle="text.gguf",
+            cfg_type="separated",
+            cfg_weights=(2.0, 3.0),
+        )
+    )
+    index = plan.argv.index("--cfg-weight")
+    assert plan.argv[index + 1] == "2,3"
+
+
+def test_inferred_regular_cfg_from_single_weight_uses_one_value(tmp_path):
+    help_text = (
+        "usage: kmd-generate --gguf M --text T --frames N --steps N --seed N "
+        "--cfg-weight W[,W] --features-out DIR --meta-out FILE"
+    )
+    backend = _capability_backend(tmp_path, help_text)
+    plan = backend.plan(
+        _request(
+            model_path="motion.gguf",
+            text_bundle="text.gguf",
+            cfg_type=None,
+            cfg_weights=(2.5,),
+        )
+    )
+    index = plan.argv.index("--cfg-weight")
+    assert plan.argv[index + 1] == "2.5"
+
+
+def test_regular_cfg_split_flags_send_both_matching_weights(tmp_path):
+    help_text = (
+        "usage: kmd-generate --gguf M --text T --frames N --steps N --seed N --cfg-type T "
+        "--text-cfg W --constraint-cfg W --features-out DIR --meta-out FILE"
+    )
+    backend = _capability_backend(tmp_path, help_text)
+    plan = backend.plan(
+        _request(
+            model_path="motion.gguf",
+            text_bundle="text.gguf",
+            cfg_type="regular",
+            cfg_weights=(2.5,),
+        )
+    )
+    assert plan.argv[plan.argv.index("--text-cfg") + 1] == "2.5"
+    assert plan.argv[plan.argv.index("--constraint-cfg") + 1] == "2.5"
+
+
+def test_load_features_dir_rejects_motion_dim_inconsistent_with_joints(tmp_path):
+    directory = tmp_path / "bad_dim"
+    directory.mkdir()
+    np.zeros((4, 370), dtype=np.float32).tofile(directory / "features.f32")
+    (directory / "meta.json").write_text(
+        json.dumps(
+            {
+                "frames": 4,
+                "motion_dim": 370,
+                "joints": 30,
+                "skeleton": "somaskel30",
+                "fps": 30.0,
+                "is_normalized": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(FeatureFormatError, match=r"motion_dim=370 does not match 9 \+ 12 \* joints=369"):
+        be.load_features_dir(directory)
+    no_joints = tmp_path / "bad_dim_no_joints"
+    no_joints.mkdir()
+    np.zeros((4, 370), dtype=np.float32).tofile(no_joints / "features.f32")
+    (no_joints / "meta.json").write_text(
+        json.dumps({"frames": 4, "motion_dim": 370, "fps": 30.0, "is_normalized": False}),
+        encoding="utf-8",
+    )
+    with pytest.raises(FeatureFormatError, match=r"motion_dim=370 does not match 9 \+ 12 \* joints=369"):
+        be.load_features_dir(no_joints, expected_skeleton="soma30")
+
+
+def test_generation_request_validation_matches_cpp_boundaries(tmp_path):
+    base = dict(segments=(("walk.", 10),), steps=7, seed=1)
+    good_embedding = tmp_path / "embedding.f32"
+    np.zeros(4096, dtype=np.float32).tofile(good_embedding)
+    be.GenerationRequest(**base).validate()
+    be.GenerationRequest(segments=(), frames=5, embedding=str(good_embedding)).validate()
+    invalid = [
+        ({"segments": (("walk.", 10001),)}, "1..10000"),
+        ({"segments": (("walk.", 10),), "steps": 1001}, "1..1000"),
+        ({"segments": (("walk.", 10),), "num_samples": 257}, "1..256"),
+        ({"segments": (("walk.", 10),), "num_transition_frames": 61}, "0..60"),
+        ({"segments": (("walk.", 10), ("jump.", 10)), "num_transition_frames": 0}, "1..60 for multi-prompt"),
+        ({"segments": (("walk.", 10), ("jump.", 1)), "num_transition_frames": 5}, "2..10000"),
+        ({"segments": (("walk.", 6), ("jump.", 10)), "num_transition_frames": 7}, "shorter than"),
+        ({"segments": (("walk.", 10),), "cfg_type": "regular"}, "requires cfg_weights"),
+        ({"segments": (("walk.", 10),), "cfg_type": "separated"}, "requires cfg_weights"),
+        ({"segments": (("walk.", 10),), "cfg_type": "regular", "cfg_weights": (float("nan"),)}, "finite"),
+        ({"segments": (("walk.", 10),), "first_heading_angle": float("inf")}, "finite"),
+    ]
+    for overrides, match in invalid:
+        values = dict(base)
+        values.update(overrides)
+        with pytest.raises(BackendContractError, match=match):
+            be.GenerationRequest(**values).validate()
+    small_embedding = tmp_path / "small.f32"
+    np.zeros(16, dtype=np.float32).tofile(small_embedding)
+    with pytest.raises(BackendContractError, match="4096 float32"):
+        be.GenerationRequest(segments=(), frames=5, embedding=str(small_embedding)).validate()
+    nonfinite_embedding = tmp_path / "nonfinite.f32"
+    values = np.zeros(4096, dtype=np.float32)
+    values[0] = np.nan
+    values.tofile(nonfinite_embedding)
+    with pytest.raises(BackendContractError, match="4096 finite float32"):
+        be.GenerationRequest(segments=(), frames=5, embedding=str(nonfinite_embedding)).validate()
+
+
+def test_meta_candidates_do_not_walk_to_parent_directory(tmp_path):
+    nested = tmp_path / "outer" / "inner"
+    nested.mkdir(parents=True)
+    parent_meta = tmp_path / "outer" / "meta.json"
+    parent_meta.write_text("{}", encoding="utf-8")
+    features_path = nested / "features.f32"
+    np.zeros((4, 369), dtype=np.float32).tofile(features_path)
+    assert parent_meta not in be._meta_candidates(features_path)
+    assert nested / "meta.json" in be._meta_candidates(features_path)
+    with pytest.warns(UserWarning, match="reconstructed"):
+        samples = be.load_features_dir(nested, expected_skeleton="soma30")
+    assert samples[0].meta["_meta_source"] == "synthesized"
+
+
+def test_create_backend_env_features_and_cpp_conflict(tmp_path):
+    fixture = _fixture(tmp_path)
+    backend = be.create_backend("mock", env={"KIMODO_PLUS_FEATURES": str(fixture)})
+    assert isinstance(backend, be.MockBackend)
+    assert isinstance(be.create_backend("auto", env={"KIMODO_PLUS_FEATURES": str(fixture)}), be.MockBackend)
+    with pytest.raises(BackendContractError, match="cannot be combined"):
+        be.create_backend("cpp", features=fixture)
+    with pytest.raises(BackendContractError, match="cannot be combined"):
+        be.create_backend("cpp", env={"KIMODO_PLUS_FEATURES": str(fixture)})
+
+
+def test_template_environment_variable_is_used(tmp_path):
+    fake = _fake_template_binary(tmp_path)
+    template = "{binary} --write-features {features_out} --my-frames {frames}"
+    backend = be.create_backend(
+        "cpp", binary=fake, env={"KIMODO_PLUS_CPP_TEMPLATE": template}
+    )
+    assert isinstance(backend, be.CppBackend)
+    assert backend._command_template == template
+    result = backend.generate(_request())
+    assert result.samples[0].features.shape == (12, 369)
+    direct = be.CppBackend(fake, env={"KIMODO_PLUS_CPP_TEMPLATE": template})
+    assert direct._command_template == template

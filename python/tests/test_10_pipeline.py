@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import torch
 
+from conftest import requires_bvhio
 from kimodo.assets import DEMO_EXAMPLES_ROOT
 from kimodo.constraints import load_constraints_lst
 from kimodo.exports.motion_io import load_amass_npz, load_g1_csv, load_kimodo_npz
@@ -412,6 +413,7 @@ def test_save_kimodo_npz_reload_equality(tmp_path, soma_features):
         np.testing.assert_array_equal(reloaded[key], output.output[key].numpy())
 
 
+@requires_bvhio
 @pytest.mark.skipif(not mo.postprocess_available(), reason="motion_correction extension not installed")
 def test_save_bvh_parse_back(tmp_path, soma_features):
     features, meta = soma_features
@@ -499,10 +501,9 @@ def test_resolve_formats_rules():
 def test_save_outputs_single_and_multi(tmp_path, soma_features):
     features, meta = soma_features
     output = _soma_output(features, meta)
-    single = mo.save_outputs([output], str(tmp_path / "one"), model_name="kimodo-soma-rp", bvh=True)
-    assert single.formats == ["kimodo", "bvh"]
+    single = mo.save_outputs([output], str(tmp_path / "one"), model_name="kimodo-soma-rp")
+    assert single.formats == ["kimodo"]
     assert (tmp_path / "one.npz").is_file()
-    assert (tmp_path / "one.bvh").is_file()
 
     multi = mo.save_outputs(
         [output, output],
@@ -520,6 +521,27 @@ def test_save_outputs_single_and_multi(tmp_path, soma_features):
     assert (example_root / "motion_example_01" / "meta.json").is_file()
     meta_reloaded = json.loads((example_root / "motion_example_00" / "meta.json").read_text())
     assert meta_reloaded["text"] == "walk."
+
+
+@requires_bvhio
+def test_save_outputs_single_and_multi_with_bvh(tmp_path, soma_features):
+    features, meta = soma_features
+    output = _soma_output(features, meta)
+    single = mo.save_outputs(
+        [output], str(tmp_path / "one_bvh"), model_name="kimodo-soma-rp", bvh=True
+    )
+    assert single.formats == ["kimodo", "bvh"]
+    assert (tmp_path / "one_bvh.npz").is_file()
+    assert (tmp_path / "one_bvh.bvh").is_file()
+    multi = mo.save_outputs(
+        [output, output],
+        str(tmp_path / "many_bvh" / "motion.npz"),
+        model_name="kimodo-soma-rp",
+        bvh=True,
+    )
+    folder = tmp_path / "many_bvh" / "motion"
+    assert (folder / "motion_00.bvh").is_file()
+    assert (folder / "motion_01.bvh").is_file()
 
 
 def test_save_outputs_example_dir_with_constraints(tmp_path, soma_features):
@@ -578,16 +600,47 @@ def test_mock_backend_pipeline_soma(tmp_path, soma_features):
         outputs,
         str(tmp_path / "out" / "motion"),
         model_name="kimodo-soma-rp",
-        bvh=True,
         save_example_dir=True,
         constraints_path=request.constraints_path,
         example_meta={"text": "A person picks up an object.", "duration": meta["frames"] / 30.0},
     )
     assert (tmp_path / "out" / "motion.npz").is_file()
-    assert (tmp_path / "out" / "motion.bvh").is_file()
+    assert not (tmp_path / "out" / "motion.bvh").exists()
     assert len(saved.example_dirs) == 1
     reloaded = load_kimodo_npz(str(tmp_path / "out" / "motion.npz"))
     assert tuple(reloaded["posed_joints"].shape) == (meta["frames"], 77, 3)
+
+
+@requires_bvhio
+@pytest.mark.skipif(not mo.postprocess_available(), reason="motion_correction extension not installed")
+def test_mock_backend_pipeline_soma_with_bvh(tmp_path, soma_features):
+    features, meta = soma_features
+    fixture_dir = tmp_path / "fixture"
+    be.save_features_fixture(fixture_dir, [(features, meta)])
+    backend = be.MockBackend.from_directory(fixture_dir)
+    request = be.GenerationRequest(
+        segments=(("A person picks up an object.", meta["frames"]),),
+        model="kimodo-soma-rp",
+        expected_skeleton="soma30",
+        constraints_path=str(_demo_path(SOMA_CONSTRAINTS)),
+    )
+    result = backend.generate(request)
+    outputs = mo.process_samples(
+        result.samples,
+        session_skeleton="soma30",
+        constraints_path=request.constraints_path,
+        postprocess=True,
+    )
+    saved = mo.save_outputs(
+        outputs,
+        str(tmp_path / "out_bvh" / "motion"),
+        model_name="kimodo-soma-rp",
+        bvh=True,
+        example_meta={"text": "A person picks up an object.", "duration": meta["frames"] / 30.0},
+    )
+    assert (tmp_path / "out_bvh" / "motion.npz").is_file()
+    assert (tmp_path / "out_bvh" / "motion.bvh").is_file()
+    assert saved.bvh and saved.bvh[0].is_file()
 
 
 def test_mock_backend_pipeline_g1(tmp_path, g1_features):
@@ -642,3 +695,183 @@ def test_process_samples_shared_constraints(soma_features):
     )
     assert len(outputs) == 2
     assert all(output.skeleton.nbjoints == 77 for output in outputs)
+
+
+# --------------------------------------------------------------------------------------
+# audit regression tests: L-077..L-085, L-087
+# --------------------------------------------------------------------------------------
+
+
+def test_process_sample_empty_frames_rejected(soma_motion):
+    skeleton = soma_motion["skeleton"]
+    with pytest.raises(FeatureFormatError, match="at least one frame"):
+        mo.validate_features(np.zeros((0, 369), dtype=np.float32), skeleton=skeleton)
+    meta = {
+        "frames": 0,
+        "motion_dim": 369,
+        "joints": 30,
+        "skeleton": "somaskel30",
+        "is_normalized": False,
+    }
+    with pytest.raises(FeatureFormatError, match="at least one frame"):
+        mo.process_sample(np.zeros((0, 369), dtype=np.float32), meta, postprocess=False)
+
+
+def test_decode_features_normalized_without_stats_raises_feature_error(soma_features):
+    features, meta = soma_features
+    skeleton = build_skeleton(30)
+    with pytest.raises(FeatureFormatError, match="normalization statistics"):
+        mo.decode_features(features, skeleton, 30.0, is_normalized=True)
+
+
+def test_decode_features_and_process_sample_preserve_keep_extra(soma_features):
+    features, meta = soma_features
+    skeleton = build_skeleton(30)
+    plain = mo.decode_features(features, skeleton, 30.0)
+    assert set(plain) == set(mo.OUTPUT_KEYS)
+    extra = mo.decode_features(features, skeleton, 30.0, keep_extra=True)
+    assert "all_positions" in extra
+    assert {"positions", "rotations"} <= set(extra["all_positions"])
+    plain_output = mo.process_sample(features, meta, postprocess=False)
+    assert set(plain_output.output) == set(mo.OUTPUT_KEYS)
+    extra_output = mo.process_sample(features, meta, postprocess=False, keep_extra=True)
+    assert "all_positions" in extra_output.output
+
+
+def test_save_kimodo_npz_adds_npz_suffix(tmp_path, soma_features):
+    features, meta = soma_features
+    output = _soma_output(features, meta)
+    path = mo.save_kimodo_npz(tmp_path / "stem", output)
+    assert path == tmp_path / "stem.npz"
+    assert path.is_file()
+    assert not (tmp_path / "stem").exists()
+    reloaded = load_kimodo_npz(str(path))
+    assert set(reloaded) == set(mo.OUTPUT_KEYS)
+
+
+def test_process_sample_does_not_alias_input_feature_buffer(soma_features):
+    features, meta = soma_features
+    input_array = np.array(features, dtype=np.float32, copy=True)
+    output = mo.process_sample(input_array, meta, postprocess=False)
+    assert not np.shares_memory(output.features, input_array)
+    local_snapshot = output.output["local_rot_mats"].clone()
+    global_snapshot = output.output["global_rot_mats"].clone()
+    posed_snapshot = output.output["posed_joints"].clone()
+    stored_snapshot = output.features.copy()
+    input_array += 123.0
+    assert torch.equal(output.output["local_rot_mats"], local_snapshot)
+    assert torch.equal(output.output["global_rot_mats"], global_snapshot)
+    assert torch.equal(output.output["posed_joints"], posed_snapshot)
+    np.testing.assert_array_equal(output.features, stored_snapshot)
+
+    decode_input = np.array(features, dtype=np.float32, copy=True)
+    decoded = mo.decode_features(decode_input, build_skeleton(30), 30.0)
+    decoded_snapshot = decoded["local_rot_mats"].clone()
+    decode_input[:] = -9.0
+    assert torch.equal(decoded["local_rot_mats"], decoded_snapshot)
+
+
+def test_resolve_formats_explicit_request_keeps_bvh_flag():
+    soma77 = build_skeleton(77)
+    smplx = build_skeleton(22)
+    assert mo.resolve_formats("kimodo-soma-rp", soma77, requested=["kimodo"], bvh=True) == [
+        "kimodo",
+        "bvh",
+    ]
+    assert mo.resolve_formats(
+        "kimodo-soma-rp", soma77, requested=["kimodo-npz", "bvh"], bvh=True
+    ) == ["kimodo", "bvh"]
+    assert mo.resolve_formats("kimodo-smplx-rp", smplx, requested=["kimodo"], bvh=True) == [
+        "kimodo"
+    ]
+
+
+@requires_bvhio
+def test_save_outputs_explicit_format_with_bvh_flag_writes_bvh(tmp_path, soma_features):
+    features, meta = soma_features
+    output = _soma_output(features, meta)
+    saved = mo.save_outputs(
+        [output],
+        str(tmp_path / "explicit"),
+        model_name="kimodo-soma-rp",
+        formats=["kimodo"],
+        bvh=True,
+    )
+    assert saved.formats == ["kimodo", "bvh"]
+    assert (tmp_path / "explicit.npz").is_file()
+    assert (tmp_path / "explicit.bvh").is_file()
+
+
+def test_save_outputs_rejects_heterogeneous_sample_outputs(tmp_path, soma_features):
+    from dataclasses import replace
+
+    features, meta = soma_features
+    output = _soma_output(features, meta)
+    mismatched = dict(output.output)
+    mismatched["posed_joints"] = output.output["posed_joints"].double()
+    other = replace(output, output=mismatched)
+    with pytest.raises(ValueError, match="posed_joints"):
+        mo.save_outputs([output, other], str(tmp_path / "hetero"), model_name="kimodo-soma-rp")
+    missing = dict(output.output)
+    del missing["foot_contacts"]
+    other_missing = replace(output, output=missing)
+    with pytest.raises(ValueError, match="output keys"):
+        mo.save_outputs([output, other_missing], str(tmp_path / "hetero2"), model_name="kimodo-soma-rp")
+    other_fps = replace(output, fps=60.0)
+    with pytest.raises(ValueError, match="fps"):
+        mo.save_outputs([output, other_fps], str(tmp_path / "hetero3"), model_name="kimodo-soma-rp")
+
+
+def test_process_samples_validates_following_sample_skeleton_and_fps(soma_features):
+    features, meta = soma_features
+    mismatched_skeleton = dict(meta)
+    mismatched_skeleton["skeleton"] = "smplx22"
+    mismatched_skeleton["joints"] = 22
+    with pytest.raises(FeatureFormatError, match=r"sample\[1\].*skeleton"):
+        mo.process_samples(
+            [(features, meta), (features, mismatched_skeleton)],
+            session_skeleton="soma30",
+            postprocess=False,
+        )
+    mismatched_fps = dict(meta)
+    mismatched_fps["fps"] = 60.0
+    with pytest.raises(FeatureFormatError, match=r"sample\[1\].*fps"):
+        mo.process_samples(
+            [(features, meta), (features, mismatched_fps)],
+            session_skeleton="soma30",
+            postprocess=False,
+        )
+    mismatched_skeleton_first = dict(meta)
+    mismatched_skeleton_first["skeleton"] = "g1skel34"
+    mismatched_skeleton_first["joints"] = 34
+    with pytest.raises(FeatureFormatError, match=r"sample\[0\].*skeleton"):
+        mo.process_samples(
+            [(features, mismatched_skeleton_first)],
+            session_skeleton="soma30",
+            postprocess=False,
+        )
+
+
+def test_load_stats_json_validates_dimension(tmp_path, soma_motion):
+    skeleton = soma_motion["skeleton"]
+    path = tmp_path / "wrong_stats.json"
+    path.write_text(json.dumps({"mean": [0.0] * 5, "std": [1.0] * 5}), encoding="utf-8")
+    with pytest.raises(FeatureFormatError, match="dimension"):
+        sk.load_stats(path, skeleton=skeleton)
+
+
+@pytest.mark.skipif(not mo.postprocess_available(), reason="motion_correction extension not installed")
+def test_multi_prompt_postprocess_emits_limitation_warning(soma_features):
+    features, meta = soma_features
+    multi_meta = dict(meta)
+    multi_meta.update(
+        {
+            "multi_prompt": True,
+            "prompts": ["walk.", "jump."],
+            "segment_frames": [60, 90],
+            "num_transition_frames": 5,
+        }
+    )
+    with pytest.warns(UserWarning, match="multi-prompt post-processing"):
+        result = mo.process_sample(features, multi_meta, postprocess=True)
+    assert result.postprocessed is True

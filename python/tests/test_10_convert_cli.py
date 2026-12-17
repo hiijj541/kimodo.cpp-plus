@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from conftest import requires_bvhio
 from kimodo.assets import DEMO_EXAMPLES_ROOT
 from kimodo.exports.motion_io import load_kimodo_npz, save_kimodo_npz
 from kimodo.skeleton import build_skeleton
@@ -148,6 +149,7 @@ def test_run_convert_backwards_compatible(monkeypatch):
     assert calls["kwargs"]["bvh_standard_tpose"] is False
 
 
+@requires_bvhio
 def test_convert_end_to_end_npz_bvh_npz(tmp_path):
     source = _kimodo_npz(tmp_path)
     bvh_path = tmp_path / "motion.bvh"

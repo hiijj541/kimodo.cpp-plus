@@ -18,6 +18,7 @@ import numpy as np
 import pytest
 import torch
 
+from conftest import requires_bvhio
 from kimodo.assets import DEMO_EXAMPLES_ROOT
 from kimodo.skeleton import build_skeleton
 from kimodo_plus import backend as be
@@ -382,7 +383,6 @@ def test_cli_features_end_to_end(soma_fixture, tmp_path, capsys):
             constraints,
             "--output",
             str(output),
-            "--bvh",
             "--save_example_dir",
             "--no-postprocess",
         ],
@@ -392,7 +392,7 @@ def test_cli_features_end_to_end(soma_fixture, tmp_path, capsys):
     assert "Post-processing: disabled" in stdout
     assert "Saving the npz output to" in stdout
     assert (tmp_path / "out" / "motion.npz").is_file()
-    assert (tmp_path / "out" / "motion.bvh").is_file()
+    assert not (tmp_path / "out" / "motion.bvh").exists()
     example = tmp_path / "out" / "motion_example"
     assert (example / "motion.npz").is_file()
     assert (example / "constraints.json").is_file()
@@ -400,6 +400,32 @@ def test_cli_features_end_to_end(soma_fixture, tmp_path, capsys):
     with np.load(tmp_path / "out" / "motion.npz") as data:
         assert set(data.files) == set(mo.OUTPUT_KEYS)
         assert data["posed_joints"].shape == (features.shape[0], 77, 3)
+
+
+@requires_bvhio
+def test_cli_features_end_to_end_with_bvh(soma_fixture, tmp_path, capsys):
+    fixture, features, meta, skeleton = soma_fixture
+    output = tmp_path / "out_bvh" / "motion"
+    constraints = str(Path(DEMO_EXAMPLES_ROOT) / SOMA_DEMO / "constraints.json")
+    code, stdout, stderr = _run_main(
+        [
+            "A person picks up an object.",
+            "--features",
+            str(fixture),
+            "--constraints",
+            constraints,
+            "--output",
+            str(output),
+            "--bvh",
+            "--save_example_dir",
+            "--no-postprocess",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert (tmp_path / "out_bvh" / "motion.npz").is_file()
+    assert (tmp_path / "out_bvh" / "motion.bvh").is_file()
+    assert "Saving the BVH output to" in stdout
 
 
 def test_cli_features_multi_sample(soma_fixture, tmp_path, capsys):
@@ -622,7 +648,7 @@ def test_cli_backend_arg_forwarded(tmp_path, capsys):
 def test_cli_embedding_without_prompt_dry_run(tmp_path, capsys):
     fake = _fake_flag_binary(tmp_path)
     embedding = tmp_path / "embedding.f32"
-    np.zeros(16, dtype=np.float32).tofile(embedding)
+    np.zeros(4096, dtype=np.float32).tofile(embedding)
     code, stdout, stderr = _run_main(
         [
             "--backend",
@@ -843,3 +869,203 @@ def test_cli_cfg_weight_fallback_uses_one_token(tmp_path, capsys):
     command_line = [line for line in stdout.splitlines() if "--features-out" in line][-1]
     assert "--cfg-weight 2,3" in command_line
     assert "--cfg-weight 2 3" not in command_line
+
+
+# --------------------------------------------------------------------------------------
+# audit regression tests: L-060, L-065, L-069, L-070, L-071, L-074, M-16, M-17, M-19
+# --------------------------------------------------------------------------------------
+
+
+def test_cli_dry_run_works_without_postprocess_extension(tmp_path, capsys, monkeypatch):
+    fake = _fake_flag_binary(tmp_path)
+    monkeypatch.setattr(gen.motion, "postprocess_available", lambda: False)
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model-path",
+            "/models/motion.gguf",
+            "--text-bundle",
+            "/models/text.gguf",
+            "--dry-run",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert "Dry run; backend command:" in stdout
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model-path",
+            "/models/motion.gguf",
+            "--text-bundle",
+            "/models/text.gguf",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "motion_correction" in stderr
+
+
+def test_cli_keep_cpp_output_prints_directory(tmp_path, capsys):
+    fake = _fake_flag_binary(tmp_path)
+    scratch = tmp_path / "cpp_scratch"
+    motion_path = tmp_path / "motion.gguf"
+    text_bundle = tmp_path / "text.gguf"
+    motion_path.write_bytes(b"GGUF")
+    text_bundle.write_bytes(b"GGUF")
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model-path",
+            str(motion_path),
+            "--text-bundle",
+            str(text_bundle),
+            "--cpp-output-dir",
+            str(scratch),
+            "--keep-cpp-output",
+            "--no-postprocess",
+            "--output",
+            str(tmp_path / "result"),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert f"Kept C++ backend output in {scratch}" in stdout
+    assert (scratch / "features.f32").is_file()
+
+
+def test_cli_uses_meta_fps_unless_fps_flag_given(soma_fixture, tmp_path, capsys, monkeypatch):
+    fixture, features, meta, _skeleton = soma_fixture
+    captured = []
+    real_process = gen.motion.process_samples
+
+    def spy(*args, **kwargs):
+        captured.append(kwargs.get("fps"))
+        return real_process(*args, **kwargs)
+
+    monkeypatch.setattr(gen.motion, "process_samples", spy)
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--features",
+            str(fixture),
+            "--no-postprocess",
+            "--output",
+            str(tmp_path / "default_fps"),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert captured[-1] is None
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--features",
+            str(fixture),
+            "--fps",
+            "25",
+            "--no-postprocess",
+            "--output",
+            str(tmp_path / "explicit_fps"),
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    assert captured[-1] == 25.0
+
+
+def test_cli_cpp_and_features_are_mutually_exclusive(soma_fixture, capsys):
+    fixture, features, meta, _skeleton = soma_fixture
+    code, stdout, stderr = _run_main(
+        ["walk", "--backend", "cpp", "--features", str(fixture)], capsys
+    )
+    assert code == 1
+    assert "cannot be combined" in stderr
+
+
+def test_cli_template_missing_binary_exposed_in_dry_run(tmp_path, capsys):
+    code, stdout, stderr = _run_main(
+        [
+            "walk",
+            "--backend",
+            "cpp",
+            "--command-template",
+            "--write-features {features_out} --my-frames {frames}",
+            "--dry-run",
+        ],
+        capsys,
+    )
+    assert code == 1
+    assert "without an executable name" in stderr
+
+
+def test_resolve_model_choice_skeleton_flags_for_path_and_features(g1_fixture):
+    directory, features, meta, skeleton = g1_fixture
+    empty_backend = be.MockBackend()
+    g1_choice = gen.resolve_model_choice(
+        gen.parse_args(["walk", "--model-path", "/models/Kimodo-G1-RP-v1-f32.gguf"]),
+        empty_backend,
+    )
+    assert g1_choice.skeleton_key == "g1skel34"
+    assert g1_choice.is_g1 is True and g1_choice.is_smplx is False
+    smplx_choice = gen.resolve_model_choice(
+        gen.parse_args(["walk", "--model-path", "/models/Kimodo-SMPLX-RP-v1-f32.gguf"]),
+        empty_backend,
+    )
+    assert smplx_choice.skeleton_key == "smplx22"
+    assert smplx_choice.is_smplx is True and smplx_choice.is_g1 is False
+    feature_backend = be.MockBackend.from_directory(directory)
+    feature_choice = gen.resolve_model_choice(gen.parse_args(["walk"]), feature_backend)
+    assert feature_choice.source == "features"
+    assert feature_choice.is_g1 is True and feature_choice.is_smplx is False
+
+
+def test_resolve_model_choice_accepts_equivalent_relative_paths(tmp_path, monkeypatch):
+    model_file = tmp_path / "Kimodo-SOMA-RP-v1-f32.gguf"
+    model_file.write_bytes(b"GGUF")
+    monkeypatch.chdir(tmp_path)
+    choice = gen.resolve_model_choice(
+        gen.parse_args(
+            ["walk", "--model", "./Kimodo-SOMA-RP-v1-f32.gguf", "--model-path", model_file.name]
+        ),
+        be.MockBackend(),
+    )
+    assert choice.source == "path" and choice.skeleton_key == "soma30"
+
+
+def test_cli_backend_arg_frames_replaces_generated_frames_flag(tmp_path, capsys):
+    fake = _fake_hybrid_binary(tmp_path)
+    code, stdout, stderr = _run_main(
+        [
+            "A person walks.",
+            "--backend",
+            "cpp",
+            "--binary",
+            str(fake),
+            "--model-path",
+            "/models/motion.gguf",
+            "--text-bundle",
+            "/models/text.gguf",
+            "--backend-arg=--num-frames 8,10",
+            "--dry-run",
+        ],
+        capsys,
+    )
+    assert code == 0, stderr
+    command_line = [line for line in stdout.splitlines() if "--features-out" in line][-1]
+    tokens = __import__("shlex").split(command_line)
+    assert "--frames" not in tokens
+    assert tokens.count("--num-frames") == 1
+    assert tokens[tokens.index("--num-frames") + 1] == "8,10"

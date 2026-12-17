@@ -59,14 +59,36 @@ def _missing_asset_error(asset_path: Path) -> FileNotFoundError:
 
 
 def skeleton_asset_path(*parts: str) -> Path:
-    asset_path = SKELETONS_ROOT.joinpath(*parts)
+    """Return the path to a vendored skeleton asset without touching the filesystem.
+
+    Upstream semantics: callers decide whether a missing asset is an error.  In
+    particular the exporters use this helper as a default argument, so it must
+    never fail at import time (a missing asset falls back to zeros there).
+    """
+    return SKELETONS_ROOT.joinpath(*parts)
+
+
+def demo_asset_path(*parts: str) -> Path:
+    """Return the path to a vendored demo asset without touching the filesystem."""
+    return DEMO_ASSETS_ROOT.joinpath(*parts)
+
+
+def require_skeleton_asset(*parts: str) -> Path:
+    """Resolve a skeleton asset path and raise an actionable error when it is missing.
+
+    Use this from callers that cannot degrade gracefully (for example loading a
+    skeleton's neutral joints); the exporters keep using :func:`skeleton_asset_path`
+    so their zero-array fallbacks remain reachable.
+    """
+    asset_path = skeleton_asset_path(*parts)
     if not asset_path.exists():
         raise _missing_asset_error(asset_path)
     return asset_path
 
 
-def demo_asset_path(*parts: str) -> Path:
-    asset_path = DEMO_ASSETS_ROOT.joinpath(*parts)
+def require_demo_asset(*parts: str) -> Path:
+    """Resolve a demo asset path and raise an actionable error when it is missing."""
+    asset_path = demo_asset_path(*parts)
     if not asset_path.exists():
         raise _missing_asset_error(asset_path)
     return asset_path
