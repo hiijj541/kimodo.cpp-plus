@@ -71,7 +71,14 @@ inline constexpr std::size_t constraint_type_count = 7;
 inline constexpr std::array<std::string_view, constraint_type_count> constraint_type_names{
     "root2d", "fullbody", "left-hand", "right-hand", "left-foot", "right-foot", "end-effector"};
 
+[[nodiscard]] constexpr bool is_valid_constraint_type(constraint_type type) noexcept {
+    return static_cast<std::size_t>(type) < constraint_type_count;
+}
+
 [[nodiscard]] constexpr std::string_view constraint_type_name(constraint_type type) noexcept {
+    if (!is_valid_constraint_type(type)) {
+        return "invalid";
+    }
     return constraint_type_names[static_cast<std::size_t>(type)];
 }
 

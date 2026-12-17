@@ -451,14 +451,6 @@ split_option(std::string_view argument) {
             if (!frames) {
                 return std::unexpected(frames.error());
             }
-            // Reject before any allocation: the conditioning layer caps T at
-            // the same value, so the error names the flag the user supplied
-            // instead of surfacing a generic allocation failure.
-            if (*frames > detail::kMaxConditionFrames) {
-                return std::unexpected("--frames " + std::to_string(*frames) +
-                                       " exceeds the supported maximum of " +
-                                       std::to_string(detail::kMaxConditionFrames));
-            }
             parsed.frames = *frames;
             parsed.frames_given = true;
             continue;
@@ -476,7 +468,15 @@ split_option(std::string_view argument) {
             continue;
         }
         if (name == "--normalize") {
-            parsed.to_normalize = true;
+            if (inline_value.has_value()) {
+                std::expected<bool, std::string> normalize = parse_bool01(*inline_value, name);
+                if (!normalize) {
+                    return std::unexpected(normalize.error());
+                }
+                parsed.to_normalize = *normalize;
+            } else {
+                parsed.to_normalize = true;
+            }
             continue;
         }
         if (name == "--fk-dump") {
@@ -502,6 +502,13 @@ split_option(std::string_view argument) {
     }
     if (parsed.out_dir.empty()) {
         return std::unexpected("missing required option --out");
+    }
+    // In batch mode --frames is ignored and T comes from max(lengths), so the
+    // single-condition frame cap does not apply to the ignored option.
+    if (parsed.batch_path.empty() && parsed.frames_given && parsed.frames > detail::kMaxConditionFrames) {
+        return std::unexpected("--frames " + std::to_string(parsed.frames) +
+                               " exceeds the supported maximum of " +
+                               std::to_string(detail::kMaxConditionFrames));
     }
     if (!parsed.stats_path.empty() && parsed.canonical_stats) {
         return std::unexpected("use either --stats or --stats-recipe canonical, not both");
@@ -702,6 +709,7 @@ struct fk_dump_writer {
             entry["frames"] = constraint.frames();
             entry["json_joints"] = constraint.json_joints;
             entry["smooth_root_2d_was_3d"] = constraint.smooth_root_2d_was_3d;
+            entry["smooth_root_2d_provided"] = constraint.has_smooth_root_2d;
             json files = json::array();
 
             std::expected<std::vector<std::int32_t>, std::string> frame_indices =
@@ -747,12 +755,10 @@ struct fk_dump_writer {
                 }
                 files.push_back("heading.f32");
             }
-            if (constraint.has_smooth_root_2d) {
-                if (!write_f32_file(directory / "smooth_root_2d.f32", constraint.resolved_smooth_root_2d, error)) {
-                    return false;
-                }
-                files.push_back("smooth_root_2d.f32");
+            if (!write_f32_file(directory / "smooth_root_2d.f32", constraint.resolved_smooth_root_2d, error)) {
+                return false;
             }
+            files.push_back("smooth_root_2d.f32");
             if (constraint.type == detail::constraint_type::root2d && constraint.has_heading) {
                 if (!write_f32_file(directory / "global_root_heading.f32", constraint.heading_cos_sin, error)) {
                     return false;

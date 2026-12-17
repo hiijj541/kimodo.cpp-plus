@@ -131,6 +131,10 @@ def display_path(path) -> str:
         return os.path.relpath(resolved, REPO_ROOT)
 
 
+def non_finite_count(array: np.ndarray) -> int:
+    return int(np.count_nonzero(~np.isfinite(np.asarray(array, dtype=np.float32))))
+
+
 def max_abs_diff(actual: np.ndarray, expected: np.ndarray) -> float:
     actual = np.asarray(actual, dtype=np.float32)
     expected = np.asarray(expected, dtype=np.float32)
@@ -138,7 +142,19 @@ def max_abs_diff(actual: np.ndarray, expected: np.ndarray) -> float:
         raise SystemExit(f"shape mismatch: {actual.shape} vs {expected.shape}")
     if actual.size == 0:
         return 0.0
+    if non_finite_count(actual) != 0 or non_finite_count(expected) != 0:
+        return float("inf")
     return float(np.abs(actual - expected).max())
+
+
+def deterministic_utc() -> str:
+    """Stable provenance timestamp: SOURCE_DATE_EPOCH or the Unix epoch."""
+    epoch_text = os.environ.get("SOURCE_DATE_EPOCH", "0").strip()
+    try:
+        epoch = int(epoch_text)
+    except ValueError:
+        epoch = 0
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +365,18 @@ def make_quirk_case_constraints(joints: int, seed: int) -> list:
     ]
 
 
+def make_fallback_constraints(joints: int, seed: int) -> list:
+    """Fullbody + end-effector without smooth_root_2d: FK root (x, z) fallback."""
+    rng = np.random.default_rng(seed)
+    fullbody = constraint_payload("fullbody", [1, 4], rng, joints)
+    del fullbody["smooth_root_2d"]
+    end_effector = constraint_payload(
+        "end-effector", [2], rng, joints, joint_names=["LeftHand", "Hips"]
+    )
+    del end_effector["smooth_root_2d"]
+    return [fullbody, end_effector]
+
+
 def make_duplicate_frames_constraints(joints: int, seed: int) -> list:
     """Two fullbody constraints on the same frame: the second must win."""
     rng = np.random.default_rng(seed)
@@ -460,6 +488,28 @@ def synthetic_cases() -> list:
             "description": "empty constraints array: all-zero raw observed, normalize(0) when normalized, all-false mask",
         }
     )
+    cases.append(
+        {
+            "name": "synthetic_zero_frame_condition_somaskel30",
+            "skeleton": "somaskel30",
+            "source": None,
+            "constraints": ("empty",),
+            "frames": 0,
+            "seed": None,
+            "description": "zero-frame condition (T=0) with no constraints: empty observed/mask files",
+        }
+    )
+    cases.append(
+        {
+            "name": "synthetic_smooth_root_fallback_somaskel30",
+            "skeleton": "somaskel30",
+            "source": None,
+            "constraints": ("fallback",),
+            "frames": 6,
+            "seed": seed_base + 104,
+            "description": "fullbody/end-effector JSON without smooth_root_2d: FK root (x, z) fallback",
+        }
+    )
     return cases
 
 
@@ -484,6 +534,8 @@ def build_case_constraints(case: dict):
         return make_duplicate_frames_constraints(30, seed)
     if kind == "empty":
         return []
+    if kind == "fallback":
+        return make_fallback_constraints(int(case.get("json_joints", 30)), seed)
     raise SystemExit(f"unknown synthetic case kind {kind!r}")
 
 
@@ -514,7 +566,7 @@ def dump_constraint_fk(directory: pathlib.Path, index: int, constraint, session,
             oracle.module.compute_heading_angle(positions, session.hip_indices), dtype=np.float32
         )
         write_f32(directory / "global_joints_positions.f32", positions.reshape(-1))
-        write_f32(directory / "global_joints_rots.f32", rotations.reshape(rotations.shape[0], -1))
+        write_f32(directory / "global_joints_rots.f32", rotations.reshape(-1))
         write_f32(directory / "smooth_root_2d.f32", smooth_root.reshape(-1))
         write_f32(directory / "root_y_pos.f32", root_y.reshape(-1))
         write_f32(directory / "global_root_heading.f32", heading.reshape(-1))
@@ -638,6 +690,14 @@ def main(argv=None) -> int:
         raw_err = max_abs_diff(or_raw, obs_raw)
         norm_err = max_abs_diff(or_norm, obs_norm)
         mask_mismatch = int((or_mask != mask).sum())
+        non_finite = {
+            "upstream_raw": non_finite_count(obs_raw),
+            "upstream_norm": non_finite_count(obs_norm),
+            "oracle_raw": non_finite_count(or_raw),
+            "oracle_norm": non_finite_count(or_norm),
+        }
+        if any(non_finite.values()):
+            failures.append(f"{name}: non-finite observed values {non_finite}")
         if mask_mismatch != 0:
             failures.append(f"{name}: oracle mask mismatch {mask_mismatch}")
         if raw_err > ORACLE_TOLERANCE or norm_err > ORACLE_TOLERANCE:
@@ -716,6 +776,7 @@ def main(argv=None) -> int:
                 "observed_raw_max_abs": raw_err,
                 "observed_norm_max_abs": norm_err,
                 "mask_mismatch": mask_mismatch,
+                "non_finite": non_finite,
             },
             "fk": fk_entries,
         }
@@ -760,7 +821,7 @@ def main(argv=None) -> int:
     manifest = {
         "format": FORMAT_MANIFEST,
         "generated_by": "tools/gen_conditioning_golden.py",
-        "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "generated_utc": deterministic_utc(),
         "generator_sha256": sha256_file(pathlib.Path(__file__).resolve()),
         "upstream": {
             "kind": "nv-tlabs/kimodo main snapshot (read-only reference)",
@@ -820,8 +881,14 @@ def main(argv=None) -> int:
         },
         "cases": manifest_cases,
     }
+    oracle_sha256 = sha256_file(args.oracle)
+    if manifest["oracle"]["sha256"] != oracle_sha256:
+        failures.append("manifest oracle sha256 does not match the oracle file")
     manifest_path = out_root / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    written_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if written_manifest["oracle"]["sha256"] != sha256_file(args.oracle):
+        failures.append("written manifest oracle sha256 does not match the oracle file")
 
     total_bytes = 0
     for path in out_root.rglob("*"):

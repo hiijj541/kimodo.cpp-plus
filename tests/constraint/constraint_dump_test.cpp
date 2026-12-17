@@ -169,7 +169,11 @@ void check_fk_dump(test_reporter& reporter, const fs::path& case_dir, const fs::
                     all_ok = false;
                     continue;
                 }
-                worst = std::max(worst, max_abs_diff(actual_values, expected_values).max_abs);
+                const kimodo::test::float_diff difference = max_abs_diff(actual_values, expected_values);
+                if (difference.non_finite != 0) {
+                    all_ok = false;
+                }
+                worst = std::max(worst, difference.max_abs);
             } catch (const std::exception&) {
                 all_ok = false;
             }

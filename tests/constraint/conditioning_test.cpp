@@ -376,20 +376,52 @@ void test_end_effector_masks(test_reporter& reporter) {
 }
 
 void test_empty_frame_constraint(test_reporter& reporter) {
-    // A fullbody constraint with zero frames (as upstream crop_move can
-    // produce) is a valid no-op: it contributes empty write lists, no error.
-    const json constraints = json::array({{
+    // A zero-frame constraint produced by crop_move (upstream crop_move can
+    // return one) is a valid no-op at conditioning time: it contributes empty
+    // write lists, masks nothing, and leaves the raw observed buffer at zero.
+    const kimodo::detail::skeleton_data& skeleton = soma30();
+    const std::size_t joints = skeleton.joints();
+    const json fullbody = json::array({{
         {"type", "fullbody"},
-        {"frame_indices", json::array()},
-        {"local_joints_rot", json::array()},
-        {"root_positions", json::array()},
+        {"frame_indices", json::array({2})},
+        {"local_joints_rot", axis_angle_zeros(1, joints)},
+        {"root_positions", json::array({json::array({0.1, 0.9, 0.2})})},
     }});
-    const built_condition condition = build_both("somaskel30", constraints, 4);
-    reporter.check(condition.raw.frames == 4 && condition.raw.mask_true_count() == 0,
-                   "empty-frame fullbody constraint is a no-op (nothing masked)");
-    reporter.check(std::all_of(condition.raw.observed.begin(), condition.raw.observed.end(),
-                               [](float value) { return value == 0.0F; }),
-                   "empty-frame constraint leaves raw observed at zero");
+    std::expected<std::vector<kimodo::detail::constraint_set>, std::string> loaded =
+        kimodo::detail::load_constraints_lst(skeleton, fullbody.dump());
+    if (!loaded || loaded->size() != 1) {
+        reporter.check(false, "empty-frame constraint: setup load failed");
+        return;
+    }
+    std::expected<kimodo::detail::constraint_set, std::string> cropped =
+        kimodo::detail::crop_move(skeleton, (*loaded)[0], 100, 200);
+    if (!cropped || cropped->frames() != 0) {
+        reporter.check(false, "empty-frame constraint: setup crop_move failed");
+        return;
+    }
+    const std::array<kimodo::detail::constraint_set, 1> constraints{*cropped};
+    std::expected<condition_tensors, std::string> raw = kimodo::detail::create_conditions(
+        skeleton, constraints, 4, false, {}, {});
+    reporter.check(raw.has_value() && raw->frames == 4 && raw->mask_true_count() == 0 &&
+                       std::all_of(raw->observed.begin(), raw->observed.end(),
+                                   [](float value) { return value == 0.0F; }),
+                   "empty-frame constraint is a no-op (nothing masked, raw observed zero)");
+    const feature_stats stats = kimodo::detail::canonical_feature_stats(kSoma30Dim);
+    std::expected<condition_tensors, std::string> normalized = kimodo::detail::create_conditions(
+        skeleton, constraints, 4, true, stats.mean, stats.std);
+    bool normalize_zero = normalized.has_value();
+    if (normalize_zero) {
+        const std::vector<float> std_eps = kimodo::detail::normalization_std_eps(stats.std);
+        for (std::size_t index = 0; index < normalized->observed.size(); ++index) {
+            const float expected = (0.0F - stats.mean[index % kSoma30Dim]) / std_eps[index % kSoma30Dim];
+            if (std::fabs(normalized->observed[index] - expected) > 1e-6F) {
+                normalize_zero = false;
+                break;
+            }
+        }
+    }
+    reporter.check(normalize_zero,
+                   "empty-frame constraint normalized observed is normalize(0) everywhere");
 }
 
 void test_errors(test_reporter& reporter) {

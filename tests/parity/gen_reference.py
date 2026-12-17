@@ -497,16 +497,14 @@ def dump_fk_constraints(
             pc.write_f32(directory / "heading.f32", angles)
             files.append("heading.f32")
 
-        # C++ writes smooth_root_2d only when the JSON provided it (root2d always
-        # requires it; fullbody/EE fall back to the FK root when it is absent).
-        if "smooth_root_2d" in entry:
-            smooth = np.asarray(
-                constraint.smooth_root_2d.detach().cpu().numpy(), dtype=np.float32
-            ).reshape(-1)
-            pc.write_f32(directory / "smooth_root_2d.f32", smooth)
-            files.append("smooth_root_2d.f32")
-        elif is_root2d:
-            raise RuntimeError("root2d constraint without smooth_root_2d cannot exist")
+        # Every resolved constraint carries an effective smooth_root_2d (JSON
+        # value when provided, otherwise the FK root (x, z) fallback), matching
+        # the C++ --fk-dump contract which writes it unconditionally.
+        smooth = np.asarray(
+            constraint.smooth_root_2d.detach().cpu().numpy(), dtype=np.float32
+        ).reshape(-1)
+        pc.write_f32(directory / "smooth_root_2d.f32", smooth)
+        files.append("smooth_root_2d.f32")
         if is_root2d and "global_root_heading" in entry:
             heading = np.asarray(
                 constraint.global_root_heading.detach().cpu().numpy(), dtype=np.float32
@@ -521,8 +519,10 @@ def dump_fk_constraints(
             "frames": int(frame_indices.size),
             "json_joints": int(len(entry["local_joints_rot"][0])) if entry.get("local_joints_rot") else 0,
             "smooth_root_2d_was_3d": bool(
-                "smooth_root_2d" in entry and len(entry["smooth_root_2d"][0]) == 3
+                "smooth_root_2d" in entry and entry["smooth_root_2d"]
+                and len(entry["smooth_root_2d"][0]) == 3
             ),
+            "smooth_root_2d_provided": bool("smooth_root_2d" in entry),
             "has_fk": has_fk,
             "files": files,
             "pos_indices": [],
@@ -810,6 +810,17 @@ def verify_t5_goldens() -> dict[str, Any]:
         if actual != skeleton_data["sha256"]:
             result["pass"] = False
             result["problems"].append("tools/skeleton_data.json differs from the T5 manifest hash")
+    oracle_record = manifest.get("oracle", {})
+    if oracle_record.get("sha256"):
+        oracle_actual = pc.sha256_file(pc.ORACLE_PATH)
+        result["provenance"]["oracle"] = {
+            "recorded": oracle_record["sha256"],
+            "actual": oracle_actual,
+            "identical": oracle_actual == oracle_record["sha256"],
+        }
+        if oracle_actual != oracle_record["sha256"]:
+            result["pass"] = False
+            result["problems"].append("docs/ref_conditioning.py differs from the T5 manifest oracle hash")
     generator = manifest.get("generated_by")
     if generator:
         generator_path = pc.REPO_ROOT / generator

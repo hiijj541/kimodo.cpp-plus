@@ -761,7 +761,13 @@
   "oracle": {
     "observed_raw_max_abs": 2.980232238769531e-07,
     "observed_norm_max_abs": 5.364418029785156e-07,
-    "mask_mismatch": 0
+    "mask_mismatch": 0,
+    "non_finite": {
+      "upstream_raw": 0,
+      "upstream_norm": 0,
+      "oracle_raw": 0,
+      "oracle_norm": 0
+    }
   },
   "fk": [
     {

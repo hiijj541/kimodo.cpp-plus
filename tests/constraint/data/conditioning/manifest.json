@@ -1,8 +1,8 @@
 {
   "format": "kimodo-constraint-conditioning-golden-v1",
   "generated_by": "tools/gen_conditioning_golden.py",
-  "generated_utc": "2026-12-05T14:35:03+00:00",
-  "generator_sha256": "0719c02431782dba4ba07c714f939d699d3d46fc7d77bfddfece685d11806226",
+  "generated_utc": "1970-01-01T00:00:00+00:00",
+  "generator_sha256": "940b5c0411624e97f47574cd85a51f663d48be57e927b2655cd35d6beab3450c",
   "upstream": {
     "kind": "nv-tlabs/kimodo main snapshot (read-only reference)",
     "root": "../upstream-src",
@@ -25,7 +25,7 @@
   },
   "oracle": {
     "path": "docs/ref_conditioning.py",
-    "sha256": "2940e977e9c95dbdb7fa29c2919ef998303e1585a8f1f35ace86be54516a0cd6",
+    "sha256": "ae155e6b0be1a43e5a741bd0b18a1c9d24ccc494e1ca0c0a15559752ce68cba8",
     "agreement": "upstream is the source of truth; oracle errors recorded per case"
   },
   "python": {
@@ -433,6 +433,46 @@
       "oracle_observed_norm_max_abs": 0.0,
       "oracle_mask_mismatch": 0,
       "fk_constraints": 0
+    },
+    {
+      "name": "synthetic_zero_frame_condition_somaskel30",
+      "dir": "cases/synthetic_zero_frame_condition_somaskel30",
+      "description": "zero-frame condition (T=0) with no constraints: empty observed/mask files",
+      "source": null,
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "motion_dim": 369,
+      "frames": 0,
+      "seed": null,
+      "mask_true": 0,
+      "observed_raw_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "observed_norm_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "mask_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "constraints_sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "oracle_observed_raw_max_abs": 0.0,
+      "oracle_observed_norm_max_abs": 0.0,
+      "oracle_mask_mismatch": 0,
+      "fk_constraints": 0
+    },
+    {
+      "name": "synthetic_smooth_root_fallback_somaskel30",
+      "dir": "cases/synthetic_smooth_root_fallback_somaskel30",
+      "description": "fullbody/end-effector JSON without smooth_root_2d: FK root (x, z) fallback",
+      "source": null,
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "motion_dim": 369,
+      "frames": 6,
+      "seed": 20261309,
+      "mask_true": 216,
+      "observed_raw_sha256": "f6fd77ad3922098951943766bf219584ae7d8092fd4698691cd213769ffa079c",
+      "observed_norm_sha256": "682dab4b63d0c316c42530139da41e5c48b81afaa5321616a3eed8a981be77b2",
+      "mask_sha256": "6ca852a573fd87565740f5383223e5370f45b63deba4d07438a358ea0479b11f",
+      "constraints_sha256": "97e5725f9bc4e4582600dd6575b951a5f4e5b975daa36dab14863f8b0130909b",
+      "oracle_observed_raw_max_abs": 1.1920928955078125e-07,
+      "oracle_observed_norm_max_abs": 2.384185791015625e-07,
+      "oracle_mask_mismatch": 0,
+      "fk_constraints": 2
     }
   ]
 }

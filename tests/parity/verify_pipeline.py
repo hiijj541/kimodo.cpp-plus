@@ -116,6 +116,8 @@ def max_abs_diff(a: Any, b: Any) -> float:
         return float("inf")
     if left.size == 0:
         return 0.0
+    if not (np.isfinite(left).all() and np.isfinite(right).all()):
+        return float("inf")
     return float(np.abs(left - right).max())
 
 

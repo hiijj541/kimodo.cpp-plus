@@ -578,9 +578,10 @@ JSON parsing details (constraints.py:164-179, 303-325, 485-512):
 
 - from_dict does torch.tensor(dico[...]) for every array -> dtype float32 for
   float JSON (Python floats); integer-valued JSON arrays become int64 tensors
-  (harmless: assignment into the f32 observed buffer casts; measured). Floats
-  in frame_indices would become a float tensor and fail as an index later - the
-  C++ parser should reject non-integer frame indices.
+  (harmless: assignment into the f32 observed buffer casts; measured). For
+  frame_indices the C++ parser accepts finite JSON floats with an integral
+  value (np.asarray(..., dtype=int64) semantics) and rejects non-integral
+  floats, booleans, strings and out-of-range integers.
 - Missing required keys raise KeyError in Python (e.g. base end-effector without
   joint_names raises KeyError: 'joint_names'; measured). The C++ parser should
   return a structured error instead; the parity tests only compare successful
@@ -1681,7 +1682,10 @@ kmd-constraint-dump --skeleton somaskel30 --constraints C.json --frames 135 \
   - with --fk-dump, per resolved constraint set i (zero-padded prefix):
     DIR/fk/{i}/frame_indices.i32 [K], global_joints_rots.f32 [K*J*9],
     global_joints_positions.f32 [K*J*3], smooth_root_2d.f32 [K*2],
-    root_y_pos.f32 [K], global_root_heading.f32 [K*2]
+    root_y_pos.f32 [K], global_root_heading.f32 [K*2]. smooth_root_2d.f32 is
+    written for every constraint type (the JSON-provided value when present,
+    otherwise the FK root (x, z) fallback); fk/meta.json records
+    smooth_root_2d_provided alongside smooth_root_2d_was_3d.
 - --batch: file with one integer per line; runs the batched variant with shared
   constraints (single T=max) and writes observed.f32/mask.f32 as
   [B*T*motion_dim] with a meta.json batch field. (Optional; the single-sample
@@ -1847,11 +1851,20 @@ conditions.
 | normalize with mean/std size != D | torch broadcast error | error |
 | stats std negative/zero | upstream does not validate | reject non-finite; allow zero (std_eps=sqrt(eps)) |
 | frames beyond per-sample length in batched variant (7.6) | IndexError | error naming sample/frame |
+| empty-frame fullbody/EE JSON (`frame_indices` `[]`) | from_dict crashes (empty rotation block / FK fails) | REJECT in the JSON parser; crop_move can still produce a resolved K=0 no-op |
+| empty-frame root2d JSON (`smooth_root_2d` `[]`) | load succeeds, conditioning write_frames crashes on reshape(0,-1) | accepted as a resolved K=0 no-op |
+| non-integral / non-numeric `frame_indices` entry | float tensor fails as an index later | REJECT; integral finite floats convert to int64 |
+| width-1 `smooth_root_2d` / `global_root_heading` column | broadcasts to both columns at write time | broadcast to both columns |
+| `joint_names: []` on base end-effector | accepted, masks only the smooth root | REJECT (require at least one name) |
+| resolve_constraint on an already-resolved set | n/a (Python objects hold their skeleton) | same skeleton succeeds; different skeleton is rejected |
+| resolve_constraints failure partway | n/a | all-or-nothing: earlier constraints stay unresolved |
 
 Notes: conditioning must be robust to K=0 entries (an empty constraint object is
-a no-op; upstream crop_move can produce them). Upstream asserts are disabled
-under python -O but the reference runs with assertions on; the C++ port should
-treat them as hard errors.
+a no-op; upstream crop_move can produce them). The JSON parser rejects K=0
+fullbody/EE documents because upstream from_dict fails on them, while K=0
+root2d and crop_move-produced K=0 sets remain valid no-ops. Upstream asserts are
+disabled under python -O but the reference runs with assertions on; the C++
+port should treat them as hard errors.
 
 ## 9.6 Where the normalisation statistics come from
 

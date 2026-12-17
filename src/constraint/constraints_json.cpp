@@ -162,14 +162,31 @@ read_frame_indices(const json& node) {
     std::vector<std::int64_t> values;
     values.reserve(node.size());
     for (const json& child : node) {
-        if (!child.is_number_integer()) {
-            return std::unexpected("field 'frame_indices' must contain only integers");
+        if (child.is_number_integer()) {
+            try {
+                values.push_back(child.get<std::int64_t>());
+            } catch (const json::exception&) {
+                return std::unexpected("field 'frame_indices' contains an integer out of range");
+            }
+            continue;
         }
-        try {
-            values.push_back(child.get<std::int64_t>());
-        } catch (const json::exception&) {
-            return std::unexpected("field 'frame_indices' contains an integer out of range");
+        // Upstream builds np.asarray(frame_indices, dtype=np.int64): Python
+        // JSON floats such as 1.0 are accepted and converted, while JSON null
+        // and strings still fail.  Only integral finite floats are accepted so
+        // a value such as 1.5 is not silently truncated.
+        if (child.is_number_float()) {
+            const double value = child.get<double>();
+            if (!std::isfinite(value) || std::floor(value) != value) {
+                return std::unexpected("field 'frame_indices' must contain only integers (got a non-integral number)");
+            }
+            if (value < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
+                value > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+                return std::unexpected("field 'frame_indices' contains an integer out of range");
+            }
+            values.push_back(static_cast<std::int64_t>(value));
+            continue;
         }
+        return std::unexpected("field 'frame_indices' must contain only integers");
     }
     return values;
 }
@@ -251,14 +268,23 @@ apply_smooth_root_quirk(numeric_tensor tensor, std::size_t frames, const std::st
         return std::unexpected(prefix + "field 'smooth_root_2d' has " + std::to_string(tensor.shape[0]) +
                                " rows but frame_indices has " + std::to_string(frames) + " entries");
     }
+    if (tensor.shape[1] == 1) {
+        // Upstream assigns a [K, 1] tensor into the two smooth-root columns and
+        // therefore broadcasts the single value to both columns.
+        was_3d = false;
+        std::vector<float> broadcast(frames * 2);
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            broadcast[frame * 2 + 0] = tensor.data[frame];
+            broadcast[frame * 2 + 1] = tensor.data[frame];
+        }
+        return broadcast;
+    }
     if (tensor.shape[1] == 2) {
         was_3d = false;
         return std::move(tensor.data);
     }
     if (tensor.shape[1] != 3) {
-        // Upstream would only broadcast/silently corrupt a width-1 array at the
-        // write step; a width other than 2 or 3 is never legitimate input.
-        return std::unexpected(prefix + "field 'smooth_root_2d' must have 2 or 3 columns (got " +
+        return std::unexpected(prefix + "field 'smooth_root_2d' must have 1, 2 or 3 columns (got " +
                                std::to_string(tensor.shape[1]) + ")");
     }
     was_3d = true;
@@ -272,13 +298,22 @@ apply_smooth_root_quirk(numeric_tensor tensor, std::size_t frames, const std::st
 
 [[nodiscard]] std::expected<std::vector<float>, std::string>
 apply_heading_shape(numeric_tensor tensor, std::size_t frames, const std::string& prefix) {
-    if (tensor.shape.size() != 2 || tensor.shape[1] != 2) {
+    if (tensor.shape.size() != 2 || (tensor.shape[1] != 1 && tensor.shape[1] != 2)) {
         return std::unexpected(prefix + "field 'global_root_heading' must be a [K, 2] array (got shape " +
                                format_shape(tensor.shape) + ")");
     }
     if (tensor.shape[0] != frames) {
         return std::unexpected(prefix + "field 'global_root_heading' has " + std::to_string(tensor.shape[0]) +
                                " rows but frame_indices has " + std::to_string(frames) + " entries");
+    }
+    if (tensor.shape[1] == 1) {
+        // Upstream writes a [K, 1] heading into two columns and broadcasts it.
+        std::vector<float> broadcast(frames * 2);
+        for (std::size_t frame = 0; frame < frames; ++frame) {
+            broadcast[frame * 2 + 0] = tensor.data[frame];
+            broadcast[frame * 2 + 1] = tensor.data[frame];
+        }
+        return broadcast;
     }
     return std::move(tensor.data);
 }
@@ -339,6 +374,15 @@ apply_heading_shape(numeric_tensor tensor, std::size_t frames, const std::string
     // JSON cannot express the inner dimensions of empty arrays, so only the
     // presence of the required fields is checked in that case.
     if (frame_count == 0) {
+        // JSON cannot express the inner dimensions ([0, J, 3]) of an empty
+        // fullbody/end-effector rotation block, so upstream fails building the
+        // constraint from such a document.  Root2d has no inner joint axis and
+        // stays a valid empty selection.  (crop_move can still produce a
+        // resolved zero-frame constraint directly without the JSON parser.)
+        if (constraint.type != constraint_type::root2d) {
+            return std::unexpected(prefix + "frame_indices must not be empty for a " +
+                                   std::string(constraint.type_name()) + " constraint");
+        }
         auto require_empty = [&](std::string_view name) -> std::expected<void, std::string> {
             const json* node = find_member(entry, name);
             if (node == nullptr) {
@@ -452,6 +496,9 @@ apply_heading_shape(numeric_tensor tensor, std::size_t frames, const std::string
                     }
                     constraint.joint_names.push_back(name_node.get<std::string>());
                 }
+                if (constraint.joint_names.empty()) {
+                    return std::unexpected(prefix + "field 'joint_names' must not be empty");
+                }
             }
         }
     }
@@ -562,6 +609,9 @@ expand_joint_names(const skeleton_data& skeleton, std::span<const std::string> n
         for (const std::string_view name : class_names) {
             names.emplace_back(name);
         }
+    }
+    if (names.empty()) {
+        return std::unexpected("end-effector constraint requires at least one joint name");
     }
     std::vector<std::int64_t> pos_indices;
     std::vector<std::int64_t> rot_indices;
@@ -691,7 +741,15 @@ std::expected<std::vector<constraint_set>, std::string> parse_constraints_json(s
 }
 
 std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleton, constraint_set& constraint) {
+    if (!is_valid_constraint_type(constraint.type)) {
+        return std::unexpected("constraint type value is out of range");
+    }
     if (constraint.resolved) {
+        if (constraint.resolved_skeleton_key != skeleton.key) {
+            return std::unexpected("constraint was resolved against skeleton '" +
+                                   std::string(constraint.resolved_skeleton_key) +
+                                   "', cannot reuse it for skeleton '" + std::string(skeleton.key) + "'");
+        }
         return {};
     }
     clear_resolved_state(constraint);
@@ -921,11 +979,17 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
 
 std::expected<void, std::string> resolve_constraints(const skeleton_data& skeleton,
                                                      std::span<constraint_set> constraints) {
-    for (std::size_t index = 0; index < constraints.size(); ++index) {
-        std::expected<void, std::string> resolved = resolve_constraint(skeleton, constraints[index]);
+    // Resolve into a scratch copy first so a failure on a later constraint
+    // leaves the caller's span untouched (all-or-nothing rollback).
+    std::vector<constraint_set> scratch(constraints.begin(), constraints.end());
+    for (std::size_t index = 0; index < scratch.size(); ++index) {
+        std::expected<void, std::string> resolved = resolve_constraint(skeleton, scratch[index]);
         if (!resolved) {
             return std::unexpected("constraint[" + std::to_string(index) + "]: " + resolved.error());
         }
+    }
+    for (std::size_t index = 0; index < scratch.size(); ++index) {
+        constraints[index] = std::move(scratch[index]);
     }
     return {};
 }
@@ -947,6 +1011,9 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
                                                      const constraint_set& constraint,
                                                      std::int64_t start,
                                                      std::int64_t end) {
+    if (!is_valid_constraint_type(constraint.type)) {
+        return std::unexpected("crop_move: constraint type value is out of range");
+    }
     if (!constraint.resolved) {
         return std::unexpected("crop_move: constraint must be resolved first");
     }
@@ -1082,7 +1149,8 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
                         static_cast<std::ptrdiff_t>(row * joint_count * kRotationElements));
     }
     out.has_smooth_root_2d = true;
-    out.resolved_smooth_root_2d = select_2(constraint.resolved_smooth_root_2d);
+    out.smooth_root_2d = select_2(constraint.resolved_smooth_root_2d);
+    out.resolved_smooth_root_2d = out.smooth_root_2d;
     out.root_y_pos = select_1(constraint.root_y_pos);
     out.heading_cos_sin = compute_global_root_headings(skeleton, out.global_joints_positions);
     out.has_heading = true;

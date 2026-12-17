@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -118,6 +119,10 @@ struct float_diff {
     float max_abs = 0.0F;
     std::size_t max_index = 0;
     std::size_t count = 0;
+    // Number of positions where either side is NaN or infinite.  A NaN
+    // difference makes every comparison false, so a NaN-vs-finite regression
+    // would otherwise look like max_abs == 0; callers must require zero here.
+    std::size_t non_finite = 0;
 };
 
 [[nodiscard]] inline float_diff max_abs_diff(std::span<const float> actual, std::span<const float> expected) {
@@ -128,11 +133,21 @@ struct float_diff {
     float_diff result;
     result.count = actual.size();
     for (std::size_t index = 0; index < actual.size(); ++index) {
+        if (!std::isfinite(actual[index]) || !std::isfinite(expected[index])) {
+            if (result.non_finite == 0) {
+                result.max_index = index;
+            }
+            ++result.non_finite;
+            continue;
+        }
         const float difference = std::fabs(actual[index] - expected[index]);
         if (difference > result.max_abs) {
             result.max_abs = difference;
             result.max_index = index;
         }
+    }
+    if (result.non_finite != 0) {
+        result.max_abs = std::numeric_limits<float>::infinity();
     }
     return result;
 }
@@ -154,15 +169,16 @@ class test_reporter {
     void check_close(std::span<const float> actual, std::span<const float> expected, float tolerance,
                      const std::string& label) {
         const float_diff diff = max_abs_diff(actual, expected);
-        const bool ok = diff.max_abs <= tolerance;
+        const bool ok = diff.non_finite == 0 && diff.max_abs <= tolerance;
         ++checks_;
         if (ok) {
-            std::printf("[ ok ] %s: max_abs=%.3e (index %zu, tolerance %.1e)" "\n", label.c_str(),
+            std::printf("[ ok ] %s: max_abs=%.3e non_finite=0 (index %zu, tolerance %.1e)" "\n", label.c_str(),
                         static_cast<double>(diff.max_abs), diff.max_index, static_cast<double>(tolerance));
         } else {
             ++failures_;
-            std::printf("[FAIL] %s: max_abs=%.3e at index %zu (actual %.9g vs expected %.9g), tolerance %.1e" "\n",
-                        label.c_str(), static_cast<double>(diff.max_abs), diff.max_index,
+            std::printf("[FAIL] %s: max_abs=%.3e non_finite=%zu at index %zu (actual %.9g vs expected %.9g), "
+                        "tolerance %.1e" "\n",
+                        label.c_str(), static_cast<double>(diff.max_abs), diff.non_finite, diff.max_index,
                         static_cast<double>(actual[diff.max_index]), static_cast<double>(expected[diff.max_index]),
                         static_cast<double>(tolerance));
         }

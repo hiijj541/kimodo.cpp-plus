@@ -360,6 +360,14 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
         if (!constraint.resolved) {
             return std::unexpected(constraint_label + "constraint is not resolved (call resolve_constraint first)");
         }
+        if (!is_valid_constraint_type(constraint.type)) {
+            return std::unexpected(constraint_label + "constraint type value is out of range");
+        }
+        if (constraint.resolved_skeleton_key != skeleton.key) {
+            return std::unexpected(constraint_label + "constraint was resolved against skeleton '" +
+                                   std::string(constraint.resolved_skeleton_key) +
+                                   "', not the conditioning skeleton '" + std::string(skeleton.key) + "'");
+        }
         const std::size_t k = constraint.frames();
         for (const std::int64_t frame : constraint.frame_indices) {
             if (frame < 0 || static_cast<std::uint64_t>(frame) >= static_cast<std::uint64_t>(frame_count)) {

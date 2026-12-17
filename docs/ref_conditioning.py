@@ -272,13 +272,16 @@ def _smooth_root_3d_quirk(smooth_root_2d, what: str):
     parity; the C++ module should do the same and may additionally warn.
     """
     s = np.asarray(smooth_root_2d, dtype=np.float32)
-    if s.shape[-1] == 3:
+    if s.ndim >= 1 and s.shape[-1] == 3:
         print(
             f"WARNING: {what}: 3-component smooth_root_2d input is sliced with "
             "columns [0,1] (x,y) to match upstream constraints.py; pass 2-component (x,z).",
             file=sys.stderr,
         )
         s = s[..., [0, 1]]
+    elif s.ndim >= 1 and s.shape[-1] == 1:
+        # A single-column value broadcasts across the two smooth-root columns.
+        s = np.repeat(s, 2, axis=-1)
     return s
 
 
@@ -556,6 +559,14 @@ def get_unique_index_and_data(indices: np.ndarray, data: np.ndarray):
     last = [0] * len(order)
     for i, row in enumerate(rows):
         last[key_to_pos[tuple(row)]] = i  # scatter: last write wins
+    if not order:
+        data_array = np.asarray(data)
+        if one_d:
+            return (np.asarray([], dtype=np.int64),
+                    data_array[np.asarray([], dtype=np.int64)])
+        width = indices.shape[1] if indices.ndim == 2 else 1
+        return (np.zeros((0, width), dtype=np.int64),
+                np.zeros((0,) + data_array.shape[1:], dtype=data_array.dtype))
     unique = np.asarray([k[0] if one_d else list(k) for k in order], dtype=np.int64)
     return unique, np.asarray(data)[np.asarray(last, dtype=np.int64)]
 
@@ -580,14 +591,25 @@ class ConditionWriters:
         s = self.slice_dict[fname]
         cols = list(components) if components is not None else list(range(s.stop - s.start))
         cols = np.asarray([s.start + c for c in cols], dtype=np.int64)
-        values = np.asarray(values, dtype=np.float32).reshape(len(frame_idx), -1)
-        self.observed[np.asarray(frame_idx, dtype=np.int64)[:, None], cols[None, :]] = values
-        self.mask[np.asarray(frame_idx, dtype=np.int64)[:, None], cols[None, :]] = True
+        frame_idx = np.asarray(frame_idx, dtype=np.int64)
+        if len(frame_idx) == 0:
+            return
+        values = np.asarray(values, dtype=np.float32)
+        if values.size == 0:
+            values = np.zeros((len(frame_idx), len(cols)), dtype=np.float32)
+        else:
+            values = values.reshape(len(frame_idx), -1)
+            if values.shape[1] == 1 and len(cols) > 1:
+                values = np.broadcast_to(values, (len(frame_idx), len(cols)))
+        self.observed[frame_idx[:, None], cols[None, :]] = values
+        self.mask[frame_idx[:, None], cols[None, :]] = True
 
     def write_joints(self, fname, pair_indices, values):
         s = self.slice_dict[fname]
         stride = (s.stop - s.start) // self.joints_per_block(fname)
         pair_indices = np.asarray(pair_indices, dtype=np.int64)
+        if pair_indices.size == 0:
+            return
         rows = np.repeat(pair_indices[:, 0, None], stride, axis=1)
         cols = s.start + pair_indices[:, 1, None] * stride + np.arange(stride, dtype=np.int64)[None, :]
         values = np.asarray(values, dtype=np.float32).reshape(-1, stride)

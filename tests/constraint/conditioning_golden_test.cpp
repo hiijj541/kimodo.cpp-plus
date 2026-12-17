@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -142,12 +143,13 @@ case_summary run_case(const std::filesystem::path& case_dir, const json& manifes
     }
     summary.mask_mismatches = mask_mismatches;
     ++summary.checks;
-    reporter.check(summary.observed_raw_error <= kObservedTolerance,
+    reporter.check(raw_diff.non_finite == 0 && summary.observed_raw_error <= kObservedTolerance,
                    prefix + "raw observed matches upstream (max_abs=" + std::to_string(summary.observed_raw_error) +
-                       ")");
-    reporter.check(summary.observed_normalized_error <= kObservedTolerance,
+                       ", non_finite=" + std::to_string(raw_diff.non_finite) + ")");
+    reporter.check(norm_diff.non_finite == 0 && summary.observed_normalized_error <= kObservedTolerance,
                    prefix + "normalized observed matches upstream (max_abs=" +
-                       std::to_string(summary.observed_normalized_error) + ")");
+                       std::to_string(summary.observed_normalized_error) +
+                       ", non_finite=" + std::to_string(norm_diff.non_finite) + ")");
     reporter.check(mask_mismatches == 0,
                    prefix + "mask is bit identical to upstream (" + std::to_string(mask_mismatches) +
                        " mismatches)");
@@ -166,7 +168,8 @@ case_summary run_case(const std::filesystem::path& case_dir, const json& manifes
         only_root2d = only_root2d && constraint.type == kimodo::detail::constraint_type::root2d;
     }
     if (only_root2d) {
-        reporter.check(summary.observed_raw_error == 0.0F && summary.observed_normalized_error == 0.0F,
+        reporter.check(raw_diff.non_finite == 0 && norm_diff.non_finite == 0 &&
+                           summary.observed_raw_error == 0.0F && summary.observed_normalized_error == 0.0F,
                        prefix + "root2d-only condition is bit identical to upstream");
     }
 
@@ -175,6 +178,7 @@ case_summary run_case(const std::filesystem::path& case_dir, const json& manifes
     reporter.check(fk_entries.size() == raw->constraints.size(),
                    prefix + "resolved constraint count matches the FK dump");
     float fk_error = 0.0F;
+    std::size_t fk_non_finite = 0;
     for (std::size_t index = 0; index < fk_entries.size() && index < raw->constraints.size(); ++index) {
         const json& entry = fk_entries[index];
         const kimodo::detail::constraint_set& constraint = raw->constraints[index];
@@ -207,6 +211,7 @@ case_summary run_case(const std::filesystem::path& case_dir, const json& manifes
                 return;
             }
             const kimodo::test::float_diff diff = max_abs_diff(actual, expected);
+            fk_non_finite += diff.non_finite;
             fk_error = std::max(fk_error, diff.max_abs);
         };
         compare("global_joints_positions.f32", constraint.global_joints_positions, "global positions");
@@ -223,8 +228,9 @@ case_summary run_case(const std::filesystem::path& case_dir, const json& manifes
         }
     }
     summary.fk_error = fk_error;
-    reporter.check(fk_error <= kFkTolerance,
-                   prefix + "from_dict FK intermediates match upstream (max_abs=" + std::to_string(fk_error) + ")");
+    reporter.check(fk_non_finite == 0 && fk_error <= kFkTolerance,
+                   prefix + "from_dict FK intermediates match upstream (max_abs=" + std::to_string(fk_error) +
+                       ", non_finite=" + std::to_string(fk_non_finite) + ")");
     return summary;
 }
 
@@ -235,6 +241,18 @@ int main(int argc, char** argv) {
         kimodo::test::data_dir_from_args(argc, argv, "tests/constraint/data/conditioning");
     test_reporter reporter;
     try {
+        // M-03 self-check: a NaN-vs-finite difference must never look like a
+        // zero max_abs.  The comparison helper counts non-finite entries and
+        // reports an infinite maximum so tolerance gates always fail.
+        {
+            const float nan_value = std::numeric_limits<float>::quiet_NaN();
+            const std::vector<float> nan_actual{nan_value, 1.0F};
+            const std::vector<float> finite_expected{0.0F, 1.0F};
+            const kimodo::test::float_diff nan_diff = max_abs_diff(nan_actual, finite_expected);
+            reporter.check(nan_diff.non_finite == 1 && !(nan_diff.max_abs <= kObservedTolerance) &&
+                               !std::isfinite(nan_diff.max_abs),
+                           "comparison: NaN vs finite is counted as non-finite and fails the tolerance gate");
+        }
         const json manifest = read_json(data_dir / "manifest.json");
         const json& cases = manifest["cases"];
         reporter.check(cases.is_array() && !cases.empty(), "manifest has a non-empty case list");

@@ -263,12 +263,27 @@ def diff_stats(expected: np.ndarray, actual: np.ndarray) -> dict[str, Any]:
     if result["shape_mismatch"] or expected.size == 0:
         result.update({"max_abs": None, "mean_abs": None, "mismatch_count": None})
         return result
+    expected_non_finite = int(np.count_nonzero(~np.isfinite(expected)))
+    actual_non_finite = int(np.count_nonzero(~np.isfinite(actual)))
+    non_finite = int(np.count_nonzero(~np.isfinite(expected) | ~np.isfinite(actual)))
     delta = np.abs(expected - actual)
+    # NaN comparisons are always false and would silently hide a NaN-vs-finite
+    # regression; report an infinite maximum whenever either side is non-finite.
+    max_abs = float(delta.max()) if delta.size else 0.0
+    mean_abs = float(delta.mean()) if delta.size else 0.0
+    if non_finite != 0:
+        max_abs = float("inf")
+        mean_abs = float("inf")
     result.update(
         {
-            "max_abs": float(delta.max()) if delta.size else 0.0,
-            "mean_abs": float(delta.mean()) if delta.size else 0.0,
-            "mismatch_count": int(np.count_nonzero(delta != 0.0)),
+            "max_abs": max_abs,
+            "mean_abs": mean_abs,
+            "mismatch_count": int(
+                np.count_nonzero(~np.isfinite(expected) | ~np.isfinite(actual) | (expected != actual))
+            ),
+            "expected_non_finite": expected_non_finite,
+            "actual_non_finite": actual_non_finite,
+            "non_finite": non_finite,
         }
     )
     return result
