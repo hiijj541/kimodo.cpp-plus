@@ -174,24 +174,41 @@ std::expected<void, std::string> validate_motion_gguf(const gguf_file &file) {
     // text-mask path is not implemented in this runtime, so use_text_mask=true
     // is always rejected instead of silently changing attention semantics.
     std::string legacy_defaults;
+    const auto has_other_type = [&](const char *key) {
+        return file.uints.contains(key) || file.floats.contains(key) || file.bools.contains(key);
+    };
     const auto activation = file.strings.find("kimodo.activation");
-    if (activation == file.strings.end()) legacy_defaults += " kimodo.activation=gelu";
-    else if (activation->second != "gelu")
+    if (activation == file.strings.end()) {
+        if (has_other_type("kimodo.activation"))
+            return std::unexpected("motion GGUF kimodo.activation has an unsupported metadata type");
+        legacy_defaults += " kimodo.activation=gelu";
+    } else if (activation->second != "gelu")
         return std::unexpected("motion GGUF kimodo.activation=" + activation->second +
                                " is unsupported (the runtime requires gelu)");
     const auto norm_order = file.strings.find("kimodo.norm_order");
-    if (norm_order == file.strings.end()) legacy_defaults += " kimodo.norm_order=post";
-    else if (norm_order->second != "post")
+    if (norm_order == file.strings.end()) {
+        if (has_other_type("kimodo.norm_order"))
+            return std::unexpected("motion GGUF kimodo.norm_order has an unsupported metadata type");
+        legacy_defaults += " kimodo.norm_order=post";
+    } else if (norm_order->second != "post")
         return std::unexpected("motion GGUF kimodo.norm_order=" + norm_order->second +
                                " is unsupported (the runtime requires post, i.e. upstream norm_first=false)");
     const auto mask_mode = file.strings.find("kimodo.motion_mask_mode");
-    if (mask_mode == file.strings.end()) legacy_defaults += " kimodo.motion_mask_mode=concat";
-    else if (mask_mode->second != "concat")
+    if (mask_mode == file.strings.end()) {
+        if (has_other_type("kimodo.motion_mask_mode"))
+            return std::unexpected("motion GGUF kimodo.motion_mask_mode has an unsupported metadata type");
+        legacy_defaults += " kimodo.motion_mask_mode=concat";
+    } else if (mask_mode->second != "concat")
         return std::unexpected("motion GGUF kimodo.motion_mask_mode=" + mask_mode->second +
                                " is unsupported (the runtime requires concat)");
     const auto use_text_mask = file.bools.find("kimodo.use_text_mask");
-    if (use_text_mask == file.bools.end()) legacy_defaults += " kimodo.use_text_mask=false";
-    else if (use_text_mask->second)
+    if (use_text_mask == file.bools.end()) {
+        if (file.strings.contains("kimodo.use_text_mask") ||
+            file.uints.contains("kimodo.use_text_mask") ||
+            file.floats.contains("kimodo.use_text_mask"))
+            return std::unexpected("motion GGUF kimodo.use_text_mask has an unsupported metadata type");
+        legacy_defaults += " kimodo.use_text_mask=false";
+    } else if (use_text_mask->second)
         return std::unexpected("motion GGUF kimodo.use_text_mask=true is unsupported "
                                "(the runtime only implements the released use_text_mask=false path)");
     if (!legacy_defaults.empty())

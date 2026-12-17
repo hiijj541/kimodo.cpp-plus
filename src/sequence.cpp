@@ -129,6 +129,8 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
     for(size_t index=0;index<segments.size();++index){
         const auto&segment=segments[index];
         if(auto valid=validate_segment(segment); !valid)return std::unexpected(valid.error());
+        if(segments.size()>1&&transition_frames>=segment.frames)
+            return std::unexpected("num_transition_frames must be shorter than every sequence segment");
         const size_t sampled_frames=segment.frames+(index?transition_frames:0);
         if(segment.initial_noise.size()!=sampled_frames*D)return std::unexpected("invalid sampled sequence segment");
         const bool has_user=!segment.observed.empty();

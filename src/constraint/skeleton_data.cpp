@@ -78,7 +78,6 @@ using gen::somaskel77_left_hand_rot_indices;
 using gen::somaskel77_names;
 using gen::somaskel77_neutral_joints;
 using gen::somaskel77_parents;
-using gen::somaskel77_relaxed_hands_rest_pose_rots;
 using gen::somaskel77_rest_pose_local_rots;
 using gen::somaskel77_right_foot_pos_indices;
 using gen::somaskel77_right_foot_rot_indices;
@@ -86,7 +85,6 @@ using gen::somaskel77_right_hand_pos_indices;
 using gen::somaskel77_right_hand_rot_indices;
 using gen::somaskel77_root_idx;
 using gen::soma30_to_soma77_joint_slice;
-using gen::soma77_relaxed_hands_rest_pose_rots;
 
 // Compile-time cross-checks: the generated tables must agree with the public
 // API constants and each other.
