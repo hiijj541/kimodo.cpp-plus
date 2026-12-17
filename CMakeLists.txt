@@ -1,28 +1,23 @@
 cmake_minimum_required(VERSION 3.25)
-project(kimodo LANGUAGES CXX)
+project(kimodo VERSION 1.0.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 option(KIMODO_BUILD_TESTS "Build Kimodo tests" ON)
 option(KIMODO_ENABLE_VULKAN "Enable GGML Vulkan backend when GGML is available" ON)
 option(KIMODO_ENABLE_FUZZERS "Build libFuzzer parser targets" OFF)
+# L-104: CTest must be included before subdirectories so BUILD_TESTING is
+# defined when src/constraint decides whether to register its tests.
+include(CTest)
 set(KIMODO_GGML_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ggml" CACHE PATH "Pinned GGML submodule source directory")
 set(KIMODO_ROOT_PARITY_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/kimodo-smplx-rp-v1-f32.gguf" CACHE FILEPATH "F32 motion GGUF required by parity tests")
 set(KIMODO_ROOT_PARITY_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/smplx-zero-embedding" CACHE PATH "Fixture directory required by motion parity tests")
 set(KIMODO_LLM_TEXT_BUNDLE "${CMAKE_CURRENT_SOURCE_DIR}/generated/llm2vec-text-bundle" CACHE PATH "Native LLM2Vec GGUF component bundle required by text parity tests")
-# The tokenizer test needs the tokenizer GGUF, which lives either inside the
-# bundle directory or next to the monolithic text-bundle file.  Resolve the
-# default from whichever form KIMODO_LLM_TEXT_BUNDLE uses; a missing file makes
-# the test report SKIP 77 instead of failing.
-if(IS_DIRECTORY "${KIMODO_LLM_TEXT_BUNDLE}")
-  set(_kimodo_default_tokenizer "${KIMODO_LLM_TEXT_BUNDLE}/tokenizer.gguf")
-elseif(KIMODO_LLM_TEXT_BUNDLE)
-  get_filename_component(_kimodo_bundle_directory "${KIMODO_LLM_TEXT_BUNDLE}" DIRECTORY)
-  set(_kimodo_default_tokenizer "${_kimodo_bundle_directory}/tokenizer.gguf")
-else()
-  set(_kimodo_default_tokenizer "")
-endif()
-set(KIMODO_LLM_TOKENIZER "${_kimodo_default_tokenizer}" CACHE FILEPATH "Tokenizer GGUF used by kimodo-llm-tokenizer-test")
+# M-31: the tokenizer path is derived from the current KIMODO_LLM_TEXT_BUNDLE
+# value at test-registration time below; it is deliberately not written into
+# the CMake cache, so configuring while the bundle is absent cannot leave a
+# sticky wrong path.  An explicit -DKIMODO_LLM_TOKENIZER=/path/to/tokenizer.gguf
+# overrides the derivation.
 set(KIMODO_LLM_TEXT_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/llm2vec-real-prompt" CACHE PATH "Captured LLM2Vec fixture required by text parity tests")
 set(KIMODO_MULTIPROMPT_FIXTURE "" CACHE PATH "Optional extracted upstream multi-prompt fixture for raw trajectory parity")
 # M-04 / L-033 / L-055: DDIM/CFG and feature normalization must not be
@@ -40,7 +35,10 @@ set_source_files_properties(
   PROPERTIES COMPILE_OPTIONS "${_kimodo_diffusion_fp_options}")
 add_library(kimodo src/capi.cpp src/model.cpp src/gguf.cpp src/diffusion.cpp src/motion_rep.cpp src/motion_decode.cpp)
 add_library(kimodo::kimodo ALIAS kimodo)
-target_include_directories(kimodo PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+target_include_directories(kimodo PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:include>")
+target_compile_features(kimodo PUBLIC cxx_std_23)
 # Propagate the shared-library export/import switch to consumers only when the
 # library really is a shared object.  The default build is static, so defining
 # KIMODO_SHARED there would make public headers claim a DLL/visibility contract
@@ -73,8 +71,15 @@ if(EXISTS "${KIMODO_GGML_SOURCE_DIR}/CMakeLists.txt")
   set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
   set(GGML_VULKAN ${KIMODO_ENABLE_VULKAN} CACHE BOOL "" FORCE)
   set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
-  set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+  # The GGML backend libraries must be shared (.so) so the Docker image can
+  # copy libggml*.so*.  Scope BUILD_SHARED_LIBS to the GGML subdirectory so the
+  # forced cache entry does not turn this project's kimodo target from the
+  # documented default static library into a shared library on a later
+  # configure (L-106).
+  set(_kimodo_previous_build_shared_libs "${BUILD_SHARED_LIBS}")
+  set(BUILD_SHARED_LIBS ON)
   add_subdirectory("${KIMODO_GGML_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/ggml" EXCLUDE_FROM_ALL)
+  set(BUILD_SHARED_LIBS "${_kimodo_previous_build_shared_libs}")
   set(KIMODO_HAVE_GGML TRUE)
   set(KIMODO_VK_LIBS)
   set(KIMODO_VK_DEFS)
@@ -82,7 +87,61 @@ if(EXISTS "${KIMODO_GGML_SOURCE_DIR}/CMakeLists.txt")
     set(KIMODO_VK_LIBS ggml-vulkan)
     set(KIMODO_VK_DEFS KIMODO_HAVE_GGML_VULKAN=1)
   endif()
-  target_link_libraries(kimodo PRIVATE ggml ${KIMODO_VK_LIBS})
+  # CMake's install(EXPORT) requires every linked target to belong to an export
+  # set, including private dependencies of a shared library.  GGML is a
+  # third-party tree that is not installed: for static kimodo builds the
+  # BUILD_INTERFACE expression keeps GGML out of the install export, and for
+  # shared kimodo builds the already-built GGML shared libraries are linked by
+  # file path with their compile usage requirements propagated explicitly, so
+  # the exported target stays free of non-exportable GGML targets (L-109).
+  if(_kimodo_library_type STREQUAL "SHARED_LIBRARY" OR _kimodo_library_type STREQUAL "MODULE_LIBRARY")
+    set(_kimodo_ggml_link_targets ggml)
+    if(TARGET ggml-base)
+      list(APPEND _kimodo_ggml_link_targets ggml-base)
+    endif()
+    foreach(_kimodo_backend_target IN LISTS GGML_AVAILABLE_BACKENDS)
+      if(TARGET "${_kimodo_backend_target}")
+        list(APPEND _kimodo_ggml_link_targets "${_kimodo_backend_target}")
+      endif()
+    endforeach()
+    if(TARGET ggml-vulkan)
+      list(APPEND _kimodo_ggml_link_targets ggml-vulkan)
+    endif()
+    list(REMOVE_DUPLICATES _kimodo_ggml_link_targets)
+    set(_kimodo_ggml_link_items)
+    set(_kimodo_ggml_include_directories)
+    set(_kimodo_ggml_compile_definitions)
+    foreach(_kimodo_ggml_target IN LISTS _kimodo_ggml_link_targets)
+      list(APPEND _kimodo_ggml_link_items
+        "$<BUILD_INTERFACE:$<TARGET_FILE:${_kimodo_ggml_target}>>")
+      get_target_property(_kimodo_ggml_include_directories_for_target
+        "${_kimodo_ggml_target}" INTERFACE_INCLUDE_DIRECTORIES)
+      if(_kimodo_ggml_include_directories_for_target)
+        list(APPEND _kimodo_ggml_include_directories
+          ${_kimodo_ggml_include_directories_for_target})
+      endif()
+      get_target_property(_kimodo_ggml_definitions_for_target
+        "${_kimodo_ggml_target}" INTERFACE_COMPILE_DEFINITIONS)
+      if(_kimodo_ggml_definitions_for_target)
+        list(APPEND _kimodo_ggml_compile_definitions
+          ${_kimodo_ggml_definitions_for_target})
+      endif()
+    endforeach()
+    list(REMOVE_DUPLICATES _kimodo_ggml_include_directories)
+    list(REMOVE_DUPLICATES _kimodo_ggml_compile_definitions)
+    target_include_directories(kimodo PRIVATE
+      "$<BUILD_INTERFACE:${_kimodo_ggml_include_directories}>")
+    if(_kimodo_ggml_compile_definitions)
+      target_compile_definitions(kimodo PRIVATE ${_kimodo_ggml_compile_definitions})
+    endif()
+    target_link_libraries(kimodo PRIVATE ${_kimodo_ggml_link_items})
+    set_target_properties(kimodo PROPERTIES
+      BUILD_RPATH "$<TARGET_FILE_DIR:ggml>")
+  else()
+    target_link_libraries(kimodo PRIVATE
+      $<BUILD_INTERFACE:ggml>
+      $<BUILD_INTERFACE:${KIMODO_VK_LIBS}>)
+  endif()
   target_compile_definitions(kimodo PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
   target_link_libraries(kmd-inspect PRIVATE ggml)
   target_compile_definitions(kmd-inspect PRIVATE KIMODO_HAVE_GGML=1)
@@ -141,7 +200,6 @@ if(EXISTS "${KIMODO_GGML_SOURCE_DIR}/CMakeLists.txt")
   target_link_libraries(kimodo-llm-text-session-parity PRIVATE ggml ${KIMODO_VK_LIBS})
   target_compile_definitions(kimodo-llm-text-session-parity PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
 endif()
-include(CTest)
 if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   add_executable(kimodo-capi-test tests/capi_test.cpp)
   target_link_libraries(kimodo-capi-test PRIVATE kimodo)
@@ -162,14 +220,47 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_test.py")
     add_test(NAME kimodo-quantization-metrics-test
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/quantization_metrics_test.py")
+    # L-009: generated skeleton tables and FK golden data must stay in sync
+    # with their generators.  The checks run only when the configured Python
+    # interpreter can import the generator dependencies (torch and numpy).
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" -c "import torch, numpy"
+      RESULT_VARIABLE _kimodo_generator_python_status
+      OUTPUT_QUIET ERROR_QUIET)
+    if(_kimodo_generator_python_status EQUAL 0)
+      add_test(NAME kimodo-gen-skeleton-data-check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_skeleton_data.py" --check)
+      add_test(NAME kimodo-gen-fk-golden-check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_fk_golden.py" --check)
+    else()
+      message(STATUS "L-009 generator --check tests not registered: ${Python3_EXECUTABLE} cannot import torch and numpy")
+    endif()
   endif()
   if(KIMODO_HAVE_GGML)
+    # M-31: derive the tokenizer path from the current KIMODO_LLM_TEXT_BUNDLE
+    # value when the test is registered.  A bundle directory owns
+    # <bundle>/tokenizer.gguf; a monolithic <name>.gguf bundle keeps
+    # tokenizer.gguf next to it.  An explicit -DKIMODO_LLM_TOKENIZER=...
+    # value overrides the derivation.
+    if(DEFINED KIMODO_LLM_TOKENIZER AND NOT KIMODO_LLM_TOKENIZER STREQUAL "")
+      set(_kimodo_tokenizer_path "${KIMODO_LLM_TOKENIZER}")
+    elseif(IS_DIRECTORY "${KIMODO_LLM_TEXT_BUNDLE}")
+      set(_kimodo_tokenizer_path "${KIMODO_LLM_TEXT_BUNDLE}/tokenizer.gguf")
+    elseif(KIMODO_LLM_TEXT_BUNDLE MATCHES "\\.gguf$")
+      get_filename_component(_kimodo_text_bundle_directory "${KIMODO_LLM_TEXT_BUNDLE}" DIRECTORY)
+      set(_kimodo_tokenizer_path "${_kimodo_text_bundle_directory}/tokenizer.gguf")
+    elseif(KIMODO_LLM_TEXT_BUNDLE)
+      set(_kimodo_tokenizer_path "${KIMODO_LLM_TEXT_BUNDLE}/tokenizer.gguf")
+    else()
+      set(_kimodo_tokenizer_path "")
+    endif()
+    message(STATUS "kimodo tokenizer test path: ${_kimodo_tokenizer_path}")
     # Register the tokenizer test that previously only built.  It needs the
-    # tokenizer GGUF next to the configured text bundle; without that (or the
-    # optional upstream token-id fixture) it reports SKIP 77 and still runs its
-    # hardcoded UTF-8 cases when the tokenizer exists.
+    # resolved tokenizer GGUF next to the configured text bundle; without that
+    # (or the optional upstream token-id fixture) it reports SKIP 77 and still
+    # runs its hardcoded UTF-8 cases when the tokenizer exists.
     add_test(NAME kimodo-llm-tokenizer-test
-      COMMAND kimodo-llm-tokenizer-test "${KIMODO_LLM_TOKENIZER}" "${KIMODO_LLM_TEXT_FIXTURE}")
+      COMMAND kimodo-llm-tokenizer-test "${_kimodo_tokenizer_path}" "${KIMODO_LLM_TEXT_FIXTURE}")
     set_tests_properties(kimodo-llm-tokenizer-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME kimodo-llm-text-session-cpu
       COMMAND "${CMAKE_COMMAND}" -E env KIMODO_BACKEND=cpu "$<TARGET_FILE:kimodo-llm-text-session-parity>" "${KIMODO_LLM_TEXT_BUNDLE}" "${KIMODO_LLM_TEXT_FIXTURE}")
@@ -275,3 +366,38 @@ if(KIMODO_ENABLE_FUZZERS)
   target_compile_options(kimodo-gguf-fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
   target_link_options(kimodo-gguf-fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()
+# ---------------------------------------------------------------------------
+# Installation (L-109): public headers, the kimodo libraries, CLI tools and a
+# CMake package export.  Third-party trees (ggml/, third_party/) and test
+# binaries are deliberately not installed.
+# ---------------------------------------------------------------------------
+install(TARGETS kimodo
+  EXPORT kimodoTargets
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin)
+install(DIRECTORY include/kimodo DESTINATION include)
+set(KIMODO_INSTALL_TOOLS kmd-inspect)
+if(KIMODO_HAVE_GGML)
+  list(APPEND KIMODO_INSTALL_TOOLS
+    kmd-generate kmd-encode kmd-quantize-text kmd-pack-text
+    kmd-sample-fixture kmd-sample-embedding)
+endif()
+install(TARGETS ${KIMODO_INSTALL_TOOLS} RUNTIME DESTINATION bin)
+include(CMakePackageConfigHelpers)
+configure_package_config_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/cmake/kimodoConfig.cmake.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/kimodoConfig.cmake"
+  INSTALL_DESTINATION lib/cmake/kimodo)
+write_basic_package_version_file(
+  "${CMAKE_CURRENT_BINARY_DIR}/kimodoConfigVersion.cmake"
+  VERSION "${PROJECT_VERSION}"
+  COMPATIBILITY SameMajorVersion)
+install(EXPORT kimodoTargets
+  FILE kimodoTargets.cmake
+  NAMESPACE kimodo::
+  DESTINATION lib/cmake/kimodo)
+install(FILES
+  "${CMAKE_CURRENT_BINARY_DIR}/kimodoConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/kimodoConfigVersion.cmake"
+  DESTINATION lib/cmake/kimodo)

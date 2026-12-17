@@ -1,0 +1,23 @@
+name: generator checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  generator-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install generator dependencies
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple "torch==2.2.0" "numpy>=1.24,<2"
+      - name: Verify generated skeleton tables (L-009)
+        run: python tools/gen_skeleton_data.py --check
+      - name: Verify FK golden data (L-009)
+        run: python tools/gen_fk_golden.py --check
+      - name: Verify vendored file hashes
+        run: python tools/gen_vendor_manifest.py --check

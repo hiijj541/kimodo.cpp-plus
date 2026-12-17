@@ -371,8 +371,10 @@ P2 — optional/non-runtime (inventory only):
   backend path and the x86_64 MotionCorrection build (not available on the
   aarch64 CPU acceptance host; x86 sources unchanged), concurrency stress of
   simultaneous generations on one model, and any feature explicitly marked `N/A`
-  above. There are no `install()`/`export()` CMake rules anywhere in the
-  repository (pre-existing baseline property; installation is out of scope).
+  above. CMake install/export rules were added in L-109 (public headers,
+  kimodo libraries, CLI tools and a CMake package export under
+  `lib/cmake/kimodo`; third-party trees and test binaries are not installed;
+  see `docs/BUILD.md` §3.5).
 
 ## 15. Known limitations / environment constraints
 

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 template <class T> static void put(std::ofstream &out, T value) {
@@ -65,14 +66,29 @@ int main(int argc, char **argv) {
     }
 
     if (argc == 2 || argc == 3) {
-        // ctest passes the configured text bundle as argv[2].  A directory (or
-        // an empty/nonexistent path) is not a bundle: load the motion model
-        // without text and skip the text-generation branch instead of failing
-        // the whole C API regression.
-        const bool has_text_bundle =
-            argc == 3 && std::filesystem::is_regular_file(argv[2]);
         kimodo_runtime_options runtime{};
         runtime.size = sizeof(runtime);
+        // M-32: the production text bundle is a component directory; accept
+        // both a directory bundle and a monolithic .gguf file here.  A
+        // missing/empty argument still selects the no-text motion path.
+        const bool has_text_bundle = argc == 3 &&
+            (std::filesystem::is_directory(argv[2]) ||
+             std::filesystem::is_regular_file(argv[2]));
+        // A text bundle directory without tokenizer.gguf must be rejected by
+        // the text-load firewall rather than being silently ignored.
+        const auto incomplete_text_bundle =
+            std::filesystem::temp_directory_path() / "kimodo-capi-test-incomplete-text-bundle";
+        std::error_code cleanup_error;
+        std::filesystem::remove_all(incomplete_text_bundle, cleanup_error);
+        cleanup_error.clear();
+        std::filesystem::create_directories(incomplete_text_bundle, cleanup_error);
+        if (!cleanup_error) {
+            auto *rejected_text = kimodo_model_load(
+                argv[1], incomplete_text_bundle.string().c_str(), nullptr, &runtime,
+                error, sizeof(error));
+            assert(rejected_text == nullptr && std::strlen(error) > 0);
+            std::filesystem::remove_all(incomplete_text_bundle, cleanup_error);
+        }
         auto *loaded = kimodo_model_load(argv[1], has_text_bundle ? argv[2] : nullptr,
                                          nullptr, &runtime, error, sizeof(error));
         assert(loaded != nullptr);

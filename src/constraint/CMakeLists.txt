@@ -35,6 +35,11 @@ endif()
 add_library(kimodo_constraint STATIC ${KIMODO_CONSTRAINT_SOURCES})
 set_target_properties(kimodo_constraint PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(kimodo::constraint ALIAS kimodo_constraint)
+install(TARGETS kimodo_constraint
+  EXPORT kimodoTargets
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin)
 target_include_directories(kimodo_constraint INTERFACE
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
   # Vendored nlohmann/json single header (third_party/nlohmann/json.hpp), used by
@@ -58,6 +63,7 @@ target_link_libraries(kmd-constraint-dump PRIVATE kimodo_constraint)
 if(NOT MSVC)
   target_compile_options(kmd-constraint-dump PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 endif()
+install(TARGETS kmd-constraint-dump RUNTIME DESTINATION bin)
 
 # ---------------------------------------------------------------------------
 # Unit tests (T4): skeleton data / 30<->77 conversion, math3d, exact FK.
@@ -66,11 +72,11 @@ endif()
 # tools/gen_fk_golden.py) and is passed to the test binaries as argv[1], so the
 # tests do not bake source paths into the binaries.
 #
-# This CMakeLists runs before the top-level include(CTest), so tests are gated
-# on KIMODO_BUILD_TESTS and enable_testing() is called here explicitly.
+# include(CTest) is called at the top of the root CMakeLists.txt (L-104), so
+# BUILD_TESTING is already defined here; with -DBUILD_TESTING=OFF none of the
+# constraint test targets are configured or built.
 # ---------------------------------------------------------------------------
-if(KIMODO_BUILD_TESTS)
-  enable_testing()
+if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   set(KIMODO_CONSTRAINT_TEST_DATA_DIR
     "${CMAKE_CURRENT_SOURCE_DIR}/../../tests/constraint/data")
   set(KIMODO_CONSTRAINT_TEST_INCLUDE_DIR

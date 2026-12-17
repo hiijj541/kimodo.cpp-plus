@@ -96,10 +96,16 @@ cmake -S . -B build -G Ninja \
 cmake --build build -j4
 ```
 
-Artifacts: `build/libkimodo.a`, `build/libkimodo.so`, `build/kmd-generate`,
+Artifacts (default static build): `build/libkimodo.a`,
+`build/src/constraint/libkimodo_constraint.a`, `build/kmd-generate`,
 `build/kmd-encode`, `build/kmd-inspect`, `build/kmd-quantize-text`,
 `build/kmd-pack-text`, `build/kmd-sample-*`,
 `build/src/constraint/kmd-constraint-dump`, plus the test executables.
+`kimodo` is a static library by default; configure with
+`-DBUILD_SHARED_LIBS=ON` to build `build/libkimodo.so` instead (on Windows,
+`kimodo.dll`). The GGML backend libraries are always built shared when GGML is
+present; the `BUILD_SHARED_LIBS` setting for GGML does not leak into `kimodo`
+on subsequent reconfigures (L-106).
 
 `KIMODO_ENABLE_VULKAN=OFF` is required on hosts without the Vulkan SDK/loader;
 the default is `ON`, but the Vulkan backend is only built when GGML provides the
@@ -140,15 +146,56 @@ no model downloads, no GPU, no text bundle.
 | Option | Default | Meaning |
 |---|---|---|
 | `KIMODO_BUILD_TESTS` | `ON` | build/register tests |
+| `BUILD_TESTING` | `ON` (CTest) | enable test registration/build together with `KIMODO_BUILD_TESTS` (`-DBUILD_TESTING=OFF` skips all tests, including the constraint tests) |
 | `KIMODO_ENABLE_VULKAN` | `ON` | build the GGML Vulkan backend when GGML provides it |
 | `KIMODO_ENABLE_FUZZERS` | `OFF` | libFuzzer parser targets (Clang only) |
 | `KIMODO_GGML_SOURCE_DIR` | `<repo>/ggml` | GGML source tree |
 | `KIMODO_ROOT_PARITY_MODEL` | `models/kimodo-smplx-rp-v1-f32.gguf` | F32 motion GGUF used by weight-dependent parity tests |
 | `KIMODO_ROOT_PARITY_FIXTURE` | `fixtures/smplx-zero-embedding` | extracted reference fixture directory |
-| `KIMODO_LLM_TEXT_BUNDLE` | `generated/llm2vec-text-bundle` | native LLM2Vec text bundle (legacy component dir) |
+| `KIMODO_LLM_TEXT_BUNDLE` | `generated/llm2vec-text-bundle` | native LLM2Vec text bundle (component directory or monolithic `.gguf`) |
+| `KIMODO_LLM_TOKENIZER` | derived from `KIMODO_LLM_TEXT_BUNDLE` | optional explicit tokenizer GGUF override for `kimodo-llm-tokenizer-test`; the derived value is not written into the CMake cache |
 | `KIMODO_LLM_TEXT_FIXTURE` | `fixtures/llm2vec-real-prompt` | captured 8B text-encoder fixture |
 | `KIMODO_MULTIPROMPT_FIXTURE` | empty | optional extracted multi-prompt fixture directory (raw trajectory parity) |
 | `KIMODO_MULTIPROMPT_E2E_MODEL` | `models/kimodo-soma-rp-v1.1-f32.gguf` | SOMA f32 motion GGUF used by the gated multi-prompt E2E test (`KIMODO_ROOT_PARITY_MODEL` = SMPLX also enables its single-prompt regression leg) |
+| `BUILD_SHARED_LIBS` | `OFF` | build `kimodo` as a shared library (GGML remains shared when enabled) |
+
+`KIMODO_LLM_TOKENIZER` is resolved at configure time immediately before the
+tokenizer test is registered: unless explicitly overridden, a directory
+`KIMODO_LLM_TEXT_BUNDLE` yields `<bundle>/tokenizer.gguf` and a monolithic
+`<name>.gguf` yields `tokenizer.gguf` in the same directory. Because the
+derived path is not cached, creating the bundle later and reconfiguring picks
+it up instead of keeping a stale path (M-31).
+
+### 3.5 Installation and CMake package export
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DKIMODO_ENABLE_VULKAN=OFF
+cmake --build build -j4
+cmake --install build --prefix /tmp/kimodo-install
+# or stage into a package root:
+DESTDIR=/tmp/kimodo-dest cmake --install build
+```
+
+The install tree contains:
+
+- public headers under `include/kimodo/` (`cfg_type.h`, `kimodo.hpp`,
+  `kimodo_capi.h`);
+- `lib/libkimodo.a` (or `lib/libkimodo.so` with `-DBUILD_SHARED_LIBS=ON`) and
+  `lib/libkimodo_constraint.a` (needed to link the static `kimodo` library);
+- CLI tools under `bin/`: always `kmd-inspect` and `kmd-constraint-dump`; when
+  GGML is built also `kmd-generate`, `kmd-encode`, `kmd-quantize-text`,
+  `kmd-pack-text`, `kmd-sample-fixture` and `kmd-sample-embedding`;
+- a CMake package under `lib/cmake/kimodo/` (`kimodoConfig.cmake`,
+  `kimodoConfigVersion.cmake`, `kimodoTargets.cmake`) exporting
+  `kimodo::kimodo` and `kimodo::kimodo_constraint`; consumers can use
+  `find_package(kimodo CONFIG REQUIRED)` and link `kimodo::kimodo`.
+
+Third-party trees (`ggml/`, `third_party/`) and test/parity binaries are not
+installed. When built with GGML, the installed static `kimodo` library keeps
+its GGML dependency out of the export (link the matching GGML libraries from
+the build tree separately where the GGML-backed entry points are used); the
+installed CLI tools are linked executables.
 
 ## 4. aarch64 / ARM64 notes
 
@@ -225,6 +272,12 @@ Weight-free coverage:
 | Sampler/CFG/padding/feature contract | `kimodo-integration-cfg-test`, `kimodo-integration-schedule-test`, `kimodo-integration-padding-test`, `kimodo-integration-features-json-test`, `kimodo-integration-gguf-metadata-test`, `kimodo-integration-capi-features-test`, `kimodo-integration-constraint-features-test`, `kimodo-integration-cli-constraint-test`, `kimodo-integration-sequence-test` (T8b transition-blend alpha math) |
 | CLI argument/CFG rules | `kimodo-integration-cli-help-test`, `kimodo-integration-cli-bad-cfg-type-test`, `kimodo-integration-cli-nocfg-weights-test`, `kimodo-integration-cli-separated-single-weight-test`, `kimodo-integration-cli-multiprompt-help-test`, `kimodo-integration-cli-multiprompt-frames-test`, `kimodo-integration-cli-multiprompt-observed-test`, `kimodo-integration-cli-multiprompt-noise-test`, `kimodo-integration-cli-multiprompt-promptsfile-mix-test`, `kimodo-integration-cli-multiprompt-embedding-mix-test` |
 | Baseline unit tests | `kimodo-diffusion-test`, `kimodo-converter-test`, `kimodo-quantization-metrics-test` |
+| Generator staleness checks (only when the configured Python can import torch and numpy) | `kimodo-gen-skeleton-data-check`, `kimodo-gen-fk-golden-check` |
+
+The generator checks run `tools/gen_skeleton_data.py --check` and
+`tools/gen_fk_golden.py --check`; `.github/workflows/generator-checks.yml`
+runs the same checks together with `tools/gen_vendor_manifest.py --check` in
+CI (L-009).
 
 The integration tests are compiled with `-UNDEBUG` so `assert()` stays active in
 Release builds.
@@ -241,7 +294,16 @@ backend is built:
 | `kimodo-ggml-weights-test`, `kimodo-capi-test` | `KIMODO_ROOT_PARITY_MODEL` (+ `KIMODO_LLM_TEXT_BUNDLE` for `kimodo-capi-test`) |
 | `kimodo-multiprompt-fixture-parity` | `KIMODO_MULTIPROMPT_FIXTURE` |
 | `kimodo-integration-multiprompt-e2e` | `KIMODO_MULTIPROMPT_E2E_MODEL` (SOMA); optional `KIMODO_ROOT_PARITY_MODEL` (SMPLX) for the single-prompt regression leg; skips (ctest SKIP) when SOMA is missing. Real run (5 CLI generations incl. the single-prompt regression) takes ~90-140 s CPU under load and needs ~2 GB RAM |
-| `kimodo-llm-{tokenizer,layer,final-norm,embedding}-parity` | text bundle + captured 8B fixtures (not feasible on a CPU-only ≤ 11 GB RAM host; needs a larger-memory/GPU CI machine) |
+| `kimodo-llm-tokenizer-test` | tokenizer GGUF resolved from explicit `KIMODO_LLM_TOKENIZER` or derived from `KIMODO_LLM_TEXT_BUNDLE` (see §3.4); returns SKIP 77 when the tokenizer is missing |
+
+The diagnostic parity executables `kimodo-llm-layer-parity`,
+`kimodo-llm-final-norm-parity` and `kimodo-llm-embedding-parity` are built when
+GGML is present but are **not** registered as ctest tests: they take per-layer
+or embedding GGUF paths and captured 8B fixtures as command-line arguments (see
+their usage strings in `tests/llm_*_parity.cpp`; a captured 8B forward reference
+is not feasible on a CPU-only ≤ 11 GB RAM host and needs a larger-memory/GPU CI
+machine). `set_tests_properties(... SKIP_RETURN_CODE 77)` marks the fixture-based
+tests that return 77 when their local artifacts are absent.
 
 ```sh
 # debug build keeps assert() enabled for the fixture-based tests
@@ -328,7 +390,10 @@ checked in (`KIMODO_ROOT_PARITY_FIXTURE`, `KIMODO_LLM_TEXT_FIXTURE`); see
 
 - The C++ skeleton tables are generated from the vendored upstream assets by
   `tools/gen_skeleton_data.py`; the generated `skeleton_data_gen.inc` is checked
-  in, so builds do not require Python.
+  in, so builds do not require Python. `tools/gen_skeleton_data.py --check` and
+  `tools/gen_fk_golden.py --check` verify the generated tables and FK goldens
+  without writing to the tree (registered as ctests when Python has torch and
+  numpy; also run by `.github/workflows/generator-checks.yml`).
 - The parity goldens (`tests/constraint/data/`, `tests/parity/out/reference/`)
   are generated by `tools/gen_fk_golden.py`, `tools/gen_conditioning_golden.py`
   and `tests/parity/gen_reference.py` from the vendored upstream code; their

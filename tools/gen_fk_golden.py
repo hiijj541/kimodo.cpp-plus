@@ -25,6 +25,7 @@ tests/constraint/).
 Usage:
     python3 tools/gen_fk_golden.py
     python3 tools/gen_fk_golden.py --out-dir tests/constraint/data --frames 8
+    python3 tools/gen_fk_golden.py --check        # CI: fail if stale
 """
 
 from __future__ import annotations
@@ -283,6 +284,8 @@ def emit_math(writer: GoldenWriter, samples: int, seed: int) -> None:
 
 
 def main(argv=None) -> int:
+    import shutil
+    import tempfile
     import torch
 
     parser = argparse.ArgumentParser(description="Generate FK/skeleton golden data for the C++ constraint tests.")
@@ -291,6 +294,7 @@ def main(argv=None) -> int:
     parser.add_argument("--upstream", type=pathlib.Path, default=upstream.DEFAULT_UPSTREAM)
     parser.add_argument("--frames", type=int, default=FK_FRAMES)
     parser.add_argument("--math-samples", type=int, default=MATH_SAMPLES)
+    parser.add_argument("--check", action="store_true", help="do not write; exit nonzero if generated files are stale")
     args = parser.parse_args(argv)
 
     assets_root = args.assets.resolve()
@@ -298,53 +302,93 @@ def main(argv=None) -> int:
     skeletons, build_info = upstream.build_skeletons(assets_root=assets_root, upstream_root=upstream_root)
     upstream.inject_soma77(skeletons["somaskel30"], skeletons["somaskel77"])
 
-    writer = GoldenWriter(args.out_dir.resolve())
+    actual_out_dir = args.out_dir.resolve()
+    scratch_directory = None
+    if args.check:
+        scratch_directory = pathlib.Path(tempfile.mkdtemp(prefix="kimodo-fk-golden-check-"))
+        output_dir = scratch_directory
+    else:
+        output_dir = actual_out_dir
 
-    for index, (class_name, folder, key, aliases) in enumerate(upstream.SKELETON_SPECS):
-        skeleton = skeletons[key]
-        emit_skeleton_meta(writer, key, skeleton)
-        emit_fk(writer, key, skeleton, args.frames, FK_SEED_BASE + index)
+    try:
+        writer = GoldenWriter(output_dir)
 
-    emit_soma_conversion(writer, skeletons, args.frames)
-    emit_math(writer, args.math_samples, MATH_SEED)
+        for index, (class_name, folder, key, aliases) in enumerate(upstream.SKELETON_SPECS):
+            skeleton = skeletons[key]
+            emit_skeleton_meta(writer, key, skeleton)
+            emit_fk(writer, key, skeleton, args.frames, FK_SEED_BASE + index)
 
-    provenance = {
-        "upstream_version": upstream.read_upstream_version(upstream_root),
-        "upstream_files": {},
-        "assets_substitutions": build_info["substitutions"],
-        "torch_version": torch.__version__,
-        "reference": "unmodified upstream kimodo python (CPU f32), see REPO/python or upstream-src/kimodo copy",
-    }
-    for relative in PACKAGE_FILES_FOR_PROVENANCE:
-        path = upstream_root / relative
-        if path.is_file():
-            provenance["upstream_files"][relative] = sha256_file(path)
-    manifest = {
-        "generator": GENERATOR_ID,
-        "format_version": 1,
-        "f32_byte_order": "little-endian",
-        "frames": args.frames,
-        "math_samples": args.math_samples,
-        "seeds": {
-            "fk_seed_base": FK_SEED_BASE,
-            "math_seed": MATH_SEED,
-            "rotation_component_scale": ROTATION_COMPONENT_SCALE,
-            "root_translation_range": ROOT_TRANSLATION_RANGE,
-        },
-        "provenance": provenance,
-        "files": writer.files,
-    }
-    manifest_path = args.out_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=1) + chr(10))
+        emit_soma_conversion(writer, skeletons, args.frames)
+        emit_math(writer, args.math_samples, MATH_SEED)
 
-    total_bytes = sum(entry["bytes"] for entry in writer.files.values())
-    print("wrote " + str(len(writer.files)) + " golden files to " + str(args.out_dir) + " (" + str(total_bytes) + " bytes)")
-    print("wrote " + str(manifest_path))
-    for key in ("smplx22", "somaskel30", "somaskel77", "g1skel34"):
-        print("  skeleton " + key + ": joints=" + str(skeletons[key].nbjoints) + ", frames=" + str(args.frames))
-    if build_info["substitutions"]:
-        print("warning: asset fallback substitutions were used: " + json.dumps(build_info["substitutions"]))
-    return 0
+        provenance = {
+            "upstream_version": upstream.read_upstream_version(upstream_root),
+            "upstream_files": {},
+            "assets_substitutions": build_info["substitutions"],
+            "torch_version": torch.__version__,
+            "reference": "unmodified upstream kimodo python (CPU f32), see REPO/python or upstream-src/kimodo copy",
+        }
+        for relative in PACKAGE_FILES_FOR_PROVENANCE:
+            path = upstream_root / relative
+            if path.is_file():
+                provenance["upstream_files"][relative] = sha256_file(path)
+        manifest = {
+            "generator": GENERATOR_ID,
+            "format_version": 1,
+            "f32_byte_order": "little-endian",
+            "frames": args.frames,
+            "math_samples": args.math_samples,
+            "seeds": {
+                "fk_seed_base": FK_SEED_BASE,
+                "math_seed": MATH_SEED,
+                "rotation_component_scale": ROTATION_COMPONENT_SCALE,
+                "root_translation_range": ROOT_TRANSLATION_RANGE,
+            },
+            "provenance": provenance,
+            "files": writer.files,
+        }
+        manifest_path = output_dir / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=1) + chr(10))
+
+        if args.check:
+            stale = []
+            generated_files = {
+                path.relative_to(output_dir).as_posix(): path
+                for path in sorted(output_dir.rglob("*"))
+                if path.is_file()
+            }
+            existing_files = {}
+            if actual_out_dir.is_dir():
+                for path in sorted(output_dir.rglob("*")):
+                    if not path.is_file():
+                        continue
+                    relative = path.relative_to(output_dir)
+                    candidate = actual_out_dir / relative
+                    if candidate.is_file():
+                        existing_files[relative.as_posix()] = candidate
+            for name in sorted(generated_files):
+                if name not in existing_files:
+                    stale.append(name + ": missing from " + str(actual_out_dir))
+                elif generated_files[name].read_bytes() != existing_files[name].read_bytes():
+                    stale.append(name + ": stale (regenerate with tools/gen_fk_golden.py)")
+            if stale:
+                for message in stale:
+                    print(message, file=sys.stderr)
+                return 1
+            print("FK golden data is up to date in " + str(actual_out_dir))
+            return 0
+
+        total_bytes = sum(entry["bytes"] for entry in writer.files.values())
+        print("wrote " + str(len(writer.files)) + " golden files to " + str(output_dir) + " (" + str(total_bytes) + " bytes)")
+        print("wrote " + str(manifest_path))
+        for key in ("smplx22", "somaskel30", "somaskel77", "g1skel34"):
+            print("  skeleton " + key + ": joints=" + str(skeletons[key].nbjoints) + ", frames=" + str(args.frames))
+        if build_info["substitutions"]:
+            print("warning: asset fallback substitutions were used: " + json.dumps(build_info["substitutions"]))
+        return 0
+    finally:
+        if scratch_directory is not None:
+            shutil.rmtree(scratch_directory, ignore_errors=True)
 
 
 if __name__ == "__main__":

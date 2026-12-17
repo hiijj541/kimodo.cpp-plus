@@ -14,7 +14,7 @@
   "upstream_version": "1.0.0",
   "upstream_files": {
    "kimodo/skeleton/definitions.py": "fafe12b5f82ca24096241932d9773b1d3d8c080da1197e74c77cfce8ce3a19fc",
-   "kimodo/skeleton/base.py": "22a4772dc8c38601d9b7e1ccfadcc0a9bb4680d1169c7d75049e80973b51309e",
+   "kimodo/skeleton/base.py": "7801ea870623d52c02b7cf3a38cddc2c76eb0fb7905d997c3cc7d3e5a8efe42b",
    "kimodo/skeleton/kinematics.py": "887ad65341669f6c6ee24031529f2cb86c35020892aba255fa3f4bfd2265101e",
    "kimodo/skeleton/transforms.py": "af0662a962d4674ed4723bdcb56592210c698076af6f8069a54a39d1e3ea2bff",
    "kimodo/geometry.py": "9218c72ad39a478f23bdf6b010e4e3b1165f16dbd480168d0e358dee539f3169",
