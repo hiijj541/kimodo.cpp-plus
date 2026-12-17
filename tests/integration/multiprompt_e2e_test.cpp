@@ -212,6 +212,12 @@ void test_api_validation() {
             model.generate_embedding_features_sequence(two, two_frames, 0, options);
         assert(!multi_zero_transition);
         assert(multi_zero_transition.error().find("num_transition_frames") != std::string::npos);
+        // L-053: the first segment is validated too (transition == its frames).
+        const unsigned short_first[] = {5, 20};
+        auto first_segment_transition =
+            model.generate_embedding_features_sequence(two, short_first, 5, options);
+        assert(!first_segment_transition);
+        assert(first_segment_transition.error().find("every sequence segment") != std::string::npos);
         assert(!model.generate_embedding_features_sequence(one, frames, 61, options));
         kimodo::feature_options bad = options;
         bad.num_samples = 0;
@@ -366,25 +372,25 @@ int real_e2e(const std::filesystem::path &cli, const std::filesystem::path &soma
     for (std::size_t i = 0; i < constrained_features.size(); ++i)
         max_difference = std::max(max_difference,
                                   std::abs(constrained_features[i] - unconstrained_features[i]));
-    // Joined frame 20 = segment 1 frame 20; joined frame 45 = segment 2 frame 20
-    // (segment 2 frame k lives at joined 25 + k for k >= nb; see the sampler's
-    // "blend then append current[nb:]" layout).
+    // Joined frame 20 = segment 1 frame 20; joined frame 50 = segment 2 frame 20
+    // (segment 2 frame k lives at joined 30 + k; see the sampler's
+    // "blend then append current[nb:]" layout and segment starts at 0, 30).
     const float constrained20 =
         root_distance(constrained_features, kSomaMotionDim, 20, 1.f, 0.5f);
     const float unconstrained20 =
         root_distance(unconstrained_features, kSomaMotionDim, 20, 1.f, 0.5f);
-    const float constrained45 =
-        root_distance(constrained_features, kSomaMotionDim, 45, 2.f, -0.5f);
-    const float unconstrained45 =
-        root_distance(unconstrained_features, kSomaMotionDim, 45, 2.f, -0.5f);
+    const float constrained50 =
+        root_distance(constrained_features, kSomaMotionDim, 50, 2.f, -0.5f);
+    const float unconstrained50 =
+        root_distance(unconstrained_features, kSomaMotionDim, 50, 2.f, -0.5f);
     std::printf("constraint influence: max_abs_diff=%.4f root_err frame20 %.4f vs %.4f, "
-                "frame45 %.4f vs %.4f\n",
+                "frame50 %.4f vs %.4f\n",
                 static_cast<double>(max_difference), static_cast<double>(constrained20),
-                static_cast<double>(unconstrained20), static_cast<double>(constrained45),
-                static_cast<double>(unconstrained45));
+                static_cast<double>(unconstrained20), static_cast<double>(constrained50),
+                static_cast<double>(unconstrained50));
     assert(max_difference > 1.f);
     assert(constrained20 + 0.1f < unconstrained20);
-    assert(constrained45 + 0.3f < unconstrained45);
+    assert(constrained50 + 0.3f < unconstrained50);
 
     // ---- Run C: nb == 1 (upstream alpha = linspace(1,0,1) = [1]) -----------
     // The pre-T8b 0.5/0.5 special case produced a visible root step/pop at the

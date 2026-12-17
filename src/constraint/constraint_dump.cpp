@@ -56,6 +56,7 @@
 #include "conditioning.hpp"
 #include "constraint_dump_util.hpp"
 #include "constraints_json.hpp"
+#include "../parse_count.hpp"
 #include "fk.hpp"
 #include "math3d.hpp"
 #include "skeleton_data.hpp"
@@ -342,16 +343,11 @@ split_option(std::string_view argument) {
 }
 
 [[nodiscard]] std::expected<std::uint32_t, std::string> parse_u32(std::string_view text, std::string_view option) {
-    try {
-        std::size_t consumed = 0;
-        const unsigned long long value = std::stoull(std::string(text), &consumed, 10);
-        if (consumed != text.size() || value > 0xffffffffULL) {
-            return std::unexpected("invalid integer for " + std::string(option) + ": '" + std::string(text) + "'");
-        }
-        return static_cast<std::uint32_t>(value);
-    } catch (const std::exception&) {
-        return std::unexpected("invalid integer for " + std::string(option) + ": '" + std::string(text) + "'");
-    }
+    const auto parsed = kimodo::detail::parse_count<std::uint32_t>(text, option);
+    if (!parsed)
+        return std::unexpected("invalid integer for " + std::string(option) + ": '" +
+                               std::string(text) + "'");
+    return *parsed;
 }
 
 [[nodiscard]] std::expected<bool, std::string> parse_bool01(std::string_view text, std::string_view option) {

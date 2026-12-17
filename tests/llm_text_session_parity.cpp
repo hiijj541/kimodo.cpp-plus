@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -24,6 +25,11 @@ int main(int argc, char **argv) {
     // captured prompt is kept here to make the complete native route explicit.
     constexpr std::string_view prompt =
         "A person runs forward and then leaps over an obstacle in front of them.";
+    if (!std::filesystem::exists(argv[1]) ||
+        !std::filesystem::is_regular_file(std::string(argv[2]) + "/pooled_embedding.f32")) {
+        std::cout << "native text session skipped (missing bundle or fixture)\n";
+        return 77;
+    }
     auto encoder = kimodo::detail::llm_text_encoder::load(argv[1]);
     if (!encoder) {
         std::cerr << "load failed: " << encoder.error() << '\n';
@@ -37,7 +43,7 @@ int main(int argc, char **argv) {
     std::array<float, 4096> expected{};
     if (!read_f32(std::string(argv[2]) + "/pooled_embedding.f32", expected.data(), expected.size())) {
         std::cerr << "cannot read fixture pooled_embedding.f32\n";
-        return 2;
+        return 77;
     }
     float maximum = 0.0F;
     double squared_error = 0.0, squared_reference = 0.0;

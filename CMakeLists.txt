@@ -173,9 +173,11 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
     set_tests_properties(kimodo-llm-tokenizer-test PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME kimodo-llm-text-session-cpu
       COMMAND "${CMAKE_COMMAND}" -E env KIMODO_BACKEND=cpu "$<TARGET_FILE:kimodo-llm-text-session-parity>" "${KIMODO_LLM_TEXT_BUNDLE}" "${KIMODO_LLM_TEXT_FIXTURE}")
+    set_tests_properties(kimodo-llm-text-session-cpu PROPERTIES SKIP_RETURN_CODE 77)
     if(KIMODO_ENABLE_VULKAN AND TARGET ggml-vulkan)
       add_test(NAME kimodo-llm-text-session-vulkan
         COMMAND kimodo-llm-text-session-parity "${KIMODO_LLM_TEXT_BUNDLE}" "${KIMODO_LLM_TEXT_FIXTURE}")
+      set_tests_properties(kimodo-llm-text-session-vulkan PROPERTIES SKIP_RETURN_CODE 77)
     endif()
     add_executable(kimodo-root-parity tests/root_parity.cpp src/motion_rep.cpp)
     target_include_directories(kimodo-root-parity PRIVATE src)

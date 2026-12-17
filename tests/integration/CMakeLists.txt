@@ -43,9 +43,13 @@ function(kimodo_add_integration_test test_name test_source)
   endif()
 endfunction()
 
-# T8b: multi-prompt sequence transition blend math (pure; the inline
-# sequence_transition_alpha lives in src/denoiser.hpp).
+# T8b: multi-prompt sequence transition blend math and the real production
+# sequence.cpp sampler orchestration/validation (L-052).  The sampler and the
+# weight-accessor are stubbed in the test so it runs model-free on every build.
 kimodo_add_integration_test(kimodo-integration-sequence-test sequence_test.cpp kimodo)
+target_sources(kimodo-integration-sequence-test PRIVATE
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/sequence.cpp"
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/motion_rep.cpp")
 add_test(NAME kimodo-integration-sequence-test COMMAND kimodo-integration-sequence-test)
 
 kimodo_add_integration_test(kimodo-integration-cfg-test cfg_test.cpp kimodo)
@@ -69,6 +73,11 @@ add_test(NAME kimodo-integration-padding-test COMMAND kimodo-integration-padding
 kimodo_add_integration_test(kimodo-integration-features-json-test features_json_test.cpp
   kimodo kimodo_constraint)
 add_test(NAME kimodo-integration-features-json-test COMMAND kimodo-integration-features-json-test)
+
+# L-047: CLI option parsing / CFG resolution is header-only and model-free, so
+# register it even when GGML (and therefore kmd-generate) is unavailable.
+kimodo_add_integration_test(kimodo-integration-cli-options-test cli_options_test.cpp kimodo)
+add_test(NAME kimodo-integration-cli-options-test COMMAND kimodo-integration-cli-options-test)
 
 kimodo_add_integration_test(kimodo-integration-gguf-metadata-test gguf_metadata_test.cpp kimodo)
 target_sources(kimodo-integration-gguf-metadata-test PRIVATE
@@ -104,6 +113,10 @@ endif()
 if(KIMODO_HAVE_GGML)
   add_test(NAME kimodo-integration-cli-help-test
     COMMAND kmd-generate ignored ignored --help)
+  add_test(NAME kimodo-integration-cli-root-help-test
+    COMMAND kmd-generate --help)
+  add_test(NAME kimodo-integration-cli-root-h-test
+    COMMAND kmd-generate -h)
   add_test(NAME kimodo-integration-cli-bad-cfg-type-test
     COMMAND kmd-generate ignored ignored --cfg-type bogus --frames 2 --text x)
   set_tests_properties(kimodo-integration-cli-bad-cfg-type-test PROPERTIES WILL_FAIL TRUE)
@@ -113,6 +126,35 @@ if(KIMODO_HAVE_GGML)
   add_test(NAME kimodo-integration-cli-separated-single-weight-test
     COMMAND kmd-generate ignored ignored --cfg-type separated --cfg-weight 2 --frames 2 --text x)
   set_tests_properties(kimodo-integration-cli-separated-single-weight-test PROPERTIES WILL_FAIL TRUE)
+  # M-13: upstream CFG flag combinations rejected before any model load.
+  add_test(NAME kimodo-integration-cli-cfg-empty-weight-test
+    COMMAND kmd-generate ignored ignored --cfg-weight "" --frames 2 --text x)
+  set_tests_properties(kimodo-integration-cli-cfg-empty-weight-test PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-cfg-three-weights-test
+    COMMAND kmd-generate ignored ignored --cfg-weight 1,2,3 --frames 2 --text x)
+  set_tests_properties(kimodo-integration-cli-cfg-three-weights-test PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-regular-no-weight-test
+    COMMAND kmd-generate ignored ignored --cfg-type regular --frames 2 --text x)
+  set_tests_properties(kimodo-integration-cli-regular-no-weight-test PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-separated-no-weight-test
+    COMMAND kmd-generate ignored ignored --cfg-type separated --frames 2 --text x)
+  set_tests_properties(kimodo-integration-cli-separated-no-weight-test PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-regular-two-weights-test
+    COMMAND kmd-generate ignored ignored --cfg-type regular --cfg-weight 2,2 --frames 2 --text x)
+  set_tests_properties(kimodo-integration-cli-regular-two-weights-test PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-cfg-mixed-weights-test
+    COMMAND kmd-generate ignored ignored --cfg-weight 3 --text-cfg 1 --frames 2 --text x)
+  set_tests_properties(kimodo-integration-cli-cfg-mixed-weights-test PROPERTIES WILL_FAIL TRUE)
+  # M-14/L-050: condition-out without observed/mask and unpaired observed/mask
+  # fail before loading weights.
+  add_test(NAME kimodo-integration-cli-condition-out-headings-only-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2
+            --headings-file missing-headings.f32 --condition-out ignored-out)
+  set_tests_properties(kimodo-integration-cli-condition-out-headings-only-test
+    PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-observed-without-mask-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2 --observed missing.f32)
+  set_tests_properties(kimodo-integration-cli-observed-without-mask-test PROPERTIES WILL_FAIL TRUE)
 
   # T8b multi-prompt flag mode: the --help output must advertise the new flag
   # surface, and the multi-prompt argument validation must fail before any

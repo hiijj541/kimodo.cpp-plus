@@ -334,6 +334,15 @@ checked in (`KIMODO_ROOT_PARITY_FIXTURE`, `KIMODO_LLM_TEXT_FIXTURE`); see
   and `tests/parity/gen_reference.py` from the vendored upstream code; their
   provenance hashes are listed in [docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md)
   Appendix E and in [docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §5.
+  The generators default to the tracked `python/kimodo` reference copy
+  (falling back to a sibling `../upstream-src` snapshot only when it is
+  absent/overridden), so they run from a clean checkout; recorded provenance
+  paths are repo-relative.
+- Tokenizer parity cases are embedded in `tests/llm_tokenizer_test.cpp`
+  (`runs  fast`, `!\nA`, NBSP, tabs, contractions and multi-line whitespace)
+  with expected ids derived from the official Llama-3 Split regex and the
+  tokenizer GGUF vocabulary/merges; an optional `input_ids.i64` capture in
+  `KIMODO_LLM_TEXT_FIXTURE` is still cross-checked when present.
 - Vendored file hashes can be re-checked with
   `cd python && sha256sum -c VENDOR_MANIFEST.sha256` (or
   `python tools/gen_vendor_manifest.py --check`).

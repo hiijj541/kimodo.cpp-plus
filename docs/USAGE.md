@@ -638,11 +638,19 @@ Flag notes:
 - `--condition-out DIR` writes the normalized `observed.f32`/`mask.f32` +
   `meta.json` that the sampler uses (useful to diff against
   `kmd-constraint-dump`; they are bit-identical for the same stats/input).
+  It requires `--constraints` or `--observed`/`--mask` (a lone
+  `--headings-file` does not define observed/mask); `meta.json` records the
+  effective per-sample `first_heading_angles`. `--stats-out` also works in
+  condition-only runs, creates missing parent directories, and serializes
+  non-finite statistics as JSON `null`.
 - `--observed FILE --mask FILE` accepts externally built normalized conditioning
   buffers (add `--observed-raw` if the observed file is in raw feature space, or
   `--observed-normalized` to state it explicitly).
 - `--cfg-weight` with one value implies `regular` if `--cfg-type` is not
-  given; two values imply `separated`. `nocfg` forbids CFG weights. These
+  given; two values imply `separated`. `nocfg` forbids CFG weights; an empty
+  or >2-value list, an explicit `regular`/`separated` type without the
+  required weight count, and combining `--cfg-weight` with
+  `--text-cfg`/`--constraint-cfg` are rejected before model loading. These
   resolution rules mirror the upstream Python CLI.
 - `--stats-out` writes the checkpoint's `global_root`/`local_root`/`body`
   mean/std JSON (the prefix expected by `kmd-constraint-dump --stats`).
@@ -683,9 +691,10 @@ Rules:
 - `--num-frames N1,N2,...` is **per segment** in multi-prompt mode (in
   single-prompt mode it stays a per-sample list); one entry per segment is
   required. `--frames N` is accepted as a fallback and repeated for all
-  segments. Segment lengths are 2..300, at most 16 segments,
-  `--num-transition-frames` defaults to 5, is in 1..60, and must be shorter
-  than every following segment.
+  segments. Segment lengths are 2..10000 (the stitched total is at most
+  10000), at most 16 segments, `--num-transition-frames` defaults to 5, is in
+  0..60 for a single segment and 1..60 for multi-segment runs, and must be
+  shorter than every segment (including the first).
 - `--num-samples N` generates N independent sequences (same prompts and
   conditions, independently seeded noise); output files follow the usual
   `features_XX.f32`/`meta_XX.json` convention.

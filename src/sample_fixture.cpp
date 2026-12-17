@@ -3,6 +3,7 @@
 #include "denoiser.hpp"
 #include "ggml_weights.hpp"
 #include "motion_decode.hpp"
+#include "parse_count.hpp"
 #include "skeleton.hpp"
 
 #include <algorithm>
@@ -49,8 +50,9 @@ int main(int argc, char **argv) try {
         std::fprintf(stderr, "usage: %s MODEL.gguf FIXTURE_DIR FRAMES STEPS OUTPUT_DIR\n", argv[0]);
         return 2;
     }
-    const auto frames = static_cast<size_t>(std::stoul(argv[3]));
-    const auto steps = static_cast<unsigned>(std::stoul(argv[4]));
+    const auto frames = static_cast<size_t>(
+        kimodo::detail::parse_count_or_throw<unsigned>(argv[3], "frames"));
+    const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(argv[4], "steps");
     if (frames == 0 || steps == 0) throw std::runtime_error("frames and steps must be positive");
     const std::filesystem::path fixture(argv[2]), output(argv[5]);
     const auto embedding = read_f32(fixture / "text_features.f32");

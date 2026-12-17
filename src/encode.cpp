@@ -1,6 +1,7 @@
 // Small developer utility for capturing a portable F32 LLM2Vec embedding.
 // It uses the same serial GGML text session as the public prompt API.
 #include "llm_text_encoder.hpp"
+#include "parse_count.hpp"
 
 #include <chrono>
 #include <cstdlib>
@@ -15,7 +16,9 @@ int main(int argc, char **argv) try {
         std::cerr << "usage: " << argv[0] << " TEXT_BUNDLE PROMPT.txt OUTPUT.f32 [REPETITIONS]\n";
         return 2;
     }
-    const unsigned repetitions = argc == 5 ? static_cast<unsigned>(std::stoul(argv[4])) : 1U;
+    const unsigned repetitions = argc == 5
+        ? kimodo::detail::parse_count_or_throw<unsigned>(argv[4], "REPETITIONS")
+        : 1U;
     if (repetitions == 0) throw std::runtime_error("REPETITIONS must be positive");
     std::ifstream prompt_file(argv[2]);
     const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};

@@ -965,33 +965,93 @@ def section_features_e2e(
 # ===========================================================================
 # Section C: CFG flag handling + variable-length batches + error paths.
 # ===========================================================================
+_UPSTREAM_RESOLVE_CACHE: dict[str, Any] = {}
+
+
+def _load_real_upstream_resolve_cfg():
+    """Import the real upstream resolve_cfg_kwargs when ../upstream-src exists.
+
+    Clean checkouts do not ship that sibling directory, so the exact
+    transcription below remains the fallback reference.
+    """
+    if "loaded" in _UPSTREAM_RESOLVE_CACHE:
+        return _UPSTREAM_RESOLVE_CACHE["value"]
+    value = None
+    sibling = pc.REPO_ROOT.parent / "upstream-src"
+    path = sibling / "kimodo" / "scripts" / "generate.py"
+    if path.is_file():
+        try:
+            import importlib.util
+            import sys
+            pc.ensure_import_paths()
+            name = "_kimodo_upstream_generate_reference"
+            spec = importlib.util.spec_from_file_location(name, path)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[name] = module
+                spec.loader.exec_module(module)
+                value = module.resolve_cfg_kwargs
+        except Exception:  # noqa: BLE001 - optional external reference
+            value = None
+    _UPSTREAM_RESOLVE_CACHE["loaded"] = True
+    _UPSTREAM_RESOLVE_CACHE["value"] = value
+    return value
+
+
 def upstream_resolve_cfg(
     cfg_type: str | None, cfg_weight: Sequence[float] | None
 ) -> dict[str, Any]:
-    """Transcription of kimodo/scripts/generate.py resolve_cfg_kwargs (explicit CLI part)."""
+    """resolve_cfg_kwargs for the explicit CLI surface (kimodo/scripts/generate.py:177-236)."""
+    real = _load_real_upstream_resolve_cfg()
+    if real is not None:
+        import types
+
+        namespace = types.SimpleNamespace()
+        if cfg_type is not None:
+            namespace.cfg_type = cfg_type
+        if cfg_weight is not None:
+            namespace.cfg_weight = list(cfg_weight)
+        return real(namespace, None)
+
     has_type = cfg_type is not None
     has_wflag = cfg_weight is not None
-    weights = list(cfg_weight) if cfg_weight is not None else []
-    if has_wflag and not weights:
-        raise ValueError("cfg_weight requires values")
-    if has_type and cfg_type == "nocfg":
+    cli_type = cfg_type
+    cli_w = list(cfg_weight) if cfg_weight is not None else None
+    if has_type and cli_type not in ("nocfg", "regular", "separated"):
+        raise ValueError(f"invalid cfg_type: {cli_type!r}")
+    if has_wflag and (cli_w is None or len(cli_w) == 0):
+        raise ValueError("--cfg_weight requires one float (regular) or two floats (separated).")
+    if has_type and cli_type == "nocfg":
         if has_wflag:
-            raise ValueError("cfg_weight is not used with nocfg")
+            raise ValueError("--cfg_weight is not used with --cfg_type nocfg.")
         return {"cfg_type": "nocfg"}
     if has_type or has_wflag:
         if has_type:
-            effective = cfg_type
+            eff_type = cli_type
+            if has_wflag:
+                if eff_type == "regular" and len(cli_w) != 1:
+                    raise ValueError("--cfg_type regular requires exactly one --cfg_weight value.")
+                if eff_type == "separated" and len(cli_w) != 2:
+                    raise ValueError("--cfg_type separated requires exactly two --cfg_weight values.")
+            else:
+                if eff_type == "regular":
+                    raise ValueError("--cfg_type regular requires --cfg_weight with one float.")
+                if eff_type == "separated":
+                    raise ValueError("--cfg_type separated requires --cfg_weight with two floats.")
         else:
-            effective = "regular" if len(weights) == 1 else "separated"
-        if effective == "regular":
-            return {"cfg_type": "regular", "text_weight": float(weights[0]), "constraint_weight": float(weights[0])}
+            if len(cli_w) == 1:
+                eff_type = "regular"
+            elif len(cli_w) == 2:
+                eff_type = "separated"
+            else:
+                raise ValueError("--cfg_weight expects 1 float (regular) or 2 floats (separated).")
+        if eff_type == "regular":
+            return {"cfg_type": "regular", "cfg_weight": float(cli_w[0])}
         return {
             "cfg_type": "separated",
-            "text_weight": float(weights[0]),
-            "constraint_weight": float(weights[1]),
+            "cfg_weight": [float(cli_w[0]), float(cli_w[1])],
         }
-    return {"cfg_type": "separated", "text_weight": 2.0, "constraint_weight": 2.0}
-
+    return {}
 
 def section_cfg_and_var_length(
     checker: Checker,
@@ -1048,12 +1108,27 @@ def section_cfg_and_var_length(
         except ValueError as error:
             checker.fail(f"cfg_resolution[{label}][{case_name}]", f"bad expectation: {error}")
             continue
-        matches = cfg_meta.get("type") == expected["cfg_type"]
-        if expected["cfg_type"] != "nocfg":
+        # Upstream returns {} when neither explicit flag is present; the C++
+        # CLI defaults to separated CFG with both weights 2.0.
+        if not expected:
+            expected_type = "separated"
+            expected_text = 2.0
+            expected_constraint = 2.0
+        else:
+            expected_type = expected["cfg_type"]
+            raw_weight = expected.get("cfg_weight")
+            if expected_type == "regular":
+                expected_text = expected_constraint = float(raw_weight)
+            elif expected_type == "separated":
+                expected_text, expected_constraint = float(raw_weight[0]), float(raw_weight[1])
+            else:
+                expected_text = expected_constraint = None
+        matches = cfg_meta.get("type") == expected_type
+        if expected_type != "nocfg":
             matches = (
                 matches
-                and abs(float(cfg_meta.get("text_weight", -999.0)) - expected["text_weight"]) <= 1e-6
-                and abs(float(cfg_meta.get("constraint_weight", -999.0)) - expected["constraint_weight"]) <= 1e-6
+                and abs(float(cfg_meta.get("text_weight", -999.0)) - expected_text) <= 1e-6
+                and abs(float(cfg_meta.get("constraint_weight", -999.0)) - expected_constraint) <= 1e-6
             )
         shas[case_name] = sha256_bytes((output_dir / "features.f32").read_bytes())
         checker.ok(
@@ -1068,6 +1143,43 @@ def section_cfg_and_var_length(
             shas["default"] != shas["nocfg"],
             "separated CFG and nocfg produce different samples from the same deterministic noise",
             f"separated_sha={shas['default'][:16]} nocfg_sha={shas['nocfg'][:16]}",
+        )
+
+    # M-13/M-26: invalid CFG flag combinations must be rejected by the C++ CLI
+    # and by the upstream reference resolver.
+    cfg_error_cases = [
+        ("empty_weight", ["--cfg-weight", ""], None, []),
+        ("three_weights", ["--cfg-weight", "1,2,3"], None, [1.0, 2.0, 3.0]),
+        ("regular_no_weight", ["--cfg-type", "regular"], "regular", None),
+        ("separated_no_weight", ["--cfg-type", "separated"], "separated", None),
+        ("regular_two_weights", ["--cfg-type", "regular", "--cfg-weight", "1,2"], "regular", [1.0, 2.0]),
+    ]
+    for case_name, extra, cfg_type, cfg_weight in cfg_error_cases:
+        upstream_rejected = False
+        try:
+            upstream_resolve_cfg(cfg_type, cfg_weight)
+        except ValueError:
+            upstream_rejected = True
+        result = run_generate(
+            cli,
+            model["path"],
+            [
+                "--embedding", str(embedding_path),
+                "--constraints", str(constraints_path),
+                "--frames", str(frames),
+                "--steps", "1",
+                "--seed", "7",
+                "--noise-file", str(noise_path),
+                "--features-out", str(work / f"cfg_error_{case_name}"),
+                *extra,
+            ],
+        )
+        checker.ok(
+            f"cfg_error[{label}][{case_name}]",
+            upstream_rejected and result["returncode"] != 0,
+            "invalid CFG flag combination rejected before generation (upstream + C++)",
+            f"upstream_rejected={upstream_rejected} exit={result['returncode']} "
+            f"message={result['stderr'].strip().splitlines()[-1][:200] if result['stderr'].strip() else ''}",
         )
 
     # Variable-length multi-sample features (no constraints allowed with differing lengths).
@@ -1201,6 +1313,17 @@ def section_cli_errors(checker: Checker, cli: Path, model: Mapping[str, Any], wo
                 "--features-out", str(work / "err_separated"),
             ],
             ("separated",),
+        ),
+        (
+            "cfg_weight_with_text_cfg",
+            [
+                "--embedding", str(embedding_path),
+                "--frames", str(frames),
+                "--cfg-weight", "3.0",
+                "--text-cfg", "1.0",
+                "--features-out", str(work / "err_mixed_cfg"),
+            ],
+            ("cfg-weight", "text-cfg"),
         ),
     ]
     for case_name, extra, expected_tokens in cases:

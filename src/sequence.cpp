@@ -84,6 +84,9 @@ std::expected<sequence_transition, std::string> prepare_sequence_transition(
     for(size_t frame=0;frame<overlap;++frame){const size_t base=frame*D;condition_row(previous.data()+previous_start+base,*s,value.data());std::copy_n(value.data(),rotation_end,result.observed.data()+base);std::fill(result.observed_mask.begin()+static_cast<std::ptrdiff_t>(base),result.observed_mask.begin()+static_cast<std::ptrdiff_t>(base+rotation_begin),1.F);for(unsigned joint:s->end_effectors){const size_t first=base+rotation_begin+joint*6;std::fill(result.observed_mask.begin()+static_cast<std::ptrdiff_t>(first),result.observed_mask.begin()+static_cast<std::ptrdiff_t>(first+6),1.F);}}
     result.origin_x=result.observed[0];result.origin_z=result.observed[2];
     for(size_t frame=0;frame<overlap;++frame){auto*row=result.observed.data()+frame*D;row[0]-=result.origin_x;row[2]-=result.origin_z;}
+    // L-054: mask=0 cells were only written by the conservative condition_row
+    // fill; upstream create_conditions leaves them zero (observed *= mask).
+    for(size_t i=0;i<result.observed.size();++i)result.observed[i]*=result.observed_mask[i];
     result.first_heading=condition_row(previous.data()+previous_start,*s,value.data());
     return result;
 }
@@ -150,7 +153,7 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
             joined=current;
         }else{
             const size_t overlap=transition_frames;
-            if(overlap>=segment.frames||previous.size()<overlap*D)return std::unexpected("transition must be shorter than every following segment");
+            if(overlap>=segment.frames||previous.size()<overlap*D)return std::unexpected("num_transition_frames must be shorter than every sequence segment");
             auto transition=prepare_sequence_transition(weights,previous,segment.frames,transition_frames);
             if(!transition)return std::unexpected(transition.error());
             const float origin_x=transition->origin_x,origin_z=transition->origin_z;
@@ -172,8 +175,11 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
                     auto*row=observed.data()+frame*D;
                     row[0]-=origin_x;row[2]-=origin_z;
                 }
-                for(size_t i=0;i<observed.size();++i)observed[i]*=mask[i];
             }
+            // L-054: upstream always applies observed_motion *= motion_mask
+            // after the optional translate_2d call, clearing every dummy cell
+            // whose mask is zero (including the transition prefix).
+            for(size_t i=0;i<observed.size();++i)observed[i]*=mask[i];
             if(auto applied=normalize(observed);!applied)return std::unexpected(applied.error());
             auto sampled=sample_conditioned(segment,observed,mask,transition->first_heading,sampled_frames);
             if(!sampled)return std::unexpected(sampled.error());

@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,13 @@ std::vector<float> read_f32(const std::filesystem::path &path) {
     std::vector<float> values(bytes.size() / sizeof(float));
     std::memcpy(values.data(), bytes.data(), bytes.size());
     return values;
+}
+void write_f32(const std::filesystem::path &path, const std::vector<float> &values) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    assert(output);
+    output.write(reinterpret_cast<const char *>(values.data()),
+                 static_cast<std::streamsize>(values.size() * sizeof(float)));
+    assert(output);
 }
 void write_text(const std::filesystem::path &path, const std::string &text) {
     std::ofstream output(path, std::ios::binary | std::ios::trunc);
@@ -129,6 +137,87 @@ int main(int argc, char **argv) {
         const auto escaped_meta = nlohmann::json::parse(escaped_meta_raw);
         assert(escaped_meta["constraints"]["path"].get<std::string>() ==
                escaped_constraints.string());
+    }
+
+    // L-048/U-049: condition-only --stats-out writes even without generated
+    // features and creates missing parent directories.
+    {
+        const auto nested_stats = temporary / "nested" / "dirs" / "statistics.json";
+        std::string stats_command = quote(argv[1]);
+        stats_command += " " + quote(model_path) + " - --constraints " + quote(constraints_path);
+        stats_command += " --frames 5 --num-samples 2 --condition-out " +
+                         quote((temporary / "condition-stats").string());
+        stats_command += " --stats-out " + quote(nested_stats.string());
+        assert(std::system(stats_command.c_str()) == 0);
+        assert(std::filesystem::is_regular_file(nested_stats));
+        const auto stats_json = nlohmann::json::parse(read_text(nested_stats));
+        assert(stats_json["global_root"]["mean"].size() == 5);
+        assert(stats_json["body"]["mean"].size() == motion_dim - 5);
+    }
+    // L-043: condition meta records effective per-sample heading angles, and
+    // L-044: a whitespace-only inline prompt is treated like an empty prompt.
+    {
+        const auto headings_path = temporary / "headings.f32";
+        write_f32(headings_path, {0.25f, -0.5f});
+        const auto heading_condition = temporary / "condition-heading";
+        std::string heading_command = quote(argv[1]);
+        heading_command += " " + quote(model_path) + " - --constraints " + quote(constraints_path);
+        heading_command += " --frames 5 --num-samples 2 --headings-file " +
+                           quote(headings_path.string());
+        heading_command += " --condition-out " + quote(heading_condition.string());
+        assert(std::system(heading_command.c_str()) == 0);
+        const auto heading_meta = nlohmann::json::parse(read_text(heading_condition / "meta.json"));
+        assert(heading_meta["first_heading_angles"].size() == 2);
+        assert(std::abs(heading_meta["first_heading_angles"][0].get<float>() - 0.25f) < 1e-6f);
+        assert(std::abs(heading_meta["first_heading_angles"][1].get<float>() + 0.5f) < 1e-6f);
+        assert(std::filesystem::exists(heading_condition / "observed.f32"));
+    }
+    {
+        const auto blank_condition = temporary / "condition-blank-prompt";
+        const std::string blank_out = quote((blank_condition / "meta.json").string());
+        std::string blank_command = quote(argv[1]);
+        blank_command += " " + quote(model_path) + " - --constraints " + quote(constraints_path);
+        blank_command += " --frames 5 --num-samples 2 --text \"   \"";
+        blank_command += " --condition-out " + quote(blank_condition.string());
+        assert(std::system(blank_command.c_str()) == 0);
+        assert(std::filesystem::is_regular_file(blank_condition / "observed.f32"));
+        // Without --condition-out, a whitespace-only prompt is not a source.
+        std::string missing_command = quote(argv[1]);
+        missing_command += " " + quote(model_path) + " - --text \"   \" --frames 5";
+        assert(std::system(missing_command.c_str()) != 0);
+        (void)blank_out;
+    }
+    // M-14: --condition-out with only --headings-file must fail before load.
+    {
+        const auto headings_only_path = temporary / "headings-only.f32";
+        write_f32(headings_only_path, {0.1f});
+        std::string headings_only = quote(argv[1]);
+        headings_only += " " + quote(model_path) + " - --headings-file " +
+                         quote(headings_only_path.string()) + " --frames 5";
+        headings_only += " --condition-out " + quote((temporary / "condition-headings-only").string());
+        assert(std::system(headings_only.c_str()) != 0);
+    }
+    // L-049: a non-finite statistic is emitted as JSON null (never the
+    // invalid token "nan.0"), keeping condition meta.json parseable.
+    {
+        auto nan_stats = stats;
+        nan_stats.global_std[0] = std::numeric_limits<float>::quiet_NaN();
+        const auto nan_model = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-cli-constraint-test-nan.gguf", kimodo_test::metadata_defaults(), &nan_stats);
+        const auto observed_file = temporary / "nan-observed.f32";
+        const auto mask_file = temporary / "nan-mask.f32";
+        const std::size_t values = 5u * 273u;
+        write_f32(observed_file, std::vector<float>(values, 0.f));
+        write_f32(mask_file, std::vector<float>(values, 0.f));
+        const auto nan_out = temporary / "condition-nan";
+        std::string nan_command = quote(argv[1]);
+        nan_command += " " + quote(nan_model) + " - --observed " + quote(observed_file.string());
+        nan_command += " --mask " + quote(mask_file.string()) + " --observed-normalized";
+        nan_command += " --frames 5 --condition-out " + quote(nan_out.string());
+        assert(std::system(nan_command.c_str()) == 0);
+        const auto nan_meta = nlohmann::json::parse(read_text(nan_out / "meta.json"));
+        assert(nan_meta["stats"]["global_root"]["std"][0].is_null());
+        std::filesystem::remove(nan_model);
     }
 
     std::filesystem::remove_all(temporary);

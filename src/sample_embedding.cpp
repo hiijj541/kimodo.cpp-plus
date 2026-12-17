@@ -3,6 +3,7 @@
 #include "denoiser.hpp"
 #include "ggml_weights.hpp"
 #include "motion_decode.hpp"
+#include "parse_count.hpp"
 #include "skeleton.hpp"
 
 #include <filesystem>
@@ -74,8 +75,9 @@ int main(int argc, char **argv) try {
             << " MODEL.gguf EMBEDDING.f32 NOISE.f32 FRAMES STEPS OUTPUT_DIR\n";
         return 2;
     }
-    const auto frames = static_cast<std::size_t>(std::stoul(argv[4]));
-    const auto steps = static_cast<unsigned>(std::stoul(argv[5]));
+    const auto frames = static_cast<std::size_t>(
+        kimodo::detail::parse_count_or_throw<unsigned>(argv[4], "frames"));
+    const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(argv[5], "steps");
     if (!frames || !steps)
         throw std::runtime_error("frames and steps must be positive");
     const auto embedding = read_f32(argv[2]);

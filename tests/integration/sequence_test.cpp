@@ -14,14 +14,97 @@
 // inline helper from src/denoiser.hpp and replays the same array math.
 
 #include "denoiser.hpp"
+#include "ggml_weights.hpp"
+#include "skeleton.hpp"
 
 #include <array>
+#include <expected>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <utility>
 #include <vector>
+
+namespace kimodo::detail {
+
+// Test doubles for the production sequence.cpp dependencies.  A tiny in-test
+// motion_graph_cache definition makes the unique_ptr member destructible
+// without linking the GGML weight backend.
+struct motion_graph_cache {};
+
+std::expected<std::unique_ptr<ggml_motion_weights>, std::string>
+ggml_motion_weights::load(std::string_view path) {
+    if (path != "stub") return std::unexpected("stub weights only");
+    auto value = std::unique_ptr<ggml_motion_weights>(new ggml_motion_weights());
+    value->skeleton_ = "smplx22";
+    value->motion_dim_ = 22 * 12 + 9;
+    value->body_dim_ = value->motion_dim_ - 5;
+    return value;
+}
+
+ggml_motion_weights::~ggml_motion_weights() = default;
+
+std::expected<std::vector<float>, std::string>
+ggml_motion_weights::f32_values(std::string_view name) const {
+    const std::size_t body = body_dim_;
+    if (name == "stats.global_root.mean")
+        return std::vector<float>{0.1f, -0.2f, 0.3f, 0.25f, -0.05f};
+    if (name == "stats.global_root.std")
+        return std::vector<float>{1.f, 0.5f, 2.f, 0.25f, 3.f};
+    if (name == "stats.body.mean") {
+        std::vector<float> values(body);
+        for (std::size_t d = 0; d < body; ++d)
+            values[d] = 0.02f * static_cast<float>(static_cast<int>(d % 7) - 3);
+        return values;
+    }
+    if (name == "stats.body.std") {
+        std::vector<float> values(body);
+        for (std::size_t d = 0; d < body; ++d)
+            values[d] = 0.5f + 0.01f * static_cast<float>(d % 11);
+        return values;
+    }
+    return std::unexpected("stub statistics do not provide " + std::string(name));
+}
+
+unsigned stub_sampler_calls = 0;
+
+std::expected<std::vector<float>, std::string>
+sample_motion_from_noise(const ggml_motion_weights &weights,
+                         std::span<const float> initial_noise,
+                         std::span<const float>,
+                         std::size_t frames, unsigned,
+                         float, float) {
+    ++stub_sampler_calls;
+    if (initial_noise.size() != frames * weights.motion_dim())
+        return std::unexpected("stub sampler noise size mismatch");
+    return std::vector<float>(frames * weights.motion_dim(), 0.f);
+}
+
+std::expected<std::vector<float>, std::string>
+sample_motion_from_noise_conditioned_batch(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float>, std::span<const float> observed,
+    std::span<const float> observed_mask, std::span<const float> headings,
+    std::span<const float>, std::size_t batch, std::size_t frames, unsigned,
+    cfg_type, float, float) {
+    ++stub_sampler_calls;
+    if (batch == 0 || initial_noise.size() != batch * frames * weights.motion_dim())
+        return std::unexpected("stub sampler noise size mismatch");
+    if (!observed.empty() && observed.size() != batch * frames * weights.motion_dim())
+        return std::unexpected("stub sampler observed size mismatch");
+    if (!observed_mask.empty() && observed_mask.size() != batch * frames * weights.motion_dim())
+        return std::unexpected("stub sampler observed mask size mismatch");
+    if (headings.size() != batch)
+        return std::unexpected("stub sampler heading size mismatch");
+    return std::vector<float>(batch * frames * weights.motion_dim(), 0.f);
+}
+
+} // namespace kimodo::detail
 
 namespace {
 
@@ -179,6 +262,116 @@ void test_stitched_length_is_sum_of_segments() {
     }
 }
 
+
+void test_sequence_production_paths() {
+    using namespace kimodo::detail;
+    auto weights_result = ggml_motion_weights::load("stub");
+    assert(weights_result);
+    const ggml_motion_weights &weights = **weights_result;
+    const std::size_t dim = weights.motion_dim();
+    const std::array<float, 4096> embedding{};
+    std::vector<float> noise(10 * dim, 0.f);
+    sampled_sequence_segment segment{std::span<const float>(embedding.data(), embedding.size()),
+                                     std::span<const float>(noise.data(), noise.size()), 10};
+
+    // Empty segment list and invalid parameters fail with structured errors.
+    assert(!sample_motion_sequence_from_noise(weights, std::span<const sampled_sequence_segment>(), 5, 2, 2.f, 2.f));
+    {
+        auto result = sample_motion_sequence_from_noise(weights, std::span<const sampled_sequence_segment>(&segment, 1), 0, 2, 2.f, 2.f);
+        // L-058: a single segment ignores the transition length (0 allowed).
+        assert(result);
+        assert(result->size() == 10 * dim);
+        // Stub sampler returns normalized zeros; unnormalize(0) is the mean.
+        for (std::size_t frame = 0; frame < 10; ++frame) {
+            const float *row = result->data() + frame * dim;
+            assert(std::abs(row[0] - 0.1f) < 1e-6f);
+            assert(std::abs(row[4] + 0.05f) < 1e-6f);
+            assert(std::abs(row[5] + 0.06f) < 1e-6f);
+        }
+    }
+    {
+        const std::array<sampled_sequence_segment, 2> two{segment, segment};
+        auto result = sample_motion_sequence_from_noise(weights, std::span<const sampled_sequence_segment>(two), 0, 2, 2.f, 2.f);
+        assert(!result && result.error().find("transition") != std::string::npos);
+        auto too_long = sample_motion_sequence_from_noise(weights, std::span<const sampled_sequence_segment>(&segment, 1), 61, 2, 2.f, 2.f);
+        assert(!too_long && too_long.error().find("transition") != std::string::npos);
+        auto bad_heading = sample_motion_sequence_from_noise(
+            weights, std::span<const sampled_sequence_segment>(&segment, 1), 5, 2, 2.f, 2.f, cfg_type::separated,
+            std::numeric_limits<float>::quiet_NaN());
+        assert(!bad_heading && bad_heading.error().find("heading") != std::string::npos);
+    }
+    // L-057: segment lengths share the 2..10000 bound.
+    {
+        std::vector<float> short_noise(dim, 0.f);
+        sampled_sequence_segment too_short{std::span<const float>(embedding.data(), embedding.size()),
+                                           std::span<const float>(short_noise.data(), short_noise.size()), 1};
+        auto result = sample_motion_sequence_from_noise(weights, std::span<const sampled_sequence_segment>(&too_short, 1), 5, 2, 2.f, 2.f);
+        assert(!result && result.error().find("2..10000") != std::string::npos);
+    }
+    // L-056: observed values and masks must be finite.
+    {
+        std::vector<float> observed(10 * dim, 0.f), mask(10 * dim, 1.f);
+        observed[3] = std::numeric_limits<float>::quiet_NaN();
+        sampled_sequence_segment bad{std::span<const float>(embedding.data(), embedding.size()),
+                                     std::span<const float>(noise.data(), noise.size()), 10,
+                                     std::span<const float>(observed.data(), observed.size()),
+                                     std::span<const float>(mask.data(), mask.size())};
+        auto result = sample_motion_sequence_from_noise(weights, std::span<const sampled_sequence_segment>(&bad, 1), 5, 2, 2.f, 2.f);
+        assert(!result && result.error().find("observed contains a non-finite") != std::string::npos);
+        mask[3] = std::numeric_limits<float>::infinity();
+        observed[3] = 0.f;
+        auto mask_bad = sample_motion_sequence_from_noise(weights, std::span<const sampled_sequence_segment>(&bad, 1), 5, 2, 2.f, 2.f);
+        assert(!mask_bad && mask_bad.error().find("observed_mask contains a non-finite") != std::string::npos);
+    }
+    // L-054: prepare_sequence_transition clears every mask=0 cell and keeps
+    // the transition mask finite 0/1 values.
+    {
+        std::vector<float> previous(10 * dim, 0.f);
+        const std::size_t rotation_begin = 5 + 3 * 22;
+        for (std::size_t frame = 0; frame < 10; ++frame) {
+            float *row = previous.data() + frame * dim;
+            row[0] = 0.5f * static_cast<float>(frame);
+            row[1] = 1.0f;
+            row[2] = -0.25f * static_cast<float>(frame);
+            row[3] = 1.f;
+            row[4] = 0.f;
+            for (std::size_t joint = 0; joint < 22; ++joint) {
+                float *rotation = row + rotation_begin + joint * 6;
+                rotation[0] = 1.f;
+                rotation[1] = 0.f;
+                rotation[2] = 0.f;
+                rotation[3] = 0.f;
+                rotation[4] = 1.f;
+                rotation[5] = 0.f;
+            }
+        }
+        auto transition = prepare_sequence_transition(weights, previous, 10, 5);
+        assert(transition);
+        assert(transition->observed.size() == 15 * dim);
+        assert(transition->observed_mask.size() == 15 * dim);
+        std::size_t masked = 0, present = 0;
+        for (std::size_t frame = 0; frame < 5; ++frame) {
+            for (std::size_t d = 0; d < dim; ++d) {
+                const std::size_t index = frame * dim + d;
+                const float mask = transition->observed_mask[index];
+                assert(mask == 0.f || mask == 1.f);
+                if (mask == 0.f) {
+                    assert(transition->observed[index] == 0.f);
+                    ++masked;
+                } else {
+                    assert(std::isfinite(transition->observed[index]));
+                    ++present;
+                }
+            }
+        }
+        assert(masked > 0 && present > 0);
+        assert(std::isfinite(transition->first_heading));
+        // Padded continuation rows are empty until filled by the caller.
+        for (std::size_t frame = 5; frame < 15; ++frame)
+            assert(transition->observed_mask[frame * dim] == 0.f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -186,6 +379,7 @@ int main() {
     test_nb_one_keeps_previous_frames();
     test_nb_two_and_five_endpoints();
     test_stitched_length_is_sum_of_segments();
+    test_sequence_production_paths();
     std::printf("sequence transition tests passed\n");
     return 0;
 }

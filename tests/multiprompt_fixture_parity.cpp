@@ -43,14 +43,14 @@ error compare(const std::vector<float> &actual, const std::vector<float> &expect
     return result;
 }
 
-error compare_masked(const std::vector<float> &actual, const std::vector<float> &expected,
-                     const std::vector<float> &mask) {
+// L-059: compare every cell (including mask=0 cells), not only mask=1 rows.
+error compare_all(const std::vector<float> &actual, const std::vector<float> &expected,
+                  const std::vector<float> &mask) {
     if (actual.size() != expected.size() || actual.size() != mask.size())
-        throw std::runtime_error("masked fixture shape mismatch");
+        throw std::runtime_error("fixture shape mismatch");
     double squared_error = 0, squared_reference = 0;
     error result;
     for (std::size_t i = 0; i < actual.size(); ++i) {
-        if (mask[i] == 0.F) continue;
         const float difference = actual[i] - expected[i];
         result.max_abs = std::max(result.max_abs, std::abs(difference));
         squared_error += static_cast<double>(difference) * difference;
@@ -97,11 +97,29 @@ int main(int argc, char **argv) try {
     for (std::size_t row=0;row<35;++row) { auto *v=actual_observed.data()+row*features; for(std::size_t d=0;d<5;++d)v[d]=(v[d]-(*gm)[d])/scale((*gs)[d]); for(std::size_t d=0;d<268;++d)v[5+d]=(v[5+d]-(*bm)[d])/scale((*bs)[d]); }
     const auto expected_observed=read(directory + "segment_01_observed_motion.f32");
     const auto expected_mask=read(directory + "segment_01_motion_mask.f32");
-    const auto observed_error=compare_masked(actual_observed,expected_observed,expected_mask);
+    const auto observed_error=compare_all(actual_observed,expected_observed,expected_mask);
     std::size_t worst=0; float worst_value=0.F;
-    for (std::size_t i=0;i<expected_mask.size();++i) if (expected_mask[i] != 0.F) {
+    for (std::size_t i=0;i<expected_mask.size();++i) {
         const float difference=std::abs(actual_observed[i]-expected_observed[i]);
         if (difference>worst_value) { worst_value=difference; worst=i; }
+    }
+    // Independent normalization oracle for masked cells: upstream applies
+    // observed *= mask before Stats.normalize, so every mask=0 cell equals
+    // (0 - mean) / sqrt(std^2 + 1e-5) from the model statistics.
+    std::vector<float> combined_mean(features), combined_std(features);
+    std::copy_n(gm->begin(), 5, combined_mean.begin());
+    std::copy_n(gs->begin(), 5, combined_std.begin());
+    std::copy_n(bm->begin(), 268, combined_mean.begin() + 5);
+    std::copy_n(bs->begin(), 268, combined_std.begin() + 5);
+    float masked_oracle_error=0.F; std::size_t masked_oracle_count=0, masked_oracle_nonzero=0;
+    for (std::size_t i=0;i<expected_mask.size();++i) {
+        if (expected_mask[i] != 0.F) continue;
+        const std::size_t d=i%features;
+        const float scale=std::sqrt(combined_std[d]*combined_std[d]+1.e-5F);
+        const float oracle=(0.F-combined_mean[d])/scale;
+        masked_oracle_error=std::max(masked_oracle_error,std::abs(actual_observed[i]-oracle));
+        if (transition->observed[i] != 0.F) ++masked_oracle_nonzero;
+        ++masked_oracle_count;
     }
     const auto mask_error=compare(transition->observed_mask,expected_mask);
     const float heading_error=std::abs(transition->first_heading-heading.at(0));
@@ -122,13 +140,15 @@ int main(int argc, char **argv) try {
         **weights, segments, 5, 2, 2.F, 2.F);
     if (!joined) throw std::runtime_error(joined.error());
     const auto joined_error=compare(*joined,read(directory + "stitched_motion_rep.f32"));
-    std::printf("segment0 max_abs=%g rel_l2=%g\nsegment1 max_abs=%g rel_l2=%g\ntransition observed max_abs=%g worst=%zu mask max_abs=%g heading_abs=%g constructed max_abs=%g stitched max_abs=%g\n",
+    std::printf("segment0 max_abs=%g rel_l2=%g\nsegment1 max_abs=%g rel_l2=%g\ntransition observed max_abs=%g worst=%zu mask max_abs=%g heading_abs=%g masked_oracle max_abs=%g cells=%zu non_normalized=%zu constructed max_abs=%g stitched max_abs=%g\n",
                 first_error.max_abs, first_error.relative_l2, second_error.max_abs, second_error.relative_l2,
-                observed_error.max_abs, worst, mask_error.max_abs, heading_error, constructed_error.max_abs,
-                joined_error.max_abs);
+                observed_error.max_abs, worst, mask_error.max_abs, heading_error,
+                masked_oracle_error, masked_oracle_count, masked_oracle_nonzero,
+                constructed_error.max_abs, joined_error.max_abs);
     return (first_error.max_abs <= 3.e-3F && second_error.max_abs <= 3.e-3F &&
             observed_error.max_abs <= 3.e-5F && mask_error.max_abs == 0.F && heading_error <= 2.e-3F &&
-            joined_error.max_abs <= 3.e-3F) ? 0 : 1;
+            masked_oracle_count > 0 && masked_oracle_error <= 3.e-5F && masked_oracle_nonzero == 0 &&
+            constructed_error.max_abs <= 3.e-3F && joined_error.max_abs <= 3.e-3F) ? 0 : 1;
 } catch (const std::exception &error) {
     std::fprintf(stderr, "multi-prompt fixture parity error: %s\n", error.what());
     return 1;

@@ -1354,6 +1354,12 @@ Per segment index idx with prompt text and segment length num_frame:
 
 Measured/derived consequences to reproduce:
 
+- Segment lengths follow the single-prompt bound (2..10000 frames per segment,
+  stitched total <=10000); `--num-transition-frames` is 0..60 for a single
+  segment and 1..60 (shorter than every segment, including the first) for
+  multi-segment runs.  After `translate_2d` the upstream path unconditionally
+  applies `observed *= motion_mask`, clearing every mask=0 cell before
+  normalization (L-054).
 - The transition constraints are constructed from the previous segment's own
   generated output, not from user constraints.
 - The FullBody transition constraint writes all-joint local positions +
@@ -1702,6 +1708,7 @@ meta.json schema (constraint condition):
   "frames": 135,
   "normalized": true,
   "mask_true": 190,
+  "first_heading_angles": [0.0, ...],
   "stats": {"global_root": {"mean": [5], "std": [5]},
             "body": {"mean": [364], "std": [364]}},
   "constraints_sha256": "...",
@@ -1709,6 +1716,11 @@ meta.json schema (constraint condition):
   "mask_sha256": "..."
 }
 ~~~
+`first_heading_angles` records the effective per-sample heading (condition
+`--headings-file` values when present, otherwise the scalar CLI angle).  The
+CLI `--condition-out` path requires an observed/mask-producing source
+(`--constraints` or `--observed`/`--mask`); `--stats-out` also applies to
+condition-only runs and creates parent directories.
 
 stats.json input schema (same object as the "stats" key above; local_root
 optional and ignored by the constraint path but used by the denoiser):

@@ -562,9 +562,11 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
         const unsigned frames = segment_frames[index];
         if (frames < 2 || frames > 10000)
             return std::unexpected("each sequence segment must have 2..10000 frames");
-        if (index && transition_frames >= frames)
+        // L-053: the overlap is taken from every segment (including the first
+        // one, whose tail forms the first transition), so validate all of them.
+        if (segment_frames.size() > 1 && transition_frames >= frames)
             return std::unexpected("num_transition_frames must be shorter than every "
-                                   "following sequence segment");
+                                   "sequence segment");
         total_frames += frames;
     }
     if (total_frames == 0 || total_frames > 10000)
@@ -707,9 +709,9 @@ std::expected<motion_features, std::string> model::generate_text_features_sequen
             return std::unexpected("each sequence segment must contain a prompt");
         if (segment.frames < 2 || segment.frames > 10000)
             return std::unexpected("each sequence segment must have 2..10000 frames");
-        if (index && transition_frames >= segment.frames)
+        if (segments.size() > 1 && transition_frames >= segment.frames)
             return std::unexpected("num_transition_frames must be shorter than every "
-                                   "following sequence segment");
+                                   "sequence segment");
         auto encoded = impl_->text->encode(segment.prompt);
         if (!encoded) return std::unexpected(encoded.error());
         embeddings[index] = *encoded;

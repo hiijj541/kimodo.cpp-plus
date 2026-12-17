@@ -3,10 +3,14 @@
 // same text route as embedders.
 #include <kimodo/kimodo.hpp>
 
+#include "cli_options.hpp"
 #include "json_util.hpp"
+
+using namespace kimodo_cli;
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -39,6 +43,27 @@ void write_text(const std::filesystem::path &path, const std::string &text) {
     if (!out) throw std::runtime_error("cannot open " + path.string());
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     if (!out) throw std::runtime_error("cannot write " + path.string());
+}
+
+bool is_blank_text(std::string_view text) {
+    for (const unsigned char character : text)
+        if (!std::isspace(character)) return false;
+    return true;
+}
+
+void write_parent_directories(const std::filesystem::path &path) {
+    if (!path.has_parent_path()) return;
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    if (error)
+        throw std::runtime_error("cannot create output directory " + path.parent_path().string() +
+                                 ": " + error.message());
+}
+
+void write_stats_file(const std::string &path_text, const kimodo::motion_stats &stats) {
+    const std::filesystem::path path(path_text);
+    write_parent_directories(path);
+    write_text(path, kimodo::motion_stats_json(stats));
 }
 
 std::string read_text_file(const std::filesystem::path &path) {
@@ -165,89 +190,6 @@ std::string sha256_file_hex(const std::filesystem::path &path) {
     return sha256_final_hex(state);
 }
 
-std::vector<std::string> split_comma(const std::string &text) {
-    std::vector<std::string> fields;
-    std::string field;
-    std::istringstream input(text);
-    while (std::getline(input, field, ',')) {
-        if (!field.empty()) fields.push_back(field);
-    }
-    return fields;
-}
-
-unsigned parse_unsigned(const std::string &text, const char *what) {
-    std::size_t consumed = 0;
-    unsigned long value = 0;
-    try {
-        value = std::stoul(text, &consumed);
-    } catch (const std::exception &) {
-        throw std::runtime_error(std::string("invalid ") + what + ": " + text);
-    }
-    if (consumed != text.size()) throw std::runtime_error(std::string("invalid ") + what + ": " + text);
-    return static_cast<unsigned>(value);
-}
-
-float parse_float_arg(const std::string &text, const char *what) {
-    std::size_t consumed = 0;
-    float value = 0.f;
-    try {
-        value = std::stof(text, &consumed);
-    } catch (const std::exception &) {
-        throw std::runtime_error(std::string("invalid ") + what + ": " + text);
-    }
-    if (consumed != text.size()) throw std::runtime_error(std::string("invalid ") + what + ": " + text);
-    return value;
-}
-
-// One ordered prompt source: --text STRING (is_file == false) or --prompt FILE
-// (is_file == true).  One entry per multi-prompt segment; a single entry keeps
-// the legacy single-prompt behavior.
-struct prompt_source {
-    std::string value;
-    bool is_file = false;
-};
-
-struct cli_options {
-    std::string model_path;
-    std::string text_path;
-    std::vector<prompt_source> prompts;
-    std::string prompts_file;
-    std::string embedding_file;
-    std::string constraints_file;
-    std::string observed_file;
-    std::string mask_file;
-    std::string headings_file;
-    std::string noise_file;
-    std::string features_out;
-    std::string stats_out;
-    std::string out_dir;
-    std::string condition_out;
-    std::vector<unsigned> num_frames;
-    bool multi_prompt = false;
-    unsigned transition_frames = 5;
-    unsigned frames = 0;
-    unsigned num_samples = 1;
-    unsigned steps = 100;
-    std::uint64_t seed = 42;
-    bool cfg_type_given = false;
-    kimodo::cfg_type cfg = kimodo::cfg_type::separated;
-    bool cfg_weight_given = false;
-    std::vector<float> cfg_weights;
-    std::optional<float> text_cfg;
-    std::optional<float> constraint_cfg;
-    std::optional<float> first_heading;
-    bool observed_raw = false;
-    bool observed_normalized = false;
-    bool run_observed = false;
-    bool help = false;
-};
-
-struct resolved_cfg {
-    kimodo::cfg_type type = kimodo::cfg_type::separated;
-    float text = 2.f;
-    float constraint = 2.f;
-};
-
 void print_usage(const char *program) {
     std::cerr
         << "usage: " << program << " MOTION.gguf TEXT_BUNDLE PROMPT.txt FRAMES STEPS SEED OUTPUT_DIR\n"
@@ -279,100 +221,6 @@ void print_usage(const char *program) {
         << "  --features-out DIR     write features_XX.f32 + meta_XX.json\n"
         << "  --stats-out FILE       write normalization statistics JSON\n"
         << "  --out DIR              write legacy root_positions/local_rotations_xyzw\n";
-}
-
-cli_options parse_flags(int argc, char **argv) {
-    cli_options options;
-    options.model_path = argv[1];
-    options.text_path = argv[2];
-    if (options.text_path == "-") options.text_path.clear();
-    const auto need_value = [&](int &index, const char *flag) -> std::string {
-        if (index + 1 >= argc) throw std::runtime_error(std::string("missing value for ") + flag);
-        return argv[++index];
-    };
-    for (int index = 3; index < argc; ++index) {
-        const std::string_view flag(argv[index]);
-        if (flag == "--help" || flag == "-h") { options.help = true; }
-        else if (flag == "--prompt") options.prompts.push_back({need_value(index, "--prompt"), true});
-        else if (flag == "--text") options.prompts.push_back({need_value(index, "--text"), false});
-        else if (flag == "--prompts-file") options.prompts_file = need_value(index, "--prompts-file");
-        else if (flag == "--multi-prompt") options.multi_prompt = true;
-        else if (flag == "--num-transition-frames")
-            options.transition_frames = parse_unsigned(need_value(index, "--num-transition-frames"),
-                                                       "num-transition-frames");
-        else if (flag == "--embedding") options.embedding_file = need_value(index, "--embedding");
-        else if (flag == "--frames") options.frames = parse_unsigned(need_value(index, "--frames"), "frames");
-        else if (flag == "--num-frames") {
-            for (const auto &field : split_comma(need_value(index, "--num-frames")))
-                options.num_frames.push_back(parse_unsigned(field, "num-frames"));
-        } else if (flag == "--num-samples") options.num_samples = parse_unsigned(need_value(index, "--num-samples"), "num-samples");
-        else if (flag == "--steps" || flag == "--diffusion-steps") options.steps = parse_unsigned(need_value(index, flag == "--steps" ? "--steps" : "--diffusion-steps"), "steps");
-        else if (flag == "--seed") {
-            const std::string value = need_value(index, "--seed");
-            std::size_t consumed = 0;
-            try { options.seed = std::stoull(value, &consumed); }
-            catch (const std::exception &) { throw std::runtime_error("invalid seed: " + value); }
-            if (consumed != value.size()) throw std::runtime_error("invalid seed: " + value);
-        } else if (flag == "--cfg-type") {
-            auto parsed = kimodo::parse_cfg_type(need_value(index, "--cfg-type"));
-            if (!parsed) throw std::runtime_error(parsed.error());
-            options.cfg_type_given = true;
-            options.cfg = *parsed;
-        } else if (flag == "--cfg-weight") {
-            options.cfg_weight_given = true;
-            for (const auto &field : split_comma(need_value(index, "--cfg-weight")))
-                options.cfg_weights.push_back(parse_float_arg(field, "cfg-weight"));
-        } else if (flag == "--text-cfg") options.text_cfg = parse_float_arg(need_value(index, "--text-cfg"), "text-cfg");
-        else if (flag == "--constraint-cfg") options.constraint_cfg = parse_float_arg(need_value(index, "--constraint-cfg"), "constraint-cfg");
-        else if (flag == "--first-heading-angle") options.first_heading = parse_float_arg(need_value(index, "--first-heading-angle"), "first-heading-angle");
-        else if (flag == "--constraints") options.constraints_file = need_value(index, "--constraints");
-        else if (flag == "--observed") options.observed_file = need_value(index, "--observed");
-        else if (flag == "--mask") options.mask_file = need_value(index, "--mask");
-        else if (flag == "--observed-normalized") { options.observed_normalized = true; options.run_observed = true; }
-        else if (flag == "--observed-raw") { options.observed_raw = true; options.run_observed = true; }
-        else if (flag == "--headings-file") options.headings_file = need_value(index, "--headings-file");
-        else if (flag == "--noise-file") options.noise_file = need_value(index, "--noise-file");
-        else if (flag == "--features-out") options.features_out = need_value(index, "--features-out");
-        else if (flag == "--stats-out") options.stats_out = need_value(index, "--stats-out");
-        else if (flag == "--out") options.out_dir = need_value(index, "--out");
-        else if (flag == "--condition-out") options.condition_out = need_value(index, "--condition-out");
-        else if (flag == "--sequence" || flag == "--server") throw std::runtime_error("use the positional form for --sequence/--server");
-        else throw std::runtime_error("unknown option: " + std::string(flag));
-    }
-    if (options.observed_raw && options.observed_normalized)
-        throw std::runtime_error("--observed-raw and --observed-normalized are mutually exclusive");
-    return options;
-}
-
-resolved_cfg resolve_cfg(const cli_options &options) {
-    resolved_cfg result;
-    std::vector<float> values;
-    if (options.cfg_weight_given) values = options.cfg_weights;
-    else if (options.text_cfg || options.constraint_cfg) {
-        values.push_back(options.text_cfg.value_or(2.f));
-        values.push_back(options.constraint_cfg.value_or(2.f));
-    }
-    if (options.cfg_type_given) result.type = options.cfg;
-    else if (options.cfg_weight_given)
-        result.type = values.size() == 1 ? kimodo::cfg_type::regular : kimodo::cfg_type::separated;
-    else
-        result.type = kimodo::cfg_type::separated;
-    switch (result.type) {
-        case kimodo::cfg_type::nocfg:
-            if (options.cfg_weight_given || options.text_cfg || options.constraint_cfg)
-                throw std::runtime_error("nocfg forbids --cfg-weight/--text-cfg/--constraint-cfg");
-            break;
-        case kimodo::cfg_type::regular:
-            if (values.size() == 2 && values[0] != values[1])
-                throw std::runtime_error("regular CFG requires a single guidance weight");
-            result.text = result.constraint = values.empty() ? 2.f : values.front();
-            break;
-        case kimodo::cfg_type::separated:
-            if (values.size() == 1) throw std::runtime_error("separated CFG requires two guidance weights");
-            if (values.size() >= 2) { result.text = values[0]; result.constraint = values[1]; }
-            break;
-    }
-    return result;
 }
 
 std::string sample_suffix(unsigned sample, bool multi) {
@@ -451,6 +299,12 @@ std::string json_float_array(const std::vector<float> &values) {
     std::string out = "[";
     for (std::size_t i = 0; i < values.size(); ++i) {
         if (i) out += ", ";
+        if (!std::isfinite(values[i])) {
+            // Non-finite statistics have no JSON numeric literal; write null
+            // instead of the invalid "nan.0"/"inf.0" token (L-049).
+            out += "null";
+            continue;
+        }
         char buffer[32];
         std::snprintf(buffer, sizeof(buffer), "%.9g", static_cast<double>(values[i]));
         std::string text(buffer);
@@ -482,6 +336,14 @@ void write_condition_output(kimodo::model &model, const kimodo::motion_condition
     meta += "  \"batch\": " + std::to_string(frame_counts.size()) + ",\n";
     meta += "  \"normalized\": true,\n";
     meta += "  \"mask_true\": " + std::to_string(mask_true) + ",\n";
+    // L-043: record the effective first-heading angles (condition headings
+    // win over the scalar CLI angle, matching the model's priority).
+    std::vector<float> effective_headings(frame_counts.size(), 0.f);
+    if (!condition.first_heading.empty())
+        effective_headings = condition.first_heading;
+    else if (options.first_heading)
+        std::fill(effective_headings.begin(), effective_headings.end(), *options.first_heading);
+    meta += "  \"first_heading_angles\": " + json_float_array(effective_headings) + ",\n";
     meta += "  \"stats\": {\"global_root\": {\"mean\": " + json_float_array(stats->global_root_mean) +
             ", \"std\": " + json_float_array(stats->global_root_std) + "},";
     meta += "\"local_root\": {\"mean\": " + json_float_array(stats->local_root_mean) +
@@ -512,7 +374,7 @@ std::vector<std::string> read_prompt_lines(const std::string &path) {
     std::string line;
     while (std::getline(input, line)) {
         while (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.empty()) continue;
+        if (is_blank_text(line)) continue;
         lines.push_back(line);
     }
     return lines;
@@ -543,8 +405,8 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
                                  "(noise is drawn per segment)");
     if (options.num_samples == 0 || options.num_samples > 256)
         throw std::runtime_error("--num-samples must be in 1..256");
-    if (options.transition_frames == 0 || options.transition_frames > 60)
-        throw std::runtime_error("--num-transition-frames must be in 1..60");
+    if (options.transition_frames > 60)
+        throw std::runtime_error("--num-transition-frames must be in 0..60");
     plan.num_samples = options.num_samples;
     plan.transition_frames = options.transition_frames;
     plan.embedding_mode = !options.embedding_file.empty();
@@ -570,7 +432,7 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
             throw std::runtime_error("multi-prompt mode requires --text/--prompt/--prompts-file "
                                      "or --embedding (use --multi-prompt to force it)");
         for (const std::string &prompt : plan.prompts)
-            if (prompt.empty())
+            if (is_blank_text(prompt))
                 throw std::runtime_error("multi-prompt segments must contain a non-empty prompt");
         if (options.num_frames.empty()) {
             if (options.frames == 0) throw std::runtime_error("--frames or --num-frames is required");
@@ -590,13 +452,15 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
         for (const unsigned frames : plan.segment_frames)
             if (frames != options.frames)
                 throw std::runtime_error("--frames contradicts the --num-frames list");
+    if (plan.segment_frames.size() > 1 && plan.transition_frames == 0)
+        throw std::runtime_error("--num-transition-frames must be in 1..60 for multi-segment runs");
     for (std::size_t index = 0; index < plan.segment_frames.size(); ++index) {
         const unsigned frames = plan.segment_frames[index];
-        if (frames < 2 || frames > 300)
-            throw std::runtime_error("each --num-frames segment length must be in 2..300");
-        if (index != 0 && plan.transition_frames >= frames)
+        if (frames < 2 || frames > 10000)
+            throw std::runtime_error("each --num-frames segment length must be in 2..10000");
+        if (plan.segment_frames.size() > 1 && plan.transition_frames >= frames)
             throw std::runtime_error("--num-transition-frames must be shorter than "
-                                     "every following segment");
+                                     "every sequence segment");
     }
     return plan;
 }
@@ -655,7 +519,7 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
         stats = std::move(*value);
     }
     if (!options.stats_out.empty()) {
-        write_text(options.stats_out, kimodo::motion_stats_json(*stats));
+        write_stats_file(options.stats_out, *stats);
     }
     if (!options.features_out.empty()) {
         std::filesystem::create_directories(options.features_out);
@@ -713,13 +577,23 @@ void run_flag_mode(int argc, char **argv) {
         (!options.observed_file.empty() || !options.mask_file.empty()))
         throw std::runtime_error("--constraints cannot be combined with --observed/--mask; "
                                  "supply exactly one conditioning source");
+    // L-050: observed/mask pairing is validated in parse_flags before any model
+    // load.  M-14: --condition-out requires an observed/mask-producing source;
+    // --headings-file alone only supplies first-heading angles.
+    if (!options.condition_out.empty() && options.constraints_file.empty() &&
+        options.observed_file.empty())
+        throw std::runtime_error("--condition-out requires --constraints or --observed/--mask "
+                                 "(--headings-file alone does not provide observed/mask)");
+    if (options.first_heading && !options.headings_file.empty())
+        throw std::runtime_error("--first-heading-angle and --headings-file are mutually exclusive");
     const resolved_cfg cfg = resolve_cfg(options);
-    // An empty --text value was never a prompt source before T8b; keep that
-    // single-prompt behavior.  More than one prompt source, --prompts-file, or
-    // an explicit --multi-prompt switches to the segment (multi-prompt) path.
+    // An empty/whitespace --text value is treated as no prompt source (upstream
+    // zeroes an empty prompt; the C++ CLI keeps the legacy "missing prompt"
+    // rejection).  More than one prompt source, --prompts-file, or an explicit
+    // --multi-prompt switches to the segment (multi-prompt) path.
     std::size_t prompt_sources = options.prompts.size();
     if (options.prompts_file.empty() && prompt_sources == 1 &&
-        !options.prompts[0].is_file && options.prompts[0].value.empty())
+        !options.prompts[0].is_file && is_blank_text(options.prompts[0].value))
         prompt_sources = 0;
     if (options.multi_prompt || !options.prompts_file.empty() || prompt_sources > 1) {
         run_multi_prompt_mode(options, cfg);
@@ -753,9 +627,19 @@ void run_flag_mode(int argc, char **argv) {
     const unsigned num_samples = static_cast<unsigned>(frame_counts.size());
     auto condition = build_external_condition(model, options, frame_counts);
     if (!options.condition_out.empty()) {
-        if (!condition)
+        if (!condition || condition->observed.empty())
             throw std::runtime_error("--condition-out requires --constraints or --observed/--mask");
         write_condition_output(model, *condition, options, frame_counts);
+    }
+    // L-048: --stats-out works in condition-only mode and creates its parent
+    // directories; compute statistics once for both condition-only and
+    // generated-feature runs.
+    std::optional<kimodo::motion_stats> stats;
+    if (!options.stats_out.empty() || !options.features_out.empty()) {
+        auto value = model.motion_statistics();
+        if (!value) throw std::runtime_error(value.error());
+        stats = std::move(*value);
+        if (!options.stats_out.empty()) write_stats_file(options.stats_out, *stats);
     }
     if (sources == 0) return;
     kimodo::feature_options feature_options;
@@ -792,15 +676,6 @@ void run_flag_mode(int argc, char **argv) {
         if (!generated) throw std::runtime_error(generated.error());
         features = std::move(*generated);
     }
-    std::optional<kimodo::motion_stats> stats;
-    if (!options.stats_out.empty() || !options.features_out.empty()) {
-        auto value = model.motion_statistics();
-        if (!value) throw std::runtime_error(value.error());
-        stats = std::move(*value);
-    }
-    if (!options.stats_out.empty()) {
-        write_text(options.stats_out, kimodo::motion_stats_json(*stats));
-    }
     if (!options.features_out.empty()) {
         std::filesystem::create_directories(options.features_out);
         const bool multi = features.num_samples > 1;
@@ -817,9 +692,10 @@ void run_flag_mode(int argc, char **argv) {
             meta.cfg = cfg.type;
             meta.text_cfg_weight = cfg.text;
             meta.constraint_cfg_weight = cfg.constraint;
-            if (options.first_heading) meta.first_heading_angle = *options.first_heading;
-            else if (condition && !condition->first_heading.empty())
+            if (condition && !condition->first_heading.empty())
                 meta.first_heading_angle = condition->first_heading[sample];
+            else if (options.first_heading)
+                meta.first_heading_angle = *options.first_heading;
             meta.constraints_path = options.constraints_file;
             if (!options.constraints_file.empty())
                 meta.constraints_sha256 = sha256_file_hex(options.constraints_file);
@@ -848,6 +724,10 @@ void run_flag_mode(int argc, char **argv) {
 } // namespace
 
 int main(int argc, char **argv) try {
+    if (argc >= 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) {
+        print_usage(argv[0]);
+        return 0;
+    }
     if (argc == 4 && std::string_view(argv[1]) == "--server") {
         auto model = kimodo::model::load(argv[2], argv[3]);
         if (!model) throw std::runtime_error(model.error());
@@ -857,15 +737,15 @@ int main(int argc, char **argv) try {
                 const auto fields = split_fields(line);
                 if (fields.size() < 6 || (fields.size() - 4) % 2 != 0)
                     throw std::runtime_error("invalid server request");
-                const auto transition = static_cast<unsigned>(std::stoul(fields[0]));
-                const auto steps = static_cast<unsigned>(std::stoul(fields[1]));
-                const auto seed = static_cast<std::uint64_t>(std::stoull(fields[2]));
+                const auto transition = kimodo::detail::parse_count_or_throw<unsigned>(fields[0], "num-transition-frames");
+                const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(fields[1], "steps");
+                const auto seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(fields[2], "seed");
                 std::vector<kimodo::prompt_segment> segments;
                 for (size_t index = 4; index < fields.size(); index += 2) {
                     std::ifstream prompt_file(fields[index + 1]);
                     const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
                     if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read sequence prompt");
-                    segments.push_back({prompt, static_cast<unsigned>(std::stoul(fields[index]))});
+                    segments.push_back({prompt, kimodo::detail::parse_count_or_throw<unsigned>(fields[index], "frames")});
                 }
                 auto motion = (*model)->generate_text_sequence(segments, transition, steps, seed, 2.F, 2.F);
                 if (!motion) throw std::runtime_error(motion.error());
@@ -879,15 +759,15 @@ int main(int argc, char **argv) try {
     }
     if (argc >= 10 && std::string_view(argv[3]) == "--sequence") {
         if ((argc - 8) % 2 != 0) throw std::runtime_error("sequence requires FRAME PROMPT.txt pairs");
-        const auto transition = static_cast<unsigned>(std::stoul(argv[4]));
-        const auto steps = static_cast<unsigned>(std::stoul(argv[5]));
-        const auto seed = static_cast<std::uint64_t>(std::stoull(argv[6]));
+        const auto transition = kimodo::detail::parse_count_or_throw<unsigned>(argv[4], "num-transition-frames");
+        const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(argv[5], "steps");
+        const auto seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(argv[6], "seed");
         std::vector<kimodo::prompt_segment> segments;
         for (int index=8; index<argc; index+=2) {
             std::ifstream prompt_file(argv[index+1]);
             const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
             if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read sequence prompt");
-            segments.push_back({prompt, static_cast<unsigned>(std::stoul(argv[index]))});
+            segments.push_back({prompt, kimodo::detail::parse_count_or_throw<unsigned>(argv[index], "frames")});
         }
         auto model = kimodo::model::load(argv[1], argv[2]);
         if (!model) throw std::runtime_error(model.error());
@@ -908,9 +788,9 @@ int main(int argc, char **argv) try {
     std::ifstream prompt_file(argv[3]);
     const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
     if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read prompt");
-    const auto frames = static_cast<unsigned>(std::stoul(argv[4]));
-    const auto steps = static_cast<unsigned>(std::stoul(argv[5]));
-    const auto seed = static_cast<std::uint64_t>(std::stoull(argv[6]));
+    const auto frames = kimodo::detail::parse_count_or_throw<unsigned>(argv[4], "frames");
+    const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(argv[5], "steps");
+    const auto seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(argv[6], "seed");
     auto model = kimodo::model::load(argv[1], argv[2]);
     if (!model) throw std::runtime_error(model.error());
     auto motion = (*model)->generate_text(prompt, frames, steps, seed, 2.F, 2.F);
