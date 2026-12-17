@@ -50,3 +50,21 @@ build*/
 .venv/
 *.egg-info/
 /tests/parity/out/
+
+# Python wheel/sdist output (L-105): `pip wheel python/ -w dist/` at the repo
+# root and `python -m build` inside python/ both write here.
+/dist/
+/python/dist/
+
+# libFuzzer artifacts and local fuzz inputs/outputs (L-103, L-105).  The fuzzer
+# writes its scratch GGUF into the system temporary directory, but libFuzzer
+# still drops crash/timeout artifacts and corpus directories in the CWD when
+# invoked manually.
+/crash-*
+/leak-*
+/timeout-*
+/oom-*
+/slow-unit-*
+/kimodo-gguf-fuzz-*
+/fuzz/corpus/
+/fuzz/artifacts/
