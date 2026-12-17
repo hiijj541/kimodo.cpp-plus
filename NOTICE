@@ -17,9 +17,13 @@ vendoring audit trail and assets/README.md for asset provenance.
 This project uses ggml, Copyright the ggml authors:
 https://github.com/ggml-org/ggml
 
-This project uses nlohmann/json, Copyright (c) 2013-2023 Niels Lohmann,
-licensed under the MIT License:
+This project uses nlohmann/json (third_party/nlohmann/json.hpp, version
+3.11.3), Copyright (c) 2013-2023 Niels Lohmann, licensed under the MIT
+License:
 https://github.com/nlohmann/json
+The complete MIT license text is retained in
+third_party/nlohmann/LICENSE.MIT (and the container image copies it next to
+this notice as nlohmann-LICENSE.MIT).
 
 The aarch64 portability header
 python/MotionCorrection/src/cpp/Math/sse2neon.h is sse2neon

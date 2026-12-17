@@ -14,7 +14,7 @@
 # the package namespace overlap is still documented in README_BRIDGE.md section 2
 # because the two distributions must not be installed into the same environment.
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -48,6 +48,11 @@ kimodo-plus-generate = "kimodo_plus.generate:main"
 kimodo-plus-convert = "kimodo_plus.convert:main"
 
 [tool.setuptools]
+# The wheel and sdist must ship the Apache-2.0 license and NOTICE text next to
+# the vendored code and assets (H-08).  The files are copies of the repository
+# root LICENSE/NOTICE kept in this packaging directory; setuptools>=77 places
+# them under <dist-info>/licenses/ in the wheel (PEP 639).
+license-files = ["LICENSE", "NOTICE"]
 # Asset files (skeletons/, demo/) are copied into the package by setup.py's
 # build_py hook, then declared here so setuptools records them in the wheel.
 # include-package-data is required for the package-data pattern to take effect.

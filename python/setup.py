@@ -26,6 +26,16 @@ class BuildPythonWithAssets(build_py):
     """Copy the repository asset tree into the package before the wheel is built."""
 
     def run(self) -> None:
+        package_root = Path(__file__).resolve().parent
+        missing_license_files = [
+            name for name in ("LICENSE", "NOTICE") if not (package_root / name).is_file()
+        ]
+        if missing_license_files:
+            raise RuntimeError(
+                "cannot build the kimodo-plus distribution: missing license files "
+                + ", ".join(missing_license_files)
+                + " next to setup.py (copy LICENSE and NOTICE from the repository root)"
+            )
         super().run()
         repository_root = Path(__file__).resolve().parent.parent
         assets_directory = repository_root / "assets"

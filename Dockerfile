@@ -71,6 +71,12 @@ RUN mkdir -p /usr/share/vulkan/icd.d \
 COPY --from=builder /app/ /app/
 COPY scripts/download_gguf_weights.py scripts/export_glb.py scripts/export_bvh.py /app/scripts/
 COPY docker/entrypoint.sh /app/bin/entrypoint.sh
+# Ship the Apache-2.0 LICENSE/NOTICE and the third-party attribution notices
+# (including the MIT text for the vendored nlohmann/json header) in the runtime
+# image (M-30, L-111).  Files come from the repository build context, so they
+# are not filtered by .dockerignore.
+COPY LICENSE NOTICE ATTRIBUTIONS.md /app/licenses/
+COPY third_party/nlohmann/LICENSE.MIT /app/licenses/nlohmann-LICENSE.MIT
 RUN chmod 0755 /app/bin/entrypoint.sh
 
 ENV LD_LIBRARY_PATH=/app/lib \
