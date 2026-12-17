@@ -27,17 +27,29 @@ EXCLUDED_PARTS = ("__pycache__", ".egg-info", "build", ".pytest_cache")
 EXCLUDED_SUFFIXES = (".so", ".pyc", ".pyo")
 
 
+def _is_excluded(path: Path) -> bool:
+    """Return True when a path lies in an excluded build/cache directory.
+
+    The parts must be evaluated relative to PYTHON_ROOT: an absolute
+    checkout path can itself contain a directory named ``build`` (for example
+    ``/tmp/build/ws12``), and inspecting the absolute parts used to silently
+    drop every vendored file from the manifest in that layout (M-22).
+    """
+    relative_parts = path.relative_to(PYTHON_ROOT).parts
+    for part in relative_parts[:-1]:
+        if part in EXCLUDED_PARTS or part.endswith(".egg-info"):
+            return True
+    return path.suffix in EXCLUDED_SUFFIXES
+
+
 def manifest_paths() -> list[Path]:
     paths: list[Path] = []
-    paths.extend(sorted((PYTHON_ROOT / "kimodo").rglob("*.py")))
+    for path in sorted((PYTHON_ROOT / "kimodo").rglob("*.py")):
+        if path.is_file() and not _is_excluded(path):
+            paths.append(path)
     for path in sorted((PYTHON_ROOT / "MotionCorrection").rglob("*")):
-        if not path.is_file():
-            continue
-        if any(part in EXCLUDED_PARTS or part.endswith(".egg-info") for part in path.parts):
-            continue
-        if path.suffix in EXCLUDED_SUFFIXES:
-            continue
-        paths.append(path)
+        if path.is_file() and not _is_excluded(path):
+            paths.append(path)
     tests_directory = PYTHON_ROOT / "tests"
     for name in ("conftest.py", "evidence.py", "run_all.py"):
         paths.append(tests_directory / name)

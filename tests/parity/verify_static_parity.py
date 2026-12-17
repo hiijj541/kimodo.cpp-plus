@@ -10,7 +10,9 @@ Two independent sections, neither of which needs model weights:
      their outputs.  This script recomputes the same quantities from a direct
      transcription of the upstream Python implementation
      (kimodo/model/diffusion.py, kimodo/model/cfg.py,
-     kimodo/motion_rep/feature_utils.py::length_to_mask) with torch CPU f32 and
+     kimodo/motion_rep/feature_utils.py::length_to_mask) with torch CPU f32; the
+     upstream source files are pinned as committed fixtures with recorded SHA-256
+     values (tests/parity/fixtures/upstream/MANIFEST.json), and the script
      compares elementwise:
        * cosine beta schedule + space_timesteps subsampling (exact timestep
          integers, alpha_cumprod/alpha_cumprod_prev floats),
@@ -19,7 +21,8 @@ Two independent sections, neither of which needs model weights:
          observed replication, headings/pad masks) for nocfg/regular/separated,
        * CFG reduction formulas,
        * x_pad_mask validation (contiguous-prefix semantics, lengths),
-       * attention padding bias (prefix tokens always valid, padded keys -inf).
+       * attention padding bias (full [batch, query, key] matrix) and the
+         production per-key [batch, seq] bias used with ggml_repeat.
 
   B. CLI flag parity vs upstream kimodo/scripts/generate.py.  The upstream
      argparse surface is extracted from the upstream source with the ast module
@@ -50,7 +53,18 @@ import parity_common as pc
 
 FORMAT = "kimodo-parity-static-verification-v1"
 RUN_DIR = pc.OUT_DIR / "static"
-UPSTREAM_GENERATE = pc.REPO_ROOT.parent / "upstream-src" / "kimodo" / "scripts" / "generate.py"
+FIXTURE_ROOT = pc.PARITY_DIR / "fixtures" / "upstream"
+UPSTREAM_GENERATE = FIXTURE_ROOT / "kimodo" / "scripts" / "generate.py"
+# L-093: the formula section below is a transcription of the upstream modules;
+# record and verify the exact upstream source SHA-256 values it was derived
+# from via committed byte-identical fixtures (no sibling checkout required).
+PINNED_UPSTREAM_SHA256 = {
+    "kimodo/model/diffusion.py": "52acbdc3f5f2b95511aa01bda5c8b579490b203f743735c3db3394def635b273",
+    "kimodo/model/cfg.py": "e8713de29f4c1534ce1e7be4ecc3c60b2d44ae739dbd80448d19a72584236ae7",
+    "kimodo/model/backbone.py": "8c3cb09b52706bab140873c5453ed5a0a182688c1659a3ba0596db07ea2867a5",
+    "kimodo/motion_rep/stats.py": "87e8cf74021779d1a2f6db5c340d6a39207f095b973b1564601ee54dcfbfb796",
+    "kimodo/scripts/generate.py": "b9e3395a495dff1af91d7ffd516c0a842b2145bf16a2f281c33a20960cd1be5e",
+}
 CPP_DIFFUSION_SOURCE = pc.REPO_ROOT / "src" / "diffusion.cpp"
 PROBE_SOURCE = Path(__file__).resolve().parent / "phase2_formula_probe.cpp"
 
@@ -517,6 +531,49 @@ def section_pad_attention(checker: Checker, probe_dir: Path, reference: Upstream
     except Exception as error:  # noqa: BLE001
         checker.fail("attention_padding_bias", f"{type(error).__name__}: {error}")
 
+    try:
+        # L-094: production per-key bias [batch, seq] emitted by the C++ probe.
+        cpp_key_bias = _read_f32(probe_dir / "attention_key_bias.f32")
+        dims = (probe_dir / "attention_dims.txt").read_text(encoding="utf-8").split()
+        batch, frames, prefix_tokens = (int(value) for value in dims)
+        sequence = prefix_tokens + frames
+        cpp_key_bias = cpp_key_bias.reshape(batch, sequence)
+        inputs = _load_cfg_inputs(probe_dir)
+        full_expected = reference.attention_padding_bias(inputs["pad_mask"], prefix_tokens)
+        key_expected = full_expected[:, 0, :]
+        broadcast_expected = np.broadcast_to(
+            key_expected[:, None, :], full_expected.shape
+        ).astype(np.float32)
+        same_finite = np.array_equal(np.isfinite(cpp_key_bias), np.isfinite(key_expected))
+        finite_mask = np.isfinite(key_expected)
+        finite_error = max_abs_diff(cpp_key_bias[finite_mask], key_expected[finite_mask])
+        broadcast_cpp = np.broadcast_to(
+            cpp_key_bias[:, None, :], full_expected.shape
+        ).astype(np.float32)
+        same_broadcast_pattern = np.array_equal(
+            np.isfinite(broadcast_cpp), np.isfinite(broadcast_expected)
+        )
+        broadcast_finite_mask = np.isfinite(broadcast_expected)
+        broadcast_error = max_abs_diff(
+            broadcast_cpp[broadcast_finite_mask],
+            broadcast_expected[broadcast_finite_mask],
+        )
+        checker.ok(
+            "attention_padding_key_bias",
+            same_finite
+            and finite_error == 0.0
+            and same_broadcast_pattern
+            and broadcast_error == 0.0
+            and np.array_equal(cpp_key_bias[:, :prefix_tokens], np.zeros((batch, prefix_tokens), np.float32)),
+            "per-key attention padding bias [batch, seq]: prefix always valid, padded keys -inf, "
+            "ggml_repeat broadcast equals the full [batch, query, key] matrix",
+            f"finite_pattern_equal={same_finite} finite_max_abs={finite_error:.3e} "
+            f"broadcast_pattern_equal={same_broadcast_pattern} "
+            f"broadcast_finite_max_abs={broadcast_error:.3e}",
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail("attention_padding_key_bias", f"{type(error).__name__}: {error}")
+
 
 # ===========================================================================
 # Section B: CLI flag parity vs upstream generate.py.
@@ -607,9 +664,52 @@ def _normalize_default(value: Any) -> Any:
     return value
 
 
+def verify_fixture_pins(checker: Checker) -> dict[str, Any]:
+    """Verify the committed upstream source fixtures against pinned SHA-256."""
+    details: dict[str, Any] = {}
+    problems: list[str] = []
+    manifest_path = FIXTURE_ROOT / "MANIFEST.json"
+    manifest_files: dict[str, Any] = {}
+    if not manifest_path.is_file():
+        problems.append(f"missing fixture manifest {manifest_path}")
+    else:
+        try:
+            manifest_files = pc.read_json(manifest_path).get("files", {})
+        except Exception as error:  # noqa: BLE001
+            problems.append(f"unreadable fixture manifest: {error}")
+    for relative, expected_sha in sorted(PINNED_UPSTREAM_SHA256.items()):
+        path = FIXTURE_ROOT / relative
+        if not path.is_file():
+            problems.append(f"missing fixture {relative}")
+            details[relative] = {"path": relative, "sha256": None, "matches_pin": False}
+            continue
+        actual = pc.sha256_file(path)
+        manifest_sha = (manifest_files.get(relative) or {}).get("sha256")
+        matches = actual == expected_sha
+        if not matches:
+            problems.append(f"{relative} sha256 {actual} != pinned {expected_sha}")
+        if manifest_sha != expected_sha:
+            problems.append(f"MANIFEST.json sha256 for {relative} ({manifest_sha}) != pinned {expected_sha}")
+        details[relative] = {
+            "path": f"tests/parity/fixtures/upstream/{relative}",
+            "sha256": actual,
+            "matches_pin": matches,
+        }
+    checker.ok(
+        "upstream_source_fixtures",
+        not problems,
+        "pinned upstream source fixtures for formula transcription / argparse surface (L-093, H-06)",
+        f"{len(PINNED_UPSTREAM_SHA256)} files verified; "
+        f"diffusion.py={details.get('kimodo/model/diffusion.py', {}).get('sha256', 'n/a')[:16]} "
+        f"cfg.py={details.get('kimodo/model/cfg.py', {}).get('sha256', 'n/a')[:16]}",
+        data={"files": details, "problems": problems},
+    )
+    return details
+
+
 def section_cli_flags(checker: Checker) -> None:
     if not UPSTREAM_GENERATE.is_file():
-        checker.skip("upstream_generate_py", f"upstream generate.py not found at {UPSTREAM_GENERATE}")
+        checker.fail("upstream_generate_py", f"missing committed upstream generate.py fixture at {UPSTREAM_GENERATE}")
         return
     try:
         upstream = upstream_argument_specs(UPSTREAM_GENERATE)
@@ -774,6 +874,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     checker = Checker()
     reference = UpstreamReference()
+    fixture_provenance = verify_fixture_pins(checker)
     probe_dir = build_and_run_probe(checker)
     if probe_dir is not None:
         section_schedule(checker, probe_dir, reference)
@@ -795,6 +896,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "status": checker.status(),
         "summary": checker.summary(),
         "checks": checker.checks,
+        "provenance": {
+            "upstream_source_fixtures": fixture_provenance,
+            "upstream_pin_revision": "e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+            "transcription_note": (
+                "formula transcriptions verified against the pinned upstream source fixture hashes"
+            ),
+        },
     }
     result["allow_skips"] = bool(args.allow_skips)
     pc.write_json(args.json_out, result)

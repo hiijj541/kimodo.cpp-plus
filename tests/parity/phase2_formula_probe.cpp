@@ -185,6 +185,15 @@ int main(int argc, char** argv) {
         }
         write_f32(out / "attention_bias.f32", *bias);
         write_text(out / "attention_dims.txt", std::to_string(batch) + " " + std::to_string(frames) + " " + std::to_string(prefix));
+        // L-094: the denoiser graph consumes the per-key [batch, seq] bias and
+        // broadcasts it with ggml_repeat; emit it as well so the parity check
+        // covers both the legacy full matrix and the production key layout.
+        const auto key_bias = build_attention_padding_key_bias(pad_mask, batch, frames, prefix);
+        if (!key_bias) {
+            std::fprintf(stderr, "build_attention_padding_key_bias failed: %s\n", key_bias.error().c_str());
+            return 1;
+        }
+        write_f32(out / "attention_key_bias.f32", *key_bias);
     }
 
     std::printf("formula probe OK\n");

@@ -65,6 +65,36 @@ import parity_common as pc
 FORMAT_REFERENCE = "kimodo-parity-reference-v1"
 FORMAT_T5_VERIFICATION = "kimodo-parity-t5-verification-v1"
 
+# Exact committed T5 fixture inventory.  The guard makes coverage loss visible:
+# an empty or truncated manifest, or one missing a fixture, fails verification
+# instead of shrinking the report to a smaller green run (M-24).
+EXPECTED_T5_CASE_NAMES = (
+    "demo_soma-rp_03_full_body_keyframes",
+    "demo_soma-rp_04_ee_constraint",
+    "demo_soma-rp_05_root_path",
+    "demo_soma-rp_06_root_waypoints",
+    "demo_soma-rp_07_mixed_constraints",
+    "demo_g1-rp_02_multi_text_ee_constraint",
+    "demo_g1-rp_03_full_body_keyframes",
+    "demo_g1-rp_04_ee_constraint",
+    "demo_g1-rp_05_root_path",
+    "demo_g1-rp_06_root_waypoints",
+    "synthetic_all_types_smplx22",
+    "synthetic_all_types_somaskel30",
+    "synthetic_all_types_somaskel77",
+    "synthetic_all_types_g1skel34",
+    "synthetic_3d_smooth_root_quirk_somaskel30",
+    "synthetic_duplicate_frames_last_wins_somaskel30",
+    "synthetic_cross_soma30_json_on_soma77_session",
+    "synthetic_cross_soma77_json_on_soma30_session",
+    "synthetic_empty_constraints_somaskel30",
+    "synthetic_zero_frame_condition_somaskel30",
+    "synthetic_smooth_root_fallback_somaskel30",
+)
+UPSTREAM_STATS_FIXTURE = (
+    pc.PARITY_DIR / "fixtures" / "upstream" / "kimodo" / "motion_rep" / "stats.py"
+)
+
 # Tolerances.  The C++ port is compared against the vendored upstream reference;
 # docs/CONSTRAINT_INPUT_SPEC.md appendix D measured <= 4.7e-7 for the same
 # upstream-vs-oracle matrix, so ~1e-5 leaves one order of magnitude of headroom
@@ -702,10 +732,11 @@ def _documented_adaptation_diff(upstream_path: Path, vendored_path: Path) -> dic
     """Verify a vendored module differs from upstream only by a documented shim.
 
     The only accepted adaptation in the constraint-conditioning modules is the
-    torch<2.3 stats.py fallback documented in docs/PARITY_VENDOR_LOG.md section
-    3.3: 'if torch.compiler.is_compiling():' becomes
-    'if getattr(torch.compiler, "is_compiling", lambda: False)():' preceded by an
-    explanatory comment.  Accept exactly one replace hunk with that shape.
+    torch<2.3 stats.py compile guard documented in docs/PARITY_VENDOR_LOG.md
+    section 3.3 (L-090 tightened it so torch 2.2 also keeps the compile-time
+    cache guard active).  Accept exactly one replace hunk that swaps
+    'if torch.compiler.is_compiling():' for a resolver that falls back to
+    torch._dynamo.is_compiling, optionally with explanatory comment lines.
     """
     import difflib
 
@@ -719,36 +750,60 @@ def _documented_adaptation_diff(upstream_path: Path, vendored_path: Path) -> dic
     removed = [line.rstrip() for line in upstream[i1:i2]]
     added = [line.rstrip() for line in vendored[j1:j2]]
     expected_old = "if torch.compiler.is_compiling():"
-    expected_new = 'if getattr(torch.compiler, "is_compiling", lambda: False)():'
+    legacy_shim = 'if getattr(torch.compiler, "is_compiling", lambda: False)():'
+    allowed_resolver_lines = {
+        'is_compiling = getattr(torch.compiler, "is_compiling", None)',
+        "if is_compiling is None:",
+        'is_compiling = getattr(getattr(torch, "_dynamo", None), "is_compiling", lambda: False)',
+        "if is_compiling():",
+    }
+    stripped_added = [line.strip() for line in added]
+    is_legacy_shape = (
+        len(added) >= 1
+        and stripped_added[-1] == legacy_shim
+        and all(line.startswith("#") for line in stripped_added[:-1] if line)
+    )
+    is_resolver_shape = (
+        len(stripped_added) >= 4
+        and stripped_added[-1] == "if is_compiling():"
+        and all(
+            line.startswith("#") or line in allowed_resolver_lines
+            for line in stripped_added
+            if line
+        )
+        and stripped_added.count("if is_compiling():") == 1
+    )
     ok = (
         len(removed) == 1
         and removed[0].strip() == expected_old
-        and len(added) >= 1
-        and added[-1].strip() == expected_new
-        and all(line.lstrip().startswith("#") for line in added[:-1] if line.strip())
+        and (is_legacy_shape or is_resolver_shape)
     )
     return {
         "ok": ok,
         "removed": removed,
         "added": added,
-        "note": "documented torch<2.3 stats.py compatibility shim (docs/PARITY_VENDOR_LOG.md 3.3)",
+        "note": "documented torch<2.3 stats.py compile-guard shim (docs/PARITY_VENDOR_LOG.md 3.3)",
     }
 
 
-def verify_t5_goldens() -> dict[str, Any]:
+def verify_t5_goldens(manifest_override: Path | None = None) -> dict[str, Any]:
     """Recompute every T5 golden case with the vendored stack + oracle.
 
     This deliberately does not use tools/gen_conditioning_golden.py or the T5 C++
     test binaries: the committed .f32 files are compared against a fresh
     computation from the vendored upstream package and the independent oracle.
+    Provenance uses the committed upstream source fixture under
+    tests/parity/fixtures/upstream/, so no sibling checkout is required (H-06).
     """
-    manifest_path = pc.T5_GOLDEN_DIR / "manifest.json"
+    manifest_path = Path(manifest_override) if manifest_override is not None else (pc.T5_GOLDEN_DIR / "manifest.json")
     result: dict[str, Any] = {
         "format": FORMAT_T5_VERIFICATION,
         "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "fixture_root": str(pc.T5_GOLDEN_DIR),
+        "manifest_path": str(manifest_path),
         "manifest_sha256": pc.sha256_file(manifest_path) if manifest_path.is_file() else None,
         "provenance": {},
+        "coverage": {},
         "cases": [],
         "pass": True,
         "problems": [],
@@ -759,13 +814,28 @@ def verify_t5_goldens() -> dict[str, Any]:
         return result
     manifest = pc.read_json(manifest_path)
 
+    cases = manifest.get("cases", [])
+    actual_names = [entry.get("name") for entry in cases if isinstance(entry, Mapping)]
+    expected_names = list(EXPECTED_T5_CASE_NAMES)
+    result["coverage"] = {
+        "expected_case_count": len(expected_names),
+        "actual_case_count": len(actual_names),
+        "missing_cases": [name for name in expected_names if name not in actual_names],
+        "unexpected_cases": [name for name in actual_names if name not in expected_names],
+    }
+    if len(actual_names) != len(expected_names) or actual_names != expected_names:
+        result["pass"] = False
+        result["problems"].append(
+            "T5 manifest case inventory mismatch: expected "
+            f"{len(expected_names)} cases {expected_names}, got {len(actual_names)} cases {actual_names}"
+        )
+
     # ---- provenance: T5 recorded the upstream module hashes it ran.  The
     # vendored copies must match them (T6 vendoring), except documented
-    # adaptations; for an adapted module verify against upstream-src that the
-    # difference is exactly the documented shim rather than an accidental edit.
+    # adaptations; for an adapted module verify against the committed pinned
+    # upstream fixture that the difference is exactly the documented shim.
     recorded = manifest.get("upstream", {})
     current_hashes = pc.vendored_module_hashes()
-    upstream_src = pc.REPO_ROOT.parent / "upstream-src" / "kimodo"
     adaptations: dict[str, Any] = {}
     for key, recorded_hash in recorded.items():
         if not key.endswith("_sha256"):
@@ -778,19 +848,34 @@ def verify_t5_goldens() -> dict[str, Any]:
             "vendored": current,
             "identical_to_recorded": current == recorded_hash,
         }
-        upstream_file = upstream_src / relative if relative else None
-        if upstream_file is not None and upstream_file.is_file():
-            upstream_hash = pc.sha256_file(upstream_file)
-            entry["upstream_src_sha256"] = upstream_hash
-            entry["upstream_src_matches_recorded"] = upstream_hash == recorded_hash
+        fixture_file = None
+        if module == "stats_py":
+            fixture_file = UPSTREAM_STATS_FIXTURE
+            entry["upstream_fixture"] = "tests/parity/fixtures/upstream/kimodo/motion_rep/stats.py"
+        if fixture_file is not None and fixture_file.is_file():
+            fixture_hash = pc.sha256_file(fixture_file)
+            entry["upstream_fixture_sha256"] = fixture_hash
+            entry["upstream_fixture_matches_recorded"] = fixture_hash == recorded_hash
+            if fixture_hash != recorded_hash:
+                result["pass"] = False
+                result["problems"].append(
+                    f"committed upstream fixture for {relative} does not match the T5 recorded hash "
+                    f"({fixture_hash} != {recorded_hash})"
+                )
             if not entry["identical_to_recorded"]:
-                diff = _documented_adaptation_diff(upstream_file, pc.VENDORED_KIMODO_DIR / relative)
+                diff = _documented_adaptation_diff(fixture_file, pc.VENDORED_KIMODO_DIR / relative)
                 entry["documented_adaptation"] = diff
                 if not diff.get("ok"):
                     result["pass"] = False
                     result["problems"].append(
-                        f"vendored {relative} differs from upstream beyond a documented adaptation: {diff}"
+                        f"vendored {relative} differs from pinned upstream beyond a documented adaptation: {diff}"
                     )
+        elif module == "stats_py":
+            result["pass"] = False
+            result["problems"].append(
+                "missing committed upstream fixture for the adapted stats.py module "
+                f"({fixture_file}); provenance cannot be verified without it"
+            )
         elif not entry["identical_to_recorded"]:
             result["pass"] = False
             result["problems"].append(f"vendored {relative} does not match the T5 recorded upstream hash")
@@ -949,12 +1034,22 @@ def verify_t5_goldens() -> dict[str, Any]:
 
             fk_root = case_dir / "fk"
             fk_meta_path = fk_root / "meta.json"
-            if fk_meta_path.is_file():
+            if not fk_meta_path.is_file():
+                row["status"] = "FAIL"
+                row["problems"].append("missing committed fk/meta.json")
+            else:
                 temp_fk = Path(tempfile.mkdtemp(prefix="t5fk_"))
                 try:
                     recomputed_meta = dump_fk_constraints(constraints, json_constraints, skeleton, temp_fk)
                     committed_meta = pc.read_json(fk_meta_path)
                     row["fk_recomputed"] = {"constraints": len(recomputed_meta["constraints"])}
+                    for metadata_key in ("format", "skeleton", "joints"):
+                        if committed_meta.get(metadata_key) != recomputed_meta.get(metadata_key):
+                            row["status"] = "FAIL"
+                            row["problems"].append(
+                                f"committed fk/meta.json {metadata_key}={committed_meta.get(metadata_key)!r} "
+                                f"!= recomputation {recomputed_meta.get(metadata_key)!r}"
+                            )
                     committed_constraints = committed_meta.get("constraints", [])
                     if len(committed_constraints) != len(recomputed_meta["constraints"]):
                         row["status"] = "FAIL"
@@ -974,19 +1069,32 @@ def verify_t5_goldens() -> dict[str, Any]:
                             "recomputed_type": recomputed_entry.get("type"),
                             "files": {},
                         }
+                        required_inventory_keys = (
+                            "index", "type", "frames", "has_fk", "files",
+                            "pos_indices", "rot_indices",
+                        )
+                        compared_inventory_keys = set(required_inventory_keys)
+                        compared_inventory_keys.update(
+                            key for key in recomputed_entry if key in committed_entry
+                        )
+                        for inventory_key in sorted(compared_inventory_keys):
+                            if inventory_key not in committed_entry:
+                                row["status"] = "FAIL"
+                                row["problems"].append(
+                                    f"fk[{index}] committed meta is missing {inventory_key!r}"
+                                )
+                            elif committed_entry.get(inventory_key) != recomputed_entry.get(inventory_key):
+                                row["status"] = "FAIL"
+                                row["problems"].append(
+                                    f"fk[{index}] {inventory_key} mismatch: "
+                                    f"{committed_entry.get(inventory_key)!r} != "
+                                    f"{recomputed_entry.get(inventory_key)!r}"
+                                )
                         if committed_entry.get("type") != recomputed_entry.get("type"):
                             row["status"] = "FAIL"
                             row["problems"].append(
                                 f"fk[{index}] type {committed_entry.get('type')} != {recomputed_entry.get('type')}"
                             )
-                        for json_key in ("pos_indices", "rot_indices"):
-                            # Older T5 fixture metadata may omit these keys; only compare
-                            # when the committed inventory actually records them.
-                            if json_key in committed_entry and committed_entry.get(
-                                json_key
-                            ) != recomputed_entry.get(json_key):
-                                row["status"] = "FAIL"
-                                row["problems"].append(f"fk[{index}] {json_key} mismatch")
                         committed_files = set(committed_entry.get("files", []))
                         recomputed_files = set(recomputed_entry.get("files", []))
                         if committed_files != recomputed_files:
@@ -1145,6 +1253,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=pc.REFERENCE_DIR, help="reference output directory")
     parser.add_argument("--case", action="append", default=None, help="substring filter (repeatable)")
     parser.add_argument("--verify-t5", action="store_true", help="recompute + verify the T5 golden fixtures")
+    parser.add_argument(
+        "--t5-manifest",
+        type=Path,
+        default=None,
+        help="override the T5 manifest path for --verify-t5 (used by negative-path tests)",
+    )
     parser.add_argument("--json-out", type=Path, default=None, help="write the run result JSON here")
     parser.add_argument("--list-cases", action="store_true", help="print the case names and exit")
     args = parser.parse_args(argv)
@@ -1155,7 +1269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.verify_t5:
-        result = verify_t5_goldens()
+        result = verify_t5_goldens(args.t5_manifest)
         json_path = args.json_out or (pc.OUT_DIR / "t5_verification.json")
         pc.write_json(json_path, result)
         for row in result["cases"]:

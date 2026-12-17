@@ -549,11 +549,18 @@ def dump_constraint_fk(directory: pathlib.Path, index: int, constraint, session,
     files = ["frame_indices.i32"]
     entry = {
         "index": index,
+        "dir": f"{index:03d}",
         "type": constraint.name,
         "frames": int(len(frame_indices)),
         "has_fk": hasattr(constraint, "global_joints_positions"),
         "files": files,
+        "pos_indices": [],
+        "rot_indices": [],
     }
+    if hasattr(constraint, "pos_indices"):
+        entry["pos_indices"] = [int(value) for value in constraint.pos_indices.detach().cpu().numpy().tolist()]
+    if hasattr(constraint, "rot_indices"):
+        entry["rot_indices"] = [int(value) for value in constraint.rot_indices.detach().cpu().numpy().tolist()]
     if entry["has_fk"]:
         positions = np.ascontiguousarray(constraint.global_joints_positions.detach().cpu().numpy(), dtype=np.float32)
         rotations = np.ascontiguousarray(constraint.global_joints_rots.detach().cpu().numpy(), dtype=np.float32)

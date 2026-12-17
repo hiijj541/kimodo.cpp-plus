@@ -42,6 +42,38 @@ import parity_common as pc
 
 FORMAT = "kimodo-parity-pipeline-verification-v1"
 RUN_DIR = pc.OUT_DIR / "pipeline"
+REQUIRED_NAMED_CHECKS = (
+    "vendored_stack",
+    "demo_inventory",
+    "demo_fk_consistency",
+    "encode_inverse_aggregate",
+    "postprocess_root2d_dense_improves",
+    "postprocess_cases",
+    "postprocess_without_constraints",
+    "soma_expansion_cases",
+    "export_kimodo_npz",
+    "export_soma_bvh",
+    "export_convert_hub_soma",
+    "export_g1_csv",
+    "export_convert_hub_g1",
+    "export_g1_real_robot_projection",
+    "export_amass_npz",
+    "kimodo_plus_import",
+    "bridge_inverse[somaskel30]",
+    "bridge_postprocess[somaskel30]",
+    "bridge_features_loader[somaskel30]",
+    "bridge_save_outputs[somaskel30]",
+    "bridge_inverse[g1skel34]",
+    "bridge_postprocess[g1skel34]",
+    "bridge_features_loader[g1skel34]",
+    "bridge_save_outputs[g1skel34]",
+    "bridge_reject_bad_motion_dim",
+    "bridge_reject_normalized_without_stats",
+    "bridge_reject_non_finite_features",
+    "bridge_generate_cli_features",
+    "bridge_generate_cli_help",
+)
+MINIMUM_USER_OBSERVED_CASES = 10
 
 # Tolerances (upstream/target side): measured values are recorded in every check.
 DEMO_FK_POSED_TOL = 2e-4
@@ -818,11 +850,20 @@ def section_bridge(checker: Checker, loaded: Mapping[str, dict[str, Any]]) -> No
         from kimodo_plus.errors import BridgeError
         from kimodo_plus.skeleton import build_skeleton_for, encode_features, get_motion_rep
     except Exception as error:  # noqa: BLE001
-        checker.skip(
+        # H-07: a broken bridge import is a real delivery failure, not an
+        # optional skip.  The coverage guard below also records every bridge
+        # check that disappeared as a failure.
+        checker.fail(
             "kimodo_plus_import",
-            f"kimodo_plus not importable yet ({type(error).__name__}: {error}); deferred to Phase 2",
+            f"kimodo_plus import failed ({type(error).__name__}: {error})",
         )
         return
+    checker.ok(
+        "kimodo_plus_import",
+        True,
+        "kimodo_plus bridge modules importable",
+        "backend, motion, errors, skeleton imported",
+    )
     modules = pc.vendored_modules()
     torch = modules["torch"]
     bridge_root = RUN_DIR / "bridge"
@@ -1133,12 +1174,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             from kimodo.optional_deps import motion_correction_available
 
-            checker.ok(
-                "motion_correction_extension",
-                motion_correction_available(),
-                "optional MotionCorrection C++ extension importable",
-                str(motion_correction_available()),
-            )
+            if motion_correction_available():
+                checker.ok(
+                    "motion_correction_extension",
+                    True,
+                    "optional MotionCorrection C++ extension importable",
+                    "True",
+                )
+            else:
+                checker.skip(
+                    "motion_correction_extension",
+                    "optional MotionCorrection C++ extension not importable "
+                    "(minimal install; the strict parity harness treats this skip as a failure "
+                    "unless --allow-skips is given)",
+                )
         except Exception as error:  # noqa: BLE001
             checker.fail("motion_correction_extension", f"{type(error).__name__}: {error}")
         loaded: dict[str, dict[str, Any]] = {}
@@ -1162,6 +1211,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             section_bridge(checker, loaded)
         except Exception as error:  # noqa: BLE001
             checker.fail("section_bridge", f"{type(error).__name__}: {error}")
+
+        # M-24 coverage guard: explicit required checks plus prefix-count
+        # minimums (demo_load/encode_inverse/soma_expansion/postprocess).
+        present_names = {check["name"] for check in checker.checks}
+        missing_checks = [name for name in REQUIRED_NAMED_CHECKS if name not in present_names]
+        prefix_minimums = {
+            "demo_load[": MINIMUM_USER_OBSERVED_CASES,
+            "encode_inverse[": MINIMUM_USER_OBSERVED_CASES,
+            "soma_expansion[": 8,
+            "postprocess[": MINIMUM_USER_OBSERVED_CASES,
+            "normalized_roundtrip[": 2,
+        }
+        for prefix, minimum in prefix_minimums.items():
+            count = sum(1 for name in present_names if name.startswith(prefix))
+            if count < minimum:
+                missing_checks.append(f"{prefix}... count {count} < {minimum}")
+        checker.ok(
+            "required_checks_present",
+            not missing_checks,
+            "every required Python/bridge pipeline check produced a result (M-24, H-07)",
+            f"missing={missing_checks[:10]}" + (" ..." if len(missing_checks) > 10 else ""),
+        )
 
     result = {
         "format": FORMAT,

@@ -9,6 +9,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -21,3 +23,5 @@ jobs:
         run: python tools/gen_fk_golden.py --check
       - name: Verify vendored file hashes
         run: python tools/gen_vendor_manifest.py --check
+      - name: Verify committed parity evidence chain (C-01)
+        run: python tests/parity/check_report.py

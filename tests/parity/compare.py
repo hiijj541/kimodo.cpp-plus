@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import shlex
@@ -90,10 +91,38 @@ def ensure_references(regen: bool) -> tuple[dict[str, Any], dict[str, Any]]:
             elif manifest.get("oracle", {}).get("sha256") != pc.sha256_file(pc.ORACLE_PATH):
                 reason = "docs/ref_conditioning.py changed since the references were generated"
             else:
-                expected_names = [case["name"] for case in load_case_definitions()]
+                expected_cases = load_case_definitions()
+                expected_names = [case["name"] for case in expected_cases]
                 actual_names = [case["name"] for case in manifest.get("cases", [])]
                 if expected_names != actual_names:
                     reason = "case matrix changed since the references were generated"
+                else:
+                    # L-095: also invalidate when any case input (including demo
+                    # constraints files) changed while the case names stayed
+                    # identical.  The manifest stores the serialized JSON hash.
+                    for expected_case, manifest_case in zip(
+                        expected_cases, manifest.get("cases", [])
+                    ):
+                        serialized = json.dumps(expected_case["constraints"], indent=2) + chr(10)
+                        expected_hash = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+                        if manifest_case.get("constraints_sha256") != expected_hash:
+                            reason = (
+                                f"case input contents changed since the references were generated "
+                                f"({expected_case['name']})"
+                            )
+                            break
+                        if manifest_case.get("skeleton") != expected_case.get("skeleton"):
+                            reason = (
+                                f"case skeleton changed since the references were generated "
+                                f"({expected_case['name']})"
+                            )
+                            break
+                        if manifest_case.get("batch_lengths") != expected_case.get("batch_lengths"):
+                            reason = (
+                                f"case batch lengths changed since the references were generated "
+                                f"({expected_case['name']})"
+                            )
+                            break
     if reason is not None:
         print(f"[compare] regenerating parity references: {reason}", flush=True)
         started = datetime.datetime.now()
@@ -1089,6 +1118,8 @@ def run_pipeline_section(skip: bool) -> dict[str, Any]:
         return {"status": "SKIPPED", "reason": "disabled by --skip-pipeline", "checks": []}
     script = Path(__file__).resolve().parent / "verify_pipeline.py"
     result_path = pc.OUT_DIR / "pipeline_verification.json"
+    # M-23: never read a stale result JSON from an earlier run.
+    result_path.unlink(missing_ok=True)
     started = datetime.datetime.now()
     command = [sys.executable, str(script), "--json-out", str(result_path)]
     run = pc.run_command(command, timeout=3600.0)
@@ -1105,10 +1136,20 @@ def run_pipeline_section(skip: bool) -> dict[str, Any]:
         payload = pc.read_json(result_path)
         section["checks"] = payload.get("checks", [])
         section["summary"] = payload.get("summary")
-        section["status"] = payload.get("status", "UNKNOWN")
+        payload_status = payload.get("status", "UNKNOWN")
+        if run.returncode != 0:
+            section["status"] = "FAIL"
+            section["reason"] = (
+                f"verify_pipeline.py exited with code {run.returncode}; its result JSON "
+                f"reported {payload_status} and is not accepted as PASS"
+            )
+        else:
+            section["status"] = payload_status
     else:
         section["status"] = "FAIL"
-        section["reason"] = "verify_pipeline.py produced no JSON result"
+        section["reason"] = (
+            f"verify_pipeline.py produced no JSON result (exit {run.returncode})"
+        )
     return section
 
 
@@ -1116,18 +1157,31 @@ def run_pipeline_section(skip: bool) -> dict[str, Any]:
 # Phase 2: static formula parity and C++ feature-pipeline E2E.
 # ===========================================================================
 def run_script_section(
-    script_name: str, result_path: Path, label: str, skip: bool, allow_skips: bool
+    script_name: str,
+    result_path: Path,
+    label: str,
+    skip: bool,
+    allow_skips: bool,
+    extra_args: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Run one of the Phase-2 verifier scripts and return its JSON result."""
     if skip:
         return {"status": "SKIPPED", "reason": "disabled by --skip-phase2", "checks": [], "script": script_name}
     script = Path(__file__).resolve().parent / script_name
     if not script.is_file():
-        return {"status": "SKIPPED", "reason": f"missing script {script}", "checks": [], "script": script_name}
+        return {
+            "status": "FAIL",
+            "reason": f"missing verifier script {script}",
+            "checks": [],
+            "script": script_name,
+        }
+    # M-23: a crashed verifier must never inherit a PASS JSON from an older run.
+    result_path.unlink(missing_ok=True)
     started = datetime.datetime.now()
     command = [sys.executable, str(script), "--json-out", str(result_path)]
     if allow_skips:
         command.append("--allow-skips")
+    command.extend(str(argument) for argument in extra_args)
     run = pc.run_command(command, timeout=3600.0)
     section: dict[str, Any] = {
         "script": script_name,
@@ -1143,11 +1197,24 @@ def run_script_section(
         payload = pc.read_json(result_path)
         section["checks"] = payload.get("checks", [])
         section["summary"] = payload.get("summary")
-        section["status"] = payload.get("status", "UNKNOWN")
         section["environment"] = payload.get("environment")
+        section["skip_kind"] = payload.get("skip_kind")
+        section["reason"] = payload.get("reason")
+        section["provenance"] = payload.get("provenance")
+        section["binary_sha256"] = payload.get("binary_sha256")
+        section["model_artifacts"] = payload.get("model_artifacts", [])
+        payload_status = payload.get("status", "UNKNOWN")
+        if run.returncode != 0:
+            section["status"] = "FAIL"
+            section["reason"] = (
+                f"{script_name} exited with code {run.returncode}; its result JSON reported "
+                f"{payload_status} and is not accepted as PASS"
+            )
+        else:
+            section["status"] = payload_status
     else:
         section["status"] = "FAIL"
-        section["reason"] = f"{script_name} produced no JSON result"
+        section["reason"] = f"{script_name} produced no JSON result (exit {run.returncode})"
     print(f"[compare] {label}: {section['status']}", flush=True)
     return section
 
@@ -1222,12 +1289,23 @@ def render_report(results: Mapping[str, Any]) -> str:
         f"- Checks: {summary['passed']} passed, {summary['failed']} failed, "
         f"{summary['skipped']} skipped (total {summary['total']})"
     )
+    lines.append(
+        f"- Counting: sections={summary.get('sections', 7)} / "
+        f"top-level checks={summary.get('top_level_checks', summary['total'])} / "
+        f"individual assertions={summary.get('individual_assertions', 'n/a')}"
+    )
     lines.append("")
     lines.append("## Environment")
     lines.append("")
     env = results["environment"]
     versions = env.get("versions", {})
-    lines.append(f"- Host: {versions.get('platform')} / {versions.get('machine')}")
+    host = env.get("host", {})
+    lines.append(
+        f"- Host: Linux kernel {host.get('kernel', versions.get('platform'))} / "
+        f"{host.get('userland', 'unknown userland')} userland / "
+        f"libc {host.get('libc', 'unknown')} / {versions.get('machine')}"
+    )
+    lines.append(f"- Platform string: {versions.get('platform')}")
     lines.append(
         f"- Python {versions.get('python')}, numpy {versions.get('numpy')}, "
         f"torch {versions.get('torch')}, scipy {versions.get('scipy')}"
@@ -1249,7 +1327,12 @@ def render_report(results: Mapping[str, Any]) -> str:
     lines.append("")
     reference = results["reference"]
     lines.append(f"- Reference manifest: {_display_path(reference['manifest_path'])}")
+    lines.append(f"- Reference manifest sha256: {reference.get('manifest_sha256')}")
     lines.append(f"- Generator: tests/parity/gen_reference.py sha256 {reference['generator_sha256']}")
+    cli = results.get("cli", {})
+    lines.append(
+        f"- Tested CLI: {_display_path(cli.get('path'))} sha256 {cli.get('sha256')}"
+    )
     lines.append(
         f"- Oracle: docs/ref_conditioning.py sha256 {reference['oracle_sha256']} "
         "(independent numpy re-implementation)"
@@ -1400,6 +1483,16 @@ def render_report(results: Mapping[str, Any]) -> str:
     )
     if static_section.get("command_line"):
         lines.append(f"- Command: {static_section['command_line']}")
+    static_provenance = static_section.get("provenance") or {}
+    fixtures = static_provenance.get("upstream_source_fixtures") or {}
+    if fixtures:
+        lines.append(
+            f"- Pinned upstream fixtures (revision {static_provenance.get('upstream_pin_revision', 'n/a')}): "
+            + ", ".join(
+                f"{relative} sha256 {entry.get('sha256')}"
+                for relative, entry in sorted(fixtures.items())
+            )
+        )
     lines.append("")
     lines.append("| check | measured | status |")
     lines.append("|---|---|---|")
@@ -1418,6 +1511,16 @@ def render_report(results: Mapping[str, Any]) -> str:
     )
     if cpp_section.get("command_line"):
         lines.append(f"- Command: {cpp_section['command_line']}")
+    if cpp_section.get("binary_sha256"):
+        lines.append(f"- Tested kmd-generate sha256: {cpp_section['binary_sha256']}")
+    model_artifacts = cpp_section.get("model_artifacts") or []
+    if model_artifacts:
+        lines.append("- Tested motion GGUF artifacts:")
+        for artifact in model_artifacts:
+            lines.append(
+                f"  - {artifact.get('name')} sha256 {artifact.get('sha256')} "
+                f"(skeleton {artifact.get('skeleton_guess')})"
+            )
     lines.append("")
     lines.append("| check | measured | status |")
     lines.append("|---|---|---|")
@@ -1427,31 +1530,30 @@ def render_report(results: Mapping[str, Any]) -> str:
             f"| {_status_icon(check.get('status', '?'))} |"
         )
     lines.append("")
-    lines.append("## 7. Triage notes (resolved harness-expectation bugs)")
+    lines.append("## 7. Coverage notes and counting definitions")
     lines.append("")
     lines.append(
-        "Two failures observed in the first full run were triaged to the parity harness itself, "
-        "not to the C++ implementation, and fixed here:"
+        "Counting definitions (M-25): **sections=7** counts the seven top-level groups "
+        "(1 constraint-conditioning cases, 2a T5 recomputation, 2b T5 CLI fixtures, "
+        "3 CLI error/edge paths, 4 Python pipeline, 5 Phase-2 static parity, "
+        "6 real-GGUF C++ feature pipeline); **top-level checks** counts the row-level "
+        "results aggregated in the summary (30 parity cases + T5 verification + each T5 "
+        "CLI case + each error path + one result per section 4/5/6); **individual "
+        "assertions** counts the atomic comparison assertions inside those results "
+        "(per parity case: raw/normalized observed, raw/normalized mask, oracle "
+        "raw/normalized/mask checks, FK comparison and both meta.json checks; per T5 "
+        "case: raw/normalized/mask/oracle checks, provenance and FK checks; per T5 CLI "
+        "case: raw/normalized/mask/FK checks; each error-path row; and every sub-check "
+        "reported by the Python pipeline, static-parity and C++ pipeline verifiers)."
     )
     lines.append("")
     lines.append(
-        "1. **T5 cross-skeleton FK index inventory mismatch** (e.g. "
-        "synthetic_cross_soma30_json_on_soma77_session fk[i] pos_indices/rot_indices). "
-        "The committed T5 fk/meta.json files predate the pos_indices/rot_indices inventory keys "
-        "and simply do not record them, while the recomputation (and the C++ CLI --fk-dump) does. "
-        "The FK .f32 intermediates themselves matched bit-for-bit; the comparison now only checks "
-        "the index inventory when the committed metadata records it. The EE indices are expanded "
-        "on the SESSION skeleton (somaskel77 for the 30->77 cases), which is the upstream "
-        "semantics. Note that SOMA 30<->77 conversion preserves LOCAL rotations only; global "
-        "positions of the converted constraints are not expected to match a 30-joint reference, "
-        "and the harness never compares across skeletons (both sides always use the same session "
-        "skeleton)."
-    )
-    lines.append(
-        "2. **custom_stats_ok error-path mismatch (observed max_abs ~0.535)**: the check fed the "
-        "custom stats.json to the vendored upstream reference but forgot to pass --stats to the "
-        "CLI, so the CLI normalised with the built-in canonical recipe. The CLI gets --stats now "
-        "and the case passes; this was a harness bug."
+        "Known coverage note (L-102): the 30-case `gen_reference.py` matrix does not "
+        "contain a `crop_move` case because `crop_move` is a resolved-constraint API "
+        "operation not exposed by `kmd-constraint-dump`. `crop_move` coverage lives in "
+        "`kimodo-constraint-json-test` (root2d/fullbody/EE cropping, empty selection, "
+        "cross-skeleton rejection) and `kimodo-integration-multiprompt-e2e` (per-segment "
+        "cropping in the multi-prompt loop)."
     )
     lines.append("")
     lines.append("## Reproduce")
@@ -1464,7 +1566,8 @@ def render_report(results: Mapping[str, Any]) -> str:
         lines.append("tests/parity/run_parity.sh")
     lines.append(FENCE)
     lines.append("")
-    lines.append("Machine-readable results: tests/parity/out/results.json.")
+    lines.append("Machine-readable results: `tests/parity/results.json` (committed slim public evidence) "
+                 "and `tests/parity/out/results.json` (full local run output).")
     lines.append("")
     if summary["failures"]:
         lines.append("## Failures")
@@ -1473,6 +1576,213 @@ def render_report(results: Mapping[str, Any]) -> str:
             lines.append(f"- {failure}")
         lines.append("")
     return _sanitize_report_text(chr(10).join(lines) + chr(10))
+
+
+
+def compute_individual_assertions(results: Mapping[str, Any]) -> int:
+    """Count atomic comparison assertions documented in REPORT section 7 (M-25)."""
+    count = 0
+    parity_fields = (
+        "raw_observed",
+        "normalized_observed",
+        "raw_mask",
+        "normalized_mask",
+        "raw_oracle",
+        "normalized_oracle",
+        "raw_oracle_mask",
+        "normalized_oracle_mask",
+        "raw_meta_problems",
+        "normalized_meta_problems",
+        "fk",
+    )
+    for row in results.get("parity_cases", []):
+        count += sum(1 for field in parity_fields if field in row)
+    t5 = results.get("t5", {})
+    verification = t5.get("verification", {})
+    if verification.get("status") in {"PASS", "FAIL"}:
+        count += 7 * len(verification.get("cases", []))
+        count += len((verification.get("provenance") or {}).get("modules", {}))
+        count += 4  # skeleton_data, oracle, generator, case-inventory coverage
+    for row in t5.get("cli_vs_committed", []):
+        count += 4  # raw, normalized, mask, FK
+    count += len(results.get("error_paths", []))
+    count += len((results.get("pipeline") or {}).get("checks", []))
+    count += len((results.get("phase2_static") or {}).get("checks", []))
+    count += len((results.get("phase2_cpp") or {}).get("checks", []))
+    return count
+
+
+def _sanitize_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return _sanitize_report_text(value)
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _sanitize_value(item) for key, item in value.items()}
+    return value
+
+
+def _compact_check(check: Mapping[str, Any]) -> dict[str, Any]:
+    measured = str(check.get("measured", ""))
+    return {
+        "name": check.get("name"),
+        "status": check.get("status"),
+        "measured": measured[:300],
+    }
+
+
+def build_public_results(results: Mapping[str, Any]) -> dict[str, Any]:
+    """Slim, host-path-free, committable evidence document (M-28)."""
+    environment = results.get("environment", {})
+    git = environment.get("git", {})
+    public: dict[str, Any] = {
+        "format": "kimodo-parity-results-public-v1",
+        "generated_utc": results.get("generated_utc"),
+        "elapsed_seconds": results.get("elapsed_seconds"),
+        "environment": {
+            "host": environment.get("host"),
+            "versions": environment.get("versions"),
+            "packages": {
+                name: _display_path(value)
+                for name, value in (environment.get("packages") or {}).items()
+            },
+            "git": {
+                "commit": git.get("commit"),
+                "branch": git.get("branch"),
+                "describe": git.get("describe"),
+                "working_tree": git.get("working_tree"),
+                "tracked_diff_sha256": git.get("tracked_diff_sha256"),
+            },
+        },
+        "reference": {
+            "manifest_path": _display_path((results.get("reference") or {}).get("manifest_path")),
+            "generator": (results.get("reference") or {}).get("generator"),
+            "generator_sha256": (results.get("reference") or {}).get("generator_sha256"),
+            "oracle_sha256": (results.get("reference") or {}).get("oracle_sha256"),
+            "case_count": (results.get("reference") or {}).get("case_count"),
+            "manifest_sha256": (results.get("reference") or {}).get("manifest_sha256"),
+            "tolerances": (results.get("reference") or {}).get("tolerances"),
+        },
+        "cli": {
+            "path": _display_path((results.get("cli") or {}).get("path")),
+            "sha256": (results.get("cli") or {}).get("sha256"),
+        },
+        "summary": results.get("summary"),
+        "parity_cases": [
+            {
+                "name": row.get("name"),
+                "skeleton": row.get("skeleton"),
+                "joints": row.get("joints"),
+                "frames": row.get("frames"),
+                "status": row.get("status"),
+                "raw_max_abs": (row.get("raw_observed") or {}).get("max_abs"),
+                "normalized_max_abs": (row.get("normalized_observed") or {}).get("max_abs"),
+                "raw_mask_mismatches": (row.get("raw_mask") or {}).get("mismatch_count"),
+                "normalized_mask_mismatches": (row.get("normalized_mask") or {}).get("mismatch_count"),
+                "fk_max_abs": (row.get("fk") or {}).get("max_abs"),
+                "cli_vs_oracle_normalized_max_abs": (row.get("normalized_oracle") or {}).get("max_abs"),
+                "problems": row.get("problems", []),
+            }
+            for row in results.get("parity_cases", [])
+        ],
+    }
+    t5 = results.get("t5", {})
+    verification = t5.get("verification", {})
+    provenance = verification.get("provenance") or {}
+    modules_compact = {}
+    for name, entry in (provenance.get("modules") or {}).items():
+        modules_compact[name] = {
+            "recorded": entry.get("recorded"),
+            "vendored": entry.get("vendored"),
+            "identical_to_recorded": entry.get("identical_to_recorded"),
+            "upstream_fixture": entry.get("upstream_fixture"),
+            "upstream_fixture_sha256": entry.get("upstream_fixture_sha256"),
+            "documented_adaptation_ok": (entry.get("documented_adaptation") or {}).get("ok"),
+        }
+    public["t5"] = {
+        "verification": {
+            "status": verification.get("status"),
+            "pass": verification.get("pass"),
+            "manifest_sha256": verification.get("manifest_sha256"),
+            "coverage": verification.get("coverage"),
+            "problems": verification.get("problems", []),
+            "modules": modules_compact,
+            "skeleton_data_json": provenance.get("skeleton_data_json"),
+            "oracle": provenance.get("oracle"),
+            "generator": provenance.get("generator"),
+            "cases": [
+                {
+                    "name": row.get("name"),
+                    "status": row.get("status"),
+                    "raw_max_abs": (row.get("recomputed_vs_committed_raw") or {}).get("max_abs"),
+                    "normalized_max_abs": (row.get("recomputed_vs_committed_norm") or {}).get("max_abs"),
+                    "mask_mismatches": (row.get("recomputed_vs_committed_mask") or {}).get("mismatch_count"),
+                    "oracle_raw_max_abs": (row.get("oracle_vs_committed_raw") or {}).get("max_abs"),
+                    "oracle_normalized_max_abs": (row.get("oracle_vs_committed_norm") or {}).get("max_abs"),
+                    "oracle_mask_mismatches": (row.get("oracle_vs_committed_mask") or {}).get("mismatch_count"),
+                    "problems": row.get("problems", []),
+                }
+                for row in verification.get("cases", [])
+            ],
+        },
+        "cli_vs_committed": [
+            {
+                "name": row.get("name"),
+                "skeleton": row.get("skeleton"),
+                "frames": row.get("frames"),
+                "status": row.get("status"),
+                "raw_max_abs": (row.get("raw_vs_committed") or {}).get("max_abs"),
+                "normalized_max_abs": (row.get("norm_vs_committed") or {}).get("max_abs"),
+                "raw_mask_mismatches": row.get("raw_mask_mismatch"),
+                "normalized_mask_mismatches": row.get("norm_mask_mismatch"),
+                "fk_max_abs": (row.get("fk") or {}).get("max_abs"),
+                "problems": row.get("problems", []),
+            }
+            for row in t5.get("cli_vs_committed", [])
+        ],
+    }
+    public["error_paths"] = [
+        {
+            "name": row.get("name"),
+            "kind": row.get("kind"),
+            "status": row.get("status"),
+            "upstream": {
+                "raised": (row.get("upstream") or {}).get("raised"),
+                "type": (row.get("upstream") or {}).get("type"),
+            },
+            "cli_exit": (row.get("cli") or {}).get("returncode"),
+            "documented_divergence": row.get("documented_divergence"),
+            "problems": row.get("problems", []),
+        }
+        for row in results.get("error_paths", [])
+    ]
+    pipeline = results.get("pipeline") or {}
+    public["pipeline"] = {
+        "status": pipeline.get("status"),
+        "reason": pipeline.get("reason"),
+        "summary": pipeline.get("summary"),
+        "checks": [_compact_check(check) for check in pipeline.get("checks", [])],
+    }
+    for key in ("phase2_static", "phase2_cpp"):
+        section = results.get(key) or {}
+        public[key] = {
+            "status": section.get("status"),
+            "reason": section.get("reason"),
+            "skip_kind": section.get("skip_kind"),
+            "summary": section.get("summary"),
+            "binary_sha256": section.get("binary_sha256"),
+            "model_artifacts": [
+                {
+                    "name": artifact.get("name"),
+                    "sha256": artifact.get("sha256"),
+                    "skeleton_guess": artifact.get("skeleton_guess"),
+                }
+                for artifact in (section.get("model_artifacts") or [])
+            ],
+            "provenance": section.get("provenance"),
+            "checks": [_compact_check(check) for check in section.get("checks", [])],
+        }
+    return _sanitize_value(public)
 
 
 # ===========================================================================
@@ -1501,7 +1811,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="re-render REPORT.md from an existing results.json (no checks are run)",
     )
+    parser.add_argument(
+        "--require-models",
+        action="store_true",
+        help="fail instead of allowing the external-weight Phase-2 section to SKIP without motion GGUF models",
+    )
+    parser.add_argument(
+        "--public-results",
+        type=Path,
+        default=pc.PARITY_DIR / "results.json",
+        help="path for the slim host-path-free committable results document",
+    )
     args = parser.parse_args(argv)
+    require_models = bool(
+        args.require_models or os.environ.get("PARITY_REQUIRE_MODELS", "0") == "1"
+    )
 
     started = datetime.datetime.now(datetime.timezone.utc)
     pc.OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1555,12 +1879,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         print("[compare] running T5 golden verification (recompute with vendored stack + oracle)", flush=True)
         t5_json = pc.OUT_DIR / "t5_verification.json"
+        # M-23: remove any result JSON from an earlier run before executing.
+        t5_json.unlink(missing_ok=True)
         script = Path(__file__).resolve().parent / "gen_reference.py"
         command = [sys.executable, str(script), "--verify-t5", "--json-out", str(t5_json)]
         run = pc.run_command(command, timeout=3600.0)
         if t5_json.is_file():
             verification = pc.read_json(t5_json)
-            verification["status"] = "PASS" if verification.get("pass") else "FAIL"
+            if run.returncode != 0:
+                verification["pass"] = False
+                verification["status"] = "FAIL"
+                verification.setdefault("problems", []).append(
+                    f"verify_t5 exited with code {run.returncode}; result JSON is not accepted as PASS"
+                )
+            else:
+                verification["status"] = "PASS" if verification.get("pass") else "FAIL"
         else:
             verification = {
                 "status": "FAIL", "pass": False, "cases": [], "provenance": {},
@@ -1590,10 +1923,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "phase2 C++ feature pipeline",
         args.skip_phase2,
         args.allow_skips,
+        extra_args=["--require-models"] if require_models else [],
     )
 
     failures: list[str] = []
     passed = failed = skipped = 0
+    disallowed_section_skips = 0
+    external_skipped_sections = 0
     for row in parity_cases:
         if row["status"] == "PASS":
             passed += 1
@@ -1615,6 +1951,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
     elif verification.get("status") == "SKIPPED":
         skipped += 1
+        disallowed_section_skips += 1
     for row in t5_section.get("cli_vs_committed", []):
         if row.get("status") == "PASS":
             passed += 1
@@ -1630,8 +1967,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     pipeline_status = pipeline.get("status")
     if pipeline_status == "PASS":
         passed += 1
+        pipeline_sub_skipped = int((pipeline.get("summary") or {}).get("skipped", 0))
+        if pipeline_sub_skipped:
+            skipped += pipeline_sub_skipped
+            if not args.allow_skips:
+                failed += 1
+                failures.append(f"pipeline: {pipeline_sub_skipped} check(s) were skipped")
+                for check in pipeline.get("checks", []):
+                    if check.get("status") == "SKIPPED":
+                        failures.append(
+                            f"pipeline {check.get('name')}: SKIPPED ({check.get('measured', '')})"
+                        )
     elif pipeline_status == "SKIPPED":
         skipped += 1
+        disallowed_section_skips += 1
     else:
         failed += 1
         for check in pipeline.get("checks", []):
@@ -1641,14 +1990,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             failures.append(f"pipeline: {pipeline['reason']}")
     for section_name, section in (("phase2_static", phase2_static), ("phase2_cpp", phase2_cpp)):
         status = section.get("status")
-        if status in {"PASS", "UNKNOWN"} and section.get("checks"):
-            if status == "PASS":
-                passed += 1
-            else:
-                failed += 1
-                failures.append(f"{section_name}: unexpected status {status}")
+        if status == "PASS":
+            passed += 1
+            section_sub_skipped = int((section.get("summary") or {}).get("skipped", 0))
+            if section_sub_skipped:
+                skipped += section_sub_skipped
+                if not args.allow_skips:
+                    failed += 1
+                    failures.append(f"{section_name}: {section_sub_skipped} check(s) were skipped")
+                    for check in section.get("checks", []):
+                        if check.get("status") == "SKIPPED":
+                            failures.append(
+                                f"{section_name} {check.get('name')}: SKIPPED ({check.get('measured', '')})"
+                            )
         elif status == "SKIPPED":
             skipped += 1
+            if (
+                section_name == "phase2_cpp"
+                and section.get("skip_kind") == "no_motion_models"
+                and not require_models
+            ):
+                external_skipped_sections += 1
+            else:
+                disallowed_section_skips += 1
         else:
             failed += 1
             for check in section.get("checks", []):
@@ -1657,21 +2021,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             if section.get("reason"):
                 failures.append(f"{section_name}: {section['reason']}")
 
-    # A section can report PASS while individual sub-checks were skipped (e.g.
-    # a missing weight file).  Those are missing evidence too, so surface them.
-    if not args.allow_skips:
-        for section_name, section in (("phase2_static", phase2_static), ("phase2_cpp", phase2_cpp)):
-            section_skipped = int((section.get("summary") or {}).get("skipped", 0))
-            if section_skipped:
-                failures.append(f"{section_name}: {section_skipped} check(s) were skipped")
-    # Strict skip policy: a skipped section/check is missing evidence, so it
-    # fails the run unless the caller explicitly opts into partial coverage.
-    if skipped and not args.allow_skips:
-        overall = "FAIL"
+    # Strict skip policy: every skipped section/check is missing evidence and
+    # fails the run unless --allow-skips is explicit.  The one documented
+    # exception is the external-weight Phase-2 C++ section reporting SKIPPED
+    # because no motion GGUF models exist (H-05); --require-models turns that
+    # into a failure for release evidence.
+    if disallowed_section_skips and not args.allow_skips:
         failures.append(
-            f"{skipped} parity section(s) were skipped; rerun with --allow-skips only if "
-            "partial coverage is acceptable"
+            f"{disallowed_section_skips} parity section(s) were skipped; rerun with --allow-skips "
+            "only if partial coverage is acceptable"
         )
+        if failed == 0:
+            failed = 1
+    if failures:
+        overall = "FAIL"
+        if failed == 0:
+            failed = 1
     else:
         overall = "PASS" if failed == 0 else "FAIL"
     command_log: list[str] = []
@@ -1710,25 +2075,38 @@ def main(argv: Sequence[str] | None = None) -> int:
             "total": passed + failed + skipped,
             "failures": failures,
             "allow_skips": bool(args.allow_skips),
+            "require_models": bool(require_models),
+            "external_artifact_skips": external_skipped_sections,
+            "sections": 7,
+            "top_level_checks": passed + failed + skipped,
+            "individual_assertions": 0,
             "tolerances": {
                 "observed_max_abs": OBSERVED_TOLERANCE,
                 "fk_max_abs": FK_TOLERANCE,
                 "oracle_max_abs": ORACLE_TOLERANCE,
-                "mask": "bit-identical",
+                "mask": "exact 0/1 f32",
             },
         },
         "command_log": command_log,
     }
+    results["summary"]["individual_assertions"] = compute_individual_assertions(results)
     pc.write_json(args.results, results)
+    public_results = build_public_results(results)
+    pc.write_json(args.public_results, public_results)
     report_path = Path(args.report)
     report_path.write_text(render_report(results), encoding="utf-8")
     print(f"[compare] wrote {args.results}")
+    print(f"[compare] wrote {args.public_results}")
     print(f"[compare] wrote {report_path}")
-    if failures:
-        print("[compare] FAILURES:", file=sys.stderr)
-        for failure in failures:
-            print("  - " + failure, file=sys.stderr)
-        print(f"[compare] OVERALL FAIL ({failed} failed, {passed} passed, {skipped} skipped)", file=sys.stderr)
+    if overall != "PASS" or failures:
+        if failures:
+            print("[compare] FAILURES:", file=sys.stderr)
+            for failure in failures:
+                print("  - " + failure, file=sys.stderr)
+        print(
+            f"[compare] OVERALL {overall} ({failed} failed, {passed} passed, {skipped} skipped)",
+            file=sys.stderr,
+        )
         return 1
     if skipped:
         print(f"[compare] OVERALL PASS ({passed} passed, {skipped} skipped allowed)")

@@ -868,13 +868,19 @@
   "fk": [
     {
       "index": 0,
+      "dir": "000",
       "type": "root2d",
       "frames": 4,
+      "json_joints": 0,
+      "smooth_root_2d_was_3d": false,
+      "smooth_root_2d_provided": true,
       "has_fk": false,
       "files": [
         "frame_indices.i32",
         "smooth_root_2d.f32"
-      ]
+      ],
+      "pos_indices": [],
+      "rot_indices": []
     }
   ]
 }

@@ -57,11 +57,13 @@ void test_schedule_defaults() {
     const std::uint32_t expected[]{0, 10, 20, 30, 40, 50, 61, 71, 81, 91};
     for (std::size_t i = 0; i < 10; ++i) assert(schedule->use_timesteps[i] == expected[i]);
     // alpha_cumprod values: upstream torch alphas_cumprod for steps=100 (the
-    // exact DDIMSampler buffers after calc_diffusion_vars), hardcoded from a
+    // DDIMSampler buffers after calc_diffusion_vars), hardcoded from a
     // torch 2.2.0 CPU reference run.  The C++ implementation reproduces the
     // upstream CPU cumprod semantics (F32 betas/alphas, double accumulator,
-    // F32 store per step; aten AccumulateType CPU float -> double), so these
-    // are BIT-EXACT expectations, not tolerances.
+    // F32 store per step; aten AccumulateType CPU float -> double).  These
+    // selected entries use exact float equality, not a tolerance (L-026); the
+    // separate parity check in verify_static_parity.py uses a documented 3e-6
+    // tolerance for the full alpha arrays on arbitrary hosts.
     assert(schedule->alpha_cumprod[0] == 0.9999586939811707f);
     assert(schedule->alpha_cumprod[50] == 0.4844944179058075f);
     assert(schedule->alpha_cumprod[99] == 2.4318691504987555e-09f);
@@ -93,9 +95,10 @@ void test_ddim_step_golden() {
     assert(ddim_step(*schedule, 10, &x_t, &pred, &step, 1));
     std::printf("DDIM golden t=10: %.17g (upstream 0.5189809203147888)\n",
                 static_cast<double>(step));
-    // Current builds reproduce the upstream f32 value exactly; the tolerance
-    // also covers a possible cross-build FMA contraction in the update
-    // expression (the two sqrt products are separate torch kernels upstream).
+    // Current builds reproduce the upstream f32 value exactly on this host.
+    // The explicit 2e-6 tolerance covers cross-build FMA contraction in the
+    // update expression (the two sqrt products are separate torch kernels
+    // upstream), so this assertion is tolerance-based, not bit-exact (L-026).
     assert(std::abs(step - 0.5189809203147888f) <= 2.e-6f);
     // t=0 has alpha_cumprod_prev=1.0, so the eta=0 update returns the clean
     // prediction exactly (upstream DDIMSampler.__call__ last step).

@@ -40,7 +40,9 @@ Sections (each skipped when the binary/model it needs is absent):
      feature-pipeline error paths.
 
 Output: tests/parity/out/cpp_pipeline_verification.json.
-Exit code 0 when no check failed (all-skipped when no model/binary).
+Exit code 0 when no check failed.  With no motion GGUF model available the
+section reports SKIPPED (skip_kind=no_motion_models) and exits 0 unless
+--require-models is requested (H-05).
 """
 
 from __future__ import annotations
@@ -57,9 +59,36 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 import parity_common as pc
+import independent_gguf
 
 FORMAT = "kimodo-parity-cpp-pipeline-verification-v1"
 RUN_DIR = pc.OUT_DIR / "cpp_pipeline"
+REQUIRED_MODEL_SKELETONS = ("somaskel30", "smplx22", "g1skel34")
+REQUIRED_MODEL_CHECKS = (
+    "condition_out",
+    "condition_out_meta",
+    "condition_out_vs_dump",
+    "condition_out_vs_upstream",
+    "condition_out_vs_oracle",
+    "condition_out_batch",
+    "condition_out_external_raw",
+    "condition_out_external_normalized",
+    "features_run",
+    "features_meta",
+    "features_determinism",
+    "features_finite",
+    "features_inverse",
+    "features_postprocess",
+    "features_export_kimodo_npz",
+    "features_legacy_decode",
+    "features_bridge",
+    "features_bridge_save_outputs",
+)
+SKELETON_EXPORT_CHECKS = {
+    "somaskel30": "features_export_soma_bvh",
+    "smplx22": "features_export_amass_npz",
+    "g1skel34": "features_export_g1_csv",
+}
 
 OBSERVED_TOLERANCE = 1e-5
 ORACLE_TOLERANCE = 2e-5
@@ -300,28 +329,34 @@ def write_noise(path: Path, samples: int, max_frames: int, dimension: int) -> np
     return values
 
 
-def model_stats(meta: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
-    stats = meta["stats"]
+def stats_arrays(stats_payload: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     mean = np.asarray(
-        np.concatenate([stats["global_root"]["mean"], stats["body"]["mean"]]), dtype=np.float32
+        np.concatenate([stats_payload["global_root"]["mean"], stats_payload["body"]["mean"]]),
+        dtype=np.float32,
     )
     std = np.asarray(
-        np.concatenate([stats["global_root"]["std"], stats["body"]["std"]]), dtype=np.float32
+        np.concatenate([stats_payload["global_root"]["std"], stats_payload["body"]["std"]]),
+        dtype=np.float32,
     )
     return mean, std
 
 
-def write_stats_json(path: Path, meta: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
-    stats = meta["stats"]
+def write_stats_json(path: Path, stats_payload: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
     pc.write_json(
         path,
         {
-            "global_root": {"mean": stats["global_root"]["mean"], "std": stats["global_root"]["std"]},
-            "body": {"mean": stats["body"]["mean"], "std": stats["body"]["std"]},
-            "local_root": {"mean": stats["local_root"]["mean"], "std": stats["local_root"]["std"]},
+            "global_root": {
+                "mean": stats_payload["global_root"]["mean"],
+                "std": stats_payload["global_root"]["std"],
+            },
+            "body": {"mean": stats_payload["body"]["mean"], "std": stats_payload["body"]["std"]},
+            "local_root": {
+                "mean": stats_payload["local_root"]["mean"],
+                "std": stats_payload["local_root"]["std"],
+            },
         },
     )
-    return model_stats(meta)
+    return stats_arrays(stats_payload)
 
 
 # ===========================================================================
@@ -388,7 +423,28 @@ def section_condition_out(
     meta = pc.read_json(output_dir / "meta.json")
     observed = read_f32(output_dir / "observed.f32")
     mask = read_f32(output_dir / "mask.f32")
-    mean, std = write_stats_json(work / "stats.json", meta)
+    # M-27: read the model statistics independently from the GGUF container
+    # and use those values (not the C++ binary's meta.json) as the reference
+    # for the dump/upstream/oracle comparisons.
+    try:
+        independent_records = independent_gguf.read_model_statistics(model["path"])
+        stats_problems = independent_gguf.compare_with_meta(independent_records, meta)
+        stats_payload = independent_gguf.statistics_as_meta(independent_records)
+        checker.ok(
+            f"condition_out_stats_from_gguf[{label}]",
+            not stats_problems,
+            "independent Python GGUF parser cross-validates CLI meta.json stats bit-for-bit (M-27)",
+            f"tensors=6 mismatches={len(stats_problems)}"
+            + (f" first={stats_problems[0][:120]}" if stats_problems else ""),
+        )
+        mean, std = write_stats_json(work / "stats.json", stats_payload)
+    except Exception as error:  # noqa: BLE001
+        checker.fail(
+            f"condition_out_stats_from_gguf[{label}]",
+            f"{type(error).__name__}: {error}",
+        )
+        stats_payload = meta.get("stats")
+        mean, std = write_stats_json(work / "stats.json", stats_payload)
     checker.ok(
         f"condition_out_meta[{label}]",
         meta.get("format") == "kimodo-constraint-condition-v1"
@@ -694,6 +750,18 @@ def section_features_e2e(
         f"frames={meta.get('frames')} motion_dim={meta.get('motion_dim')} "
         f"skeleton={meta.get('skeleton')} is_normalized={meta.get('is_normalized')}",
     )
+    try:
+        feature_records = independent_gguf.read_model_statistics(model["path"])
+        feature_stats_problems = independent_gguf.compare_with_meta(feature_records, meta)
+        checker.ok(
+            f"features_stats_from_gguf[{label}]",
+            not feature_stats_problems,
+            "features meta.json stats match the independently parsed GGUF tensors (M-27)",
+            f"tensors=6 mismatches={len(feature_stats_problems)}"
+            + (f" first={feature_stats_problems[0][:120]}" if feature_stats_problems else ""),
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail(f"features_stats_from_gguf[{label}]", f"{type(error).__name__}: {error}")
     second = run_generate(
         cli,
         model["path"],
@@ -1363,6 +1431,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="return success even when checks were skipped (default: skips exit non-zero)",
     )
+    parser.add_argument(
+        "--require-models",
+        action="store_true",
+        help="fail instead of reporting SKIPPED when no motion GGUF models are available",
+    )
     args = parser.parse_args(argv)
 
     started = datetime.datetime.now(datetime.timezone.utc)
@@ -1388,12 +1461,38 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         checker.ok("kmd_constraint_dump", True, "located the constraint parity CLI", str(dump))
     models = discover_models()
-    checker.ok(
-        "motion_gguf_models",
-        bool(models),
-        "discovered released motion GGUF models for end-to-end parity",
-        f"{[entry['name'] for entry in models]}",
-    )
+    skip_kind = None
+    skip_reason = None
+    if models:
+        checker.ok(
+            "motion_gguf_models",
+            True,
+            "discovered released motion GGUF models for end-to-end parity",
+            f"{[entry['name'] for entry in models]}",
+        )
+        present_skeletons = {entry["skeleton_guess"] for entry in models}
+        missing_skeletons = [
+            skeleton for skeleton in REQUIRED_MODEL_SKELETONS if skeleton not in present_skeletons
+        ]
+        checker.ok(
+            "motion_gguf_coverage",
+            not missing_skeletons,
+            "released motion GGUF coverage requires SOMA (somaskel30), SMPLX (smplx22) and G1 (g1skel34)",
+            f"present={sorted(present_skeletons)} missing={missing_skeletons}",
+        )
+    elif args.require_models:
+        checker.fail(
+            "motion_gguf_models",
+            "no released motion GGUF models discovered while --require-models was requested",
+        )
+    else:
+        skip_reason = (
+            "no released motion GGUF models discovered (set PARITY_MOTION_MODEL_DIR or "
+            "PARITY_MOTION_GGUF, or place the three GGUFs in models/)"
+        )
+        checker.skip("motion_gguf_models", skip_reason)
+        checker.skip("cpp_pipeline_e2e", skip_reason)
+        skip_kind = "no_motion_models"
     if cli is not None and models:
         for index, model in enumerate(models):
             work = RUN_DIR / model["name"].replace(".gguf", "")
@@ -1439,17 +1538,63 @@ def main(argv: Sequence[str] | None = None) -> int:
                     section_cli_errors(checker, cli, model, work, skeleton)
                 except Exception as error:  # noqa: BLE001
                     checker.fail(f"section_cli_errors[{model['name']}]", f"{type(error).__name__}: {error}")
+    elif models and cli is None:
+        checker.fail(
+            "cpp_pipeline_e2e",
+            "motion GGUF models are present but no kmd-generate binary is available "
+            "(build kmd-generate or set KMD_GENERATE)",
+        )
     elif cli is not None:
         checker.skip("cpp_pipeline_e2e", "no motion GGUF model available (waiting on downloads)")
 
+    if models and cli is not None:
+        # M-24 guard: a model's core checks must all be present, not silently
+        # disappear when an exception aborts a section early.
+        present_names = {check["name"] for check in checker.checks}
+        missing_checks: list[str] = []
+        for model_entry in models:
+            model_name = model_entry["name"]
+            skeleton_key = model_entry["skeleton_guess"]
+            required_for_model = list(REQUIRED_MODEL_CHECKS)
+            export_check = SKELETON_EXPORT_CHECKS.get(skeleton_key)
+            if export_check:
+                required_for_model.append(export_check)
+            for base_name in required_for_model:
+                check_name = f"{base_name}[{model_name}]"
+                if base_name == "features_legacy_decode":
+                    check_name = f"features_legacy_decode[{model_name}]"
+                if check_name not in present_names:
+                    missing_checks.append(check_name)
+        checker.ok(
+            "required_checks_present",
+            not missing_checks,
+            "every discovered model produced the complete required Phase-2 check set (M-24)",
+            f"missing={missing_checks[:8]}" + (" ..." if len(missing_checks) > 8 else ""),
+        )
+
+    status = checker.status()
+    if status == "PASS" and skip_kind == "no_motion_models":
+        status = "SKIPPED"
     result = {
         "format": FORMAT,
         "generated_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "elapsed_seconds": (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds(),
         "environment": pc.environment_manifest(),
         "binary": str(cli) if cli is not None else None,
+        "binary_sha256": pc.sha256_file(cli) if cli is not None else None,
         "models": [entry["name"] for entry in models],
-        "status": checker.status(),
+        "model_artifacts": [
+            {
+                "name": entry["name"],
+                "path": str(entry["path"]),
+                "sha256": pc.sha256_file(entry["path"]),
+                "skeleton_guess": entry["skeleton_guess"],
+            }
+            for entry in models
+        ],
+        "status": status,
+        "skip_kind": skip_kind,
+        "reason": skip_reason,
         "summary": checker.summary(),
         "checks": checker.checks,
     }
@@ -1464,6 +1609,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if result["status"] == "FAIL":
         return 1
     if summary["skipped"] and not args.allow_skips:
+        if result.get("skip_kind") == "no_motion_models":
+            print(
+                "[cpp] SKIPPED: no motion GGUF models available; the external-weight section "
+                "is reported as SKIPPED (use --require-models to make this an error)",
+                file=sys.stderr,
+            )
+            return 0
         print(
             f"[cpp] {summary['skipped']} check(s) skipped; exiting non-zero "
             "(pass --allow-skips to accept partial coverage)",

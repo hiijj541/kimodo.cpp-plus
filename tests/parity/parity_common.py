@@ -260,8 +260,22 @@ def diff_stats(expected: np.ndarray, actual: np.ndarray) -> dict[str, Any]:
         "actual_count": int(actual.size),
         "shape_mismatch": list(expected.shape) != list(actual.shape),
     }
-    if result["shape_mismatch"] or expected.size == 0:
+    if result["shape_mismatch"]:
         result.update({"max_abs": None, "mean_abs": None, "mismatch_count": None})
+        return result
+    if expected.size == 0:
+        # Two equally-shaped empty arrays (for example a zero-frame T5
+        # fixture) are exactly equal; only a shape mismatch is "unknown".
+        result.update(
+            {
+                "max_abs": 0.0,
+                "mean_abs": 0.0,
+                "mismatch_count": 0,
+                "expected_non_finite": 0,
+                "actual_non_finite": 0,
+                "non_finite": 0,
+            }
+        )
         return result
     expected_non_finite = int(np.count_nonzero(~np.isfinite(expected)))
     actual_non_finite = int(np.count_nonzero(~np.isfinite(actual)))
@@ -290,14 +304,33 @@ def diff_stats(expected: np.ndarray, actual: np.ndarray) -> dict[str, Any]:
 
 
 def mask_compare(expected: np.ndarray, actual: np.ndarray) -> dict[str, Any]:
-    expected_bool = np.asarray(expected) != 0.0
-    actual_bool = np.asarray(actual) != 0.0
-    result = diff_stats(expected_bool.astype(np.float32), actual_bool.astype(np.float32))
-    result["mismatch_count"] = (
-        int(np.count_nonzero(expected_bool != actual_bool))
-        if expected_bool.shape == actual_bool.shape
-        else None
+    """Exact comparison of 0/1 f32 masks (L-026).
+
+    Masks are stored as exact f32 0.0/1.0 values.  Booleanizing would hide a
+    corrupt value such as 0.5 or 2.0 that compares equal as "truthy"; require
+    every element on both sides to be a finite 0/1 value and compare the raw
+    values exactly.  ``mismatch_count`` is None only when the shapes differ.
+    """
+    expected_values = np.asarray(expected, dtype=np.float64)
+    actual_values = np.asarray(actual, dtype=np.float64)
+    result = diff_stats(expected_values, actual_values)
+    if expected_values.shape != actual_values.shape:
+        result["mismatch_count"] = None
+        result["invalid_expected"] = None
+        result["invalid_actual"] = None
+        return result
+    expected_invalid = (~np.isfinite(expected_values)) | (
+        (expected_values != 0.0) & (expected_values != 1.0)
     )
+    actual_invalid = (~np.isfinite(actual_values)) | (
+        (actual_values != 0.0) & (actual_values != 1.0)
+    )
+    invalid_expected = int(np.count_nonzero(expected_invalid))
+    invalid_actual = int(np.count_nonzero(actual_invalid))
+    mismatch = (expected_values != actual_values) | expected_invalid | actual_invalid
+    result["mismatch_count"] = int(np.count_nonzero(mismatch))
+    result["invalid_expected"] = invalid_expected
+    result["invalid_actual"] = invalid_actual
     return result
 
 
@@ -493,11 +526,31 @@ def git_state() -> dict[str, Any]:
     }
 
 
+def userland_description() -> str:
+    """Human-readable Linux userland distribution, if available."""
+    try:
+        contents = Path("/etc/os-release").read_text(encoding="utf-8")
+        for line in contents.splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    return "unknown userland"
+
+
 def environment_manifest() -> dict[str, Any]:
     ensure_import_paths()
+    libc_name, libc_version = platform.libc_ver()
     return {
         "cwd": os.getcwd(),
         "repo_root": str(REPO_ROOT),
+        "host": {
+            "kernel": platform.release(),
+            "userland": userland_description(),
+            "libc": f"{libc_name} {libc_version}".strip(),
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+        },
         "versions": package_versions(),
         "packages": {
             "kimodo": package_info("kimodo"),

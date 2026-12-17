@@ -12,9 +12,12 @@
 #   PARITY_BUILD_DIR=/path tests/parity/run_parity.sh
 #   PARITY_SKIP_BUILD=1 KMD_CONSTRAINT_DUMP=/path/to/kmd-constraint-dump tests/parity/run_parity.sh
 #
-# Exit code: 0 only when every parity section passes.  A SKIPPED section/check
-# counts as missing evidence and therefore as failure; set
-# PARITY_ALLOW_SKIPS=1 to accept partial coverage explicitly.
+# Exit code: 0 only when every executed parity section passes.  A skipped
+# section/check counts as missing evidence and therefore as failure, except the
+# explicitly external-weight Phase-2 C++ section: with no motion GGUF models it
+# reports SKIPPED (skip_kind=no_motion_models) and the harness still exits 0.
+# Set PARITY_REQUIRE_MODELS=1 for release evidence so missing models FAIL.
+# Set PARITY_ALLOW_SKIPS=1 only to accept partial coverage explicitly.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,7 +69,7 @@ if [ "$SKIP_BUILD" != "1" ]; then
         -DKIMODO_BUILD_TESTS=ON \
         -DKIMODO_ENABLE_VULKAN=OFF \
         -DKIMODO_GGML_SOURCE_DIR="$NO_GGML_DIR"
-    run_logged cmake --build "$BUILD_DIR" --target kmd-constraint-dump -j 8
+    run_logged cmake --build "$BUILD_DIR" --target kmd-constraint-dump -j "${PARITY_BUILD_JOBS:-4}"
 fi
 
 CLI="${KMD_CONSTRAINT_DUMP:-${PARITY_CLI:-$BUILD_DIR/src/constraint/kmd-constraint-dump}}"
@@ -96,7 +99,7 @@ if [ -z "$GENERATE_BIN" ] && [ -f "$REPO_ROOT/ggml/CMakeLists.txt" ]; then
         -DKIMODO_BUILD_TESTS=OFF \
         -DKIMODO_ENABLE_VULKAN=OFF \
         -DKIMODO_GGML_SOURCE_DIR="$REPO_ROOT/ggml"
-    run_logged cmake --build "$GGML_BUILD_DIR" --target kmd-generate -j 8
+    run_logged cmake --build "$GGML_BUILD_DIR" --target kmd-generate -j "${PARITY_BUILD_JOBS:-4}"
     GENERATE_BIN="$GGML_BUILD_DIR/kmd-generate"
 fi
 if [ -n "$GENERATE_BIN" ] && [ -x "$GENERATE_BIN" ]; then
@@ -115,6 +118,9 @@ COMPARE_ARGS=(--cli "$CLI")
 if [ "${PARITY_ALLOW_SKIPS:-0}" = "1" ]; then
     echo "warning: PARITY_ALLOW_SKIPS=1; skipped parity sections are accepted (not a strict run)" >&2
     COMPARE_ARGS+=(--allow-skips)
+fi
+if [ "${PARITY_REQUIRE_MODELS:-0}" = "1" ]; then
+    COMPARE_ARGS+=(--require-models)
 fi
 run_logged "$PYTHON" "$PARITY_DIR/compare.py" "${COMPARE_ARGS[@]}" "$@"
 

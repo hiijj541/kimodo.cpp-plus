@@ -1,0 +1,28 @@
+{
+  "format": "kimodo-parity-upstream-source-fixtures-v1",
+  "upstream_repository": "nv-tlabs/kimodo",
+  "upstream_revision": "e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+  "purpose": "Pinned read-only upstream source snapshots used by the parity harness for provenance checks (T5 stats shim diff, static formula source hashes, upstream argparse surface). They are byte-identical copies of the upstream files at the pinned revision; no code is executed by the parity harness.",
+  "files": {
+    "kimodo/model/backbone.py": {
+      "sha256": "8c3cb09b52706bab140873c5453ed5a0a182688c1659a3ba0596db07ea2867a5",
+      "bytes": 10933
+    },
+    "kimodo/model/cfg.py": {
+      "sha256": "e8713de29f4c1534ce1e7be4ecc3c60b2d44ae739dbd80448d19a72584236ae7",
+      "bytes": 6025
+    },
+    "kimodo/model/diffusion.py": {
+      "sha256": "52acbdc3f5f2b95511aa01bda5c8b579490b203f743735c3db3394def635b273",
+      "bytes": 5541
+    },
+    "kimodo/motion_rep/stats.py": {
+      "sha256": "87e8cf74021779d1a2f6db5c340d6a39207f095b973b1564601ee54dcfbfb796",
+      "bytes": 5745
+    },
+    "kimodo/scripts/generate.py": {
+      "sha256": "b9e3395a495dff1af91d7ffd516c0a842b2145bf16a2f281c33a20960cd1be5e",
+      "bytes": 20019
+    }
+  }
+}

@@ -868,32 +868,54 @@
   "fk": [
     {
       "index": 0,
+      "dir": "000",
       "type": "left-hand",
       "frames": 2,
+      "json_joints": 34,
+      "smooth_root_2d_was_3d": false,
+      "smooth_root_2d_provided": true,
       "has_fk": true,
       "files": [
         "frame_indices.i32",
-        "global_joints_positions.f32",
         "global_joints_rots.f32",
-        "smooth_root_2d.f32",
+        "global_joints_positions.f32",
         "root_y_pos.f32",
         "global_root_heading.f32",
-        "heading.f32"
+        "heading.f32",
+        "smooth_root_2d.f32"
+      ],
+      "pos_indices": [
+        24,
+        25
+      ],
+      "rot_indices": [
+        24
       ]
     },
     {
       "index": 1,
+      "dir": "001",
       "type": "right-hand",
       "frames": 2,
+      "json_joints": 34,
+      "smooth_root_2d_was_3d": false,
+      "smooth_root_2d_provided": true,
       "has_fk": true,
       "files": [
         "frame_indices.i32",
-        "global_joints_positions.f32",
         "global_joints_rots.f32",
-        "smooth_root_2d.f32",
+        "global_joints_positions.f32",
         "root_y_pos.f32",
         "global_root_heading.f32",
-        "heading.f32"
+        "heading.f32",
+        "smooth_root_2d.f32"
+      ],
+      "pos_indices": [
+        32,
+        33
+      ],
+      "rot_indices": [
+        32
       ]
     }
   ]
