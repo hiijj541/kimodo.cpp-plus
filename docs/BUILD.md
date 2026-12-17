@@ -23,6 +23,7 @@ required.
 | pybind11 | ≥ 2.10 (tested 3.1.0) | optional `MotionCorrection` extension |
 | Eigen3 | 3.4 (apt `libeigen3-dev`) | optional `MotionCorrection` extension |
 | bvhio (+PyGLM, SpatialTransform) | tested 1.5.4 | optional SOMA BVH export |
+| Go | ≥ 1.18 (not installed on the verified host; static check) | optional local web demo (`demo/`) |
 | Vulkan loader/headers | optional | Vulkan backend (CPU-only hosts skip it) |
 
 **Python version pins are not cosmetic.** torch 2.2.0 CPU wheels are built
@@ -196,6 +197,20 @@ installed. When built with GGML, the installed static `kimodo` library keeps
 its GGML dependency out of the export (link the matching GGML libraries from
 the build tree separately where the GGML-backed entry points are used); the
 installed CLI tools are linked executables.
+
+### 3.6 Go demo build (optional)
+
+The retained local web demo under `demo/` is a standard-library-only Go
+program (the Docker image builds it with `go build -o /app/bin/kimodo-demo
+./demo`). Its source uses `any` (introduced in Go 1.18) and no newer language or
+standard-library features, so `go.mod` declares `go 1.18`; any Go ≥ 1.18 builds
+and tests it offline with no module downloads, including with
+`GOTOOLCHAIN=local` (L-110):
+
+```sh
+go build -o /tmp/kimodo-demo ./demo
+go test ./demo
+```
 
 ## 4. aarch64 / ARM64 notes
 
@@ -379,7 +394,7 @@ checked in (`KIMODO_ROOT_PARITY_FIXTURE`, `KIMODO_LLM_TEXT_FIXTURE`); see
 | `TypeError: expected np.ndarray (got numpy.ndarray)` from `torch.from_numpy` | numpy ≥ 2 installed. `pip install 'numpy<2'` (torch 2.2 CPU requires numpy 1.x). |
 | `TypeError`/`AttributeError` in `Rotation.from_quat(..., scalar_first=True)` | scipy < 1.14. Upgrade: `pip install 'scipy>=1.14'`. |
 | `c++: error: unrecognized command-line option '-msse4.1'` / `<immintrin.h> not found` | building upstream/unpatched MotionCorrection on aarch64. Use the vendored copy (already carries the sse2neon shim) or see `python/MotionCorrection/AARCH64.md`. |
-| `torch.compiler has no attribute is_compiling` on torch < 2.3 | use the vendored `kimodo/motion_rep/stats.py` (one-line fallback) — do not run upstream's unpatched file on torch 2.2. |
+| `torch.compiler has no attribute is_compiling` on torch < 2.3 | use the vendored `kimodo/motion_rep/stats.py` (falls back to `torch._dynamo.is_compiling()` on torch 2.2; L-090) — do not run upstream's unpatched file on torch 2.2. |
 | Configure fails / GGML targets missing | `ggml/` is empty: run `git submodule update --init --recursive` or the mirror recipe in §2. The constraint-only build intentionally works without it. |
 | `RuntimeError` from `post_process_motion` | `motion_correction` extension not installed. `pip install -e python/MotionCorrection` or pass `--no-postprocess`. |
 | BVH export fails | `bvhio` not installed (`pip install bvhio`); NPZ/AMASS/CSV exports are unaffected. |

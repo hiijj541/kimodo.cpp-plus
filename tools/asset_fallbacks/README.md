@@ -1,11 +1,21 @@
 # Tool-side fallbacks for corrupt upstream skeleton assets
 
-The read-only upstream snapshot (kept outside this repository) and the
-verbatim copy in `assets/skeletons/` contains two assets that are **not real
-torch files**: they are 151/183-byte GitHub download-error text files
-(`Package size exceeded the configured limit of 50 MB. ...`).
+The upstream reference snapshot (kept outside this repository) originally
+contained two assets that are **not real torch files**: they were 151/183-byte
+GitHub download-error text files (`Package size exceeded the configured limit
+of 50 MB. ...`). The vendored copy in `assets/skeletons/` has since been
+repaired from the upstream mirror and now holds the real serialized tensors
+(`smplx22/joints.p` 1,431 B and
+`somaskel77/standard_t_pose_global_offsets_rots.p` 4,653 B; see
+`assets/README.md` for the repair table and hashes).
 
-| asset | snapshot state | fallback here |
+These two files remain under `tools/` as an automatic safety net: they are only
+substituted when `tools/_kimodo_upstream.py` reads a skeleton asset whose
+header is not a real serialized tensor (for example, an unrepaired external
+`upstream-src` snapshot). With the repaired repository assets the loader uses
+`assets/skeletons/` directly and records no fallback substitutions.
+
+| asset | unrepaired snapshot state | fallback here |
 |---|---|---|
 | `smplx22/joints.p` | corrupt (151 B text) | `smplx22_joints.p` |
 | `somaskel77/standard_t_pose_global_offsets_rots.p` | corrupt (183 B text) | `somaskel77_standard_t_pose_global_offsets_rots.p` |
@@ -30,11 +40,18 @@ Validation (2026-12-05, torch 2.2.0 CPU):
   tensor [77, 3, 3]; column 0 is `+Z` for the root, consistent with a T-pose
   global frame.
 
-`tools/_kimodo_upstream.py` transparently substitutes these files when it builds
-the upstream skeletons, and the generators record the substitution in their
-provenance output. If the repository assets are ever repaired, the fallbacks are
-silently unused (the loader only substitutes files whose header is not a real
-serialized asset).
+`tools/_kimodo_upstream.py` transparently substitutes these files when it
+builds the upstream skeletons and records any substitution in the generator
+provenance output. The fallback files live under `tools/` (outside the shipped
+library) because the constraint module itself is asset-free: all skeleton data
+is compiled into `src/constraint/skeleton_data_gen.inc`.
 
-These files live under `tools/` (outside the shipped library) because the
-constraint module itself is asset-free: all skeleton data is compiled in.
+## Licensing of the assets these fallbacks stand in for
+
+The vendored skeleton assets are redistributed from NVIDIA's Apache-2.0 Kimodo
+repository (see `assets/README.md` and the repository root `LICENSE`/`NOTICE`).
+The G1 MuJoCo model lineage file `assets/skeletons/g1skel34/xml/g1.xml` is
+covered by the Unitree BSD-3-Clause notice retained in
+`assets/skeletons/g1skel34/ATTRIBUTIONS.md` and in the root `ATTRIBUTIONS.md`;
+the fallback `.p` files themselves are upstream skeleton data under the
+Apache-2.0 project license.

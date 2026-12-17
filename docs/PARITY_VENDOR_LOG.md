@@ -13,8 +13,8 @@ which files were repaired, and how the vendored tree was verified.
 
 | Item | Value |
 |---|---|
-| Upstream repository | `https://github.com/nv-tlabs/kimodo` (branch `main`) |
-| Read-only reference snapshot | fetched copy of upstream (no git metadata; kept outside the repository) |
+| Upstream repository | `https://github.com/nv-tlabs/kimodo` (branch `main`, commit `e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954`, authored/committed 2026-10-15T20:41:05Z) |
+| Read-only reference snapshot | fetched copy of upstream at commit `e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954` (no git metadata; kept outside the repository; content includes the CHANGELOG entry dated 2026-10-15) |
 | Vendored destination | `repo/python/kimodo/**`, `repo/python/MotionCorrection/**` |
 | License | Apache-2.0 (upstream SPDX headers preserved verbatim in every copied file) |
 | Additional third-party file | `MotionCorrection/src/cpp/Math/sse2neon.h` — MIT, DLTcollab/sse2neon v1.9.1 (license header retained) |
@@ -28,12 +28,12 @@ Design rule followed: **no upstream logic was rewritten**. The only changes are
 
 ## 2. Inventory
 
-### 2.1 `python/kimodo/` — 36 Python files
+### 2.1 `python/kimodo/` — 36 Python files (35 from the vendored upstream subset + 1 new helper)
 
 | Group | Files | State |
 |---|---|---|
 | Core | `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py`, `postprocess.py` | byte-identical upstream |
-| `skeleton/` | `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | byte-identical upstream |
+| `skeleton/` | `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted for strict skeleton asset loading (M-21); others byte-identical upstream |
 | `motion_rep/` | `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `stats.py`, `__init__.py` | identical except `stats.py` (one-line torch-2.2 compat shim) |
 | `motion_rep/reps/` | `base.py`, `kimodo_motionrep.py`, `ardy_motionrep.py`, `tmr_motionrep.py`, `__init__.py` | byte-identical upstream |
 | `exports/` | `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `bvh.py`, `mujoco.py`, `smplx.py`, `__init__.py` | byte-identical upstream |
@@ -44,19 +44,24 @@ Data assets are **not** duplicated inside the Python package: the verbatim Apach
 assets live in the shared repository tree `repo/assets/` (copied by the scaffolding task,
 also consumed by the C++ side). `kimodo/assets.py` resolves them there (§3.2).
 
-### 2.2 `python/MotionCorrection/` — 35 files (upstream layout preserved)
+### 2.2 `python/MotionCorrection/` — 36 tracked files (34 upstream files + 2 added; upstream layout preserved)
 
-`setup.py`, `CMakeLists.txt`, `MANIFEST.in`, `README.md`, `run_test.py`, `python/motion_correction/{__init__.py,motion_postprocess.py}`,
-`src/cpp/**` (Math, AnimProcessing, bindings, headers).
+`setup.py`, `CMakeLists.txt`, `README.md`, `MANIFEST.in`, `run_test.py`,
+`python/motion_correction/{__init__.py,motion_postprocess.py}`,
+`src/cpp/**` (Math, AnimProcessing, bindings, headers), plus the added
+`AARCH64.md` and `src/cpp/Math/sse2neon.h`.  The 34 upstream files consist of 32
+source files plus `CMakeLists.txt` and `README.md`.
 
 | File | State |
 |---|---|
-| 33 upstream source files | byte-identical upstream |
+| 32 upstream source files (`python/motion_correction/**`, `src/cpp/**`, `setup.py`, `MANIFEST.in`, `run_test.py`) | byte-identical to upstream commit `e1c219c` after the repairs below, except the adapted `SIMD.h` and `Utility.cpp` rows (30 byte-identical files) |
 | `src/cpp/Math/Quaternion.h` | **repaired** (was GitHub-placeholder corruption in snapshot), now byte-identical upstream |
 | `src/cpp/AnimProcessing/TrajectoryCorrector.cpp` | **repaired** (was truncated mid-statement in snapshot), now byte-identical upstream |
-| `src/cpp/Math/SIMD.h` | adapted: aarch64 includes sse2neon + `_mm_permutevar_ps` shim (§3.6) |
-| `CMakeLists.txt` | adapted: aarch64 compile flags + pip-pybind11 discovery (§3.7, §3.8) |
-| `src/cpp/Math/sse2neon.h` | **new** vendored third-party header (MIT, §3.7) |
+| `src/cpp/Math/SIMD.h` | adapted: aarch64 (and MSVC ARM64, `_M_ARM64`) includes sse2neon + `_mm_permutevar_ps` shim (§3.6, L-091) |
+| `src/cpp/AnimProcessing/Utility.cpp` | adapted: zero/single-frame guard for `velocity_weights` (H-03, §3.9) |
+| `CMakeLists.txt` | adapted: aarch64 flags (checked before MSVC so MSVC ARM64 never receives `/arch:AVX`) + pip-pybind11 discovery (§3.7, §3.8, L-091) |
+| `src/cpp/Math/sse2neon.h` | **new** vendored third-party header (MIT, §3.6) |
+| `AARCH64.md` | **new** documentation for the aarch64 / MSVC ARM64 build and numerical-equivalence limits |
 
 Build artifacts (`build/`, `*.egg-info/`, `*.so`) are generated locally and git-ignored.
 
@@ -103,11 +108,16 @@ Every change is listed here. Files not listed are byte-identical to upstream
 ### 3.3 `kimodo/motion_rep/stats.py:73` — torch<2.3 compatibility
 
 - Upstream: `if torch.compiler.is_compiling():`
-- Vendored: `if getattr(torch.compiler, "is_compiling", lambda: False)():`
+- Vendored: resolve `torch.compiler.is_compiling` when present (torch>=2.3), otherwise
+  fall back to `torch._dynamo.is_compiling()` (available on torch 2.2), with a
+  `lambda: False` guard only if neither exists.
 - Reason: `torch.compiler.is_compiling()` was added in torch 2.3; the verified host has
   torch 2.2.0 CPU (aarch64), where unpatched `Stats.normalize/unnormalize` raises
-  `AttributeError`. Outside `torch.compile` the guarded branch is never taken, so eager
-  numerical behaviour and the casting cache below are bit-identical.
+  `AttributeError`.  Using `torch._dynamo.is_compiling()` on torch 2.2 preserves the
+  upstream compile-time cache guard inside `torch.compile` instead of falling back to
+  `False` and re-enabling the eager cache branch there (L-090).  Outside
+  `torch.compile` both predicates return `False`, so eager numerical behaviour is
+  bit-identical.
 
 ### 3.4 `kimodo/optional_deps.py` — new helper (no upstream counterpart)
 
@@ -120,11 +130,17 @@ Every change is listed here. Files not listed are byte-identical to upstream
 
 ### 3.5 `python/pyproject.toml` — new packaging (no upstream file)
 
-- `name = "kimodo"`, `version = "1.0.0"`, `requires-python = ">=3.10"`,
-  `pip install -e python/` verified; package discovery includes `kimodo`, `kimodo.*`,
-  `kimodo_plus`, `kimodo_plus.*` (the T7 bridge package, when added, is picked up automatically).
+- `name = "kimodo-plus"`, `version = "1.0.0"`, `requires-python = ">=3.10"`,
+  build backend `setuptools>=77.0.0` with `[tool.setuptools] license-files =
+  ["LICENSE", "NOTICE"]` (H-08; `python/LICENSE` and `python/NOTICE` are copies
+  of the repository root files and ship under `<dist-info>/licenses/` in the
+  wheel); `pip install -e python/` verified; package discovery includes
+  `kimodo`, `kimodo.*`, `kimodo_plus`, `kimodo_plus.*` (the T7 bridge package,
+  when added, is picked up automatically).
 - Dependencies: `numpy>=1.24,<2`, `scipy>=1.14`, `einops>=0.7`, `torch>=2.0`; optional `bvhio`;
-  console script `kimodo_convert = kimodo.scripts.motion_convert:main`.
+  console scripts `kimodo_convert = kimodo.scripts.motion_convert:main`,
+  `kimodo-plus-generate = kimodo_plus.generate:main`, and
+  `kimodo-plus-convert = kimodo_plus.convert:main`.
 - **numpy<2 is mandatory**: host torch 2.2.0 (CPU aarch64 wheel) is built against numpy 1.x;
   with numpy 2.2 installed, `torch.from_numpy(np.zeros(...))` fails with
   `TypeError: expected np.ndarray (got numpy.ndarray)`. The upper bound prevents an editable
@@ -133,16 +149,20 @@ Every change is listed here. Files not listed are byte-identical to upstream
   `scipy.spatial.transform.Rotation.from_quat(..., scalar_first=True)` (scipy>=1.14 API);
   upstream's own `pyproject.toml` lists only `scipy>=1.10`, which under-specifies it.
 
-### 3.6 `MotionCorrection/src/cpp/Math/SIMD.h:9` — aarch64 SIMD portability shim
+### 3.6 `MotionCorrection/src/cpp/Math/SIMD.h:9` — aarch64 / MSVC ARM64 SIMD portability shim
 
 - Upstream: `#include <immintrin.h>` (x86 SSE intrinsics).
-- Vendored: on `__aarch64__`/`__ARM_NEON` includes the vendored `sse2neon.h` and defines
+- Vendored: on `__aarch64__`/`__arm64__`/`__ARM_NEON`/`_M_ARM64` (L-091 adds the
+  MSVC ARM64 predefined macro) includes the vendored `sse2neon.h` and defines
   `_mm_permutevar_ps` (sse2neon has no AVX 128-bit lane-permute; the single call site is
-  `Vector::Shuffle` with runtime indices: `dst[i] = a[idx[i] & 3]`). Non-aarch64 builds keep
-  the upstream `#include <immintrin.h>` path unchanged.
+  `Vector::Shuffle` with runtime indices: `dst[i] = a[idx[i] & 3]`). Other x86 builds
+  keep the upstream `#include <immintrin.h>` path unchanged.
 - Reason: the upstream math library is a DirectXMath-style SSE implementation; it cannot
-  compile on aarch64. sse2neon translates each SSE intrinsic to its exact NEON equivalent,
-  so operations (and float32 results) are semantically the same as on x86.
+  compile on aarch64. sse2neon translates each supported SSE intrinsic onto NEON, but the
+  mapping is not guaranteed bit-identical to x86 SSE for every operation: `rcp`/`rsqrt`
+  estimates and NaN handling in `min`/`max` can differ. For the MotionCorrection path the
+  upstream `run_test.py` passes within its tolerances, so results are numerically
+  equivalent rather than proven bit-identical across architectures (L-092).
 - Provenance of the shim: `sse2neon.h` vendored from
   `https://github.com/DLTcollab/sse2neon` release **v1.9.1**
   (commit `92f6de174717aef09033ad21568d5bb9e5470404`, fetched via
@@ -163,10 +183,22 @@ Every change is listed here. Files not listed are byte-identical to upstream
 ### 3.8 `MotionCorrection/CMakeLists.txt:73-80` — aarch64 compile flags
 
 - Upstream non-MSVC branch: `target_compile_options(... -Wall -Wextra -msse4.1 -mavx)`.
-- Vendored: added `elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")` branch with
-  `-Wall -Wextra -O3`. The x86 branch is kept unchanged.
-- Reason: aarch64 GCC rejects `-msse4.1`/`-mavx` (`unrecognized command-line option`), and the
-  SSE intrinsics are already mapped by sse2neon (§3.6).
+- Vendored: the processor check now runs first: non-MSVC `aarch64|arm64|ARM64` gets
+  `-Wall -Wextra -O3`, MSVC ARM64 gets `/W4` only (no illegal `/arch:AVX`, L-091),
+  x86 MSVC keeps `/W4 /arch:AVX`, and other x86 GCC/Clang keeps
+  `-Wall -Wextra -msse4.1 -mavx`.
+- Reason: aarch64 GCC rejects `-msse4.1`/`-mavx` (`unrecognized command-line option`),
+  and MSVC rejects `/arch:AVX` on ARM64; the SSE intrinsics are already mapped by
+  sse2neon (§3.6).
+
+### 3.9 `MotionCorrection/src/cpp/AnimProcessing/Utility.cpp:1118-1143` — zero/single-frame guard
+
+- Upstream: `const uint32_t N = poses.size(); ... velocity_weights[0] = velocity_weights[1];`
+  reads/writes out of bounds when `N == 1` or `N == 0` (H-03).
+- Vendored: return early for `N == 0`, initialize `velocity_weights(0) = 1.0f`, and only
+  copy `velocity_weights[1]` into index 0 when `N > 1`.
+- Reason: public post-processing may receive zero- or single-frame outputs; the upstream
+  code has undefined behaviour there. For `N >= 2` the arithmetic is unchanged.
 
 ## 4. Corruption repairs in the fetched upstream snapshot
 
@@ -200,11 +232,19 @@ Every vendored upstream file was compared by SHA-256 against the authoritative G
 content (`https://cdn.jsdelivr.net/gh/nv-tlabs/kimodo@main/...`, with raw.githubusercontent.com
 used when the CDN rate-limited):
 
-- `python/kimodo/**`: 33 upstream Python files byte-identical; intentional differences:
-  `assets.py` (§3.2), `stats.py` (§3.3), `__init__.py` rewritten (§3.1), `optional_deps.py` new (§3.4).
-- `python/MotionCorrection/**`: all upstream source files byte-identical after the two repairs,
-  with the intentional differences `SIMD.h` (§3.6) and `CMakeLists.txt` (§3.7/§3.8),
-  plus the new MIT `sse2neon.h` (§3.6).
+- `python/kimodo/**`: 31 of the 35 vendored upstream Python files are byte-identical
+  to upstream commit `e1c219c` (32 at initial vendoring; `skeleton/base.py` was later
+  adapted for the M-21 strict asset helper).  The package has 36 Python files total
+  (35 from the upstream subset + the new `optional_deps.py`).  Intentional differences:
+  `assets.py` (§3.2), `stats.py` (§3.3, including the L-090 `torch._dynamo` fallback),
+  `__init__.py` rewritten (§3.1), `skeleton/base.py` (M-21), `optional_deps.py` new (§3.4).
+- `python/MotionCorrection/**`: 36 tracked files = 34 upstream files (32 source files +
+  `CMakeLists.txt` + `README.md`) + 2 added (`AARCH64.md`, `sse2neon.h`).  Of the 34
+  upstream files, 31 are byte-identical to upstream commit `e1c219c` after the two
+  repairs (including `README.md`); intentional differences are `SIMD.h` (§3.6, including
+  the `_M_ARM64` guard L-091), `CMakeLists.txt` (§3.7/§3.8, including the MSVC ARM64
+  branch order L-091) and `Utility.cpp` (H-03 zero/single-frame guard §3.9), plus the
+  new MIT `sse2neon.h` (§3.6).
 - A manifest of the exact vendored state is checked in as `repo/python/VENDOR_MANIFEST.sha256`
   (regenerate with `python tools/gen_vendor_manifest.py`, verify with `--check`)
   (88 entries: vendored package + extension + tests + packaging).
@@ -216,9 +256,9 @@ pip install --break-system-packages -i https://pypi.tuna.tsinghua.edu.cn/simple 
 python -c "import kimodo; from kimodo.skeleton import build_skeleton; print(build_skeleton(30).nbjoints)"  # -> 30
 ```
 
-- editable install succeeds (`kimodo-1.0.0`); `import kimodo` from outside the repo resolves
-  to `repo/python/kimodo/__init__.py`; `kimodo.assets.ASSETS_ROOT` resolves to
-  `<repo>/assets`; all 34 vendored modules import.
+- editable install succeeds (`kimodo-plus-1.0.0`); `import kimodo` from outside the repo
+  resolves to `repo/python/kimodo/__init__.py`; `kimodo.assets.ASSETS_ROOT` resolves to
+  `<repo>/assets`; all vendored package modules import.
 - `KIMODO_ASSETS_DIR` override verified in fresh interpreters.
 
 ### 5.3 MotionCorrection build verification (aarch64)
@@ -233,7 +273,11 @@ python -c "import motion_correction; print(motion_correction.correct_motion)"
 Result: **build succeeds**, extension importable, upstream `run_test.py` prints
 `Test completed successfully`. Built artifact:
 `python/MotionCorrection/python/motion_correction/_motion_correction.cpython-312-aarch64-linux-gnu.so`
-(463640 B, SHA-256 `540a0a7a58f48d1ddc1cdd50a281de12d2641d56594802f46c91de7d957b1b17`; not checked in).
+(463,640 B; rebuilt 2026-12-17 after L-091/L-092 with the same compiler flags:
+SHA-256 `3dac72e6a3a7492790f74ed7b22870a9e0d5fb5fd82e3f269dde1e455294e757`;
+not checked in).  MSVC ARM64 cannot be compiled on this Linux/aarch64 host; the
+`_M_ARM64` guard in `SIMD.h` and the processor-first flag selection in
+`CMakeLists.txt` (no `/arch:AVX` on ARM64) were verified statically (L-091).
 Baseline (unpatched) failure evidence: configure succeeded once pybind11/Eigen were located,
 then the build failed with `c++: error: unrecognized command-line option '-msse4.1'` /
 `'-mavx'` and the header `<immintrin.h>` is unavailable on aarch64 — which is exactly what
@@ -245,10 +289,12 @@ then the build failed with `c++: error: unrecognized command-line option '-msse4
 python -m pytest python/tests -q      # or: python python/tests/run_all.py
 ```
 
-Final result on the verified host: **103 passed, 1 skipped** (the skipped test is the
-extension-missing degradation path, which does not apply because the extension is installed
-here; it runs automatically on hosts without the extension). Full command list + per-area
-results are in `repo/python/SMOKE_TEST.md`. The suite covers: all 34 imports; asset integrity
+Final result on the verified host (2026-12-17, torch 2.2.0 CPU, aarch64, Python
+3.12 with dependencies): **253 passed, 5 skipped**.  The skips are: the
+extension-installed degradation branch (`test_09_postprocess.py`), three
+real-binary tests needing `KIMODO_PLUS_CPP` and the real-weights text-embedding
+E2E (`test_10_real_binary.py`).  Full command list + per-area results are in
+`repo/python/SMOKE_TEST.md`. The suite covers: all 34 imports; asset integrity
 (every skeleton/demo data file loadable); geometry/misc/sanitize/meta/tools/Stats; all four
 skeletons + FK + SOMA 30↔77 expansion + BVH parser; **all 7 constraint types through
 `constraints.py` → `create_conditions`** (mask cells and observed values verified against the

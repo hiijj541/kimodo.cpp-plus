@@ -70,10 +70,15 @@ class Stats(torch.nn.Module):
         Under autocast the data dtype differs from the fp32 buffers, so `.to()` allocated fresh
         casts on every call; the cache makes the hot path a dict lookup.
         """
-        # [kimodo.cpp-plus compat] torch.compiler.is_compiling() exists only in torch>=2.3;
-        # the host torch (2.2.0 CPU aarch64) needs this fallback. Outside torch.compile the
-        # branch is never taken, so the cache behaviour below is unchanged.
-        if getattr(torch.compiler, "is_compiling", lambda: False)():
+        # [kimodo.cpp-plus compat] torch.compiler.is_compiling() was added in
+        # torch 2.3; torch 2.2 exposes the same compile-time predicate as
+        # torch._dynamo.is_compiling().  Resolve the predicate on every call so
+        # the compile-time cache guard also stays active under torch.compile on
+        # torch 2.2 instead of silently re-enabling the cache branch.
+        is_compiling = getattr(torch.compiler, "is_compiling", None)
+        if is_compiling is None:
+            is_compiling = getattr(getattr(torch, "_dynamo", None), "is_compiling", lambda: False)
+        if is_compiling():
             # inside torch.compile the casts fuse into the graph (inductor CSEs them), and the
             # cache mutation would be replayed with graph-output tensors: under
             # mode="reduce-overhead" those live in the cudagraph memory pool, so eager callers

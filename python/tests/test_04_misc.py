@@ -165,3 +165,22 @@ def test_stats_normalize_roundtrip(tmp_path):
 
     # torch 2.2 compatibility: the is_compiling fallback must work
     assert hasattr(stats, "_cast_cache")
+
+
+def test_stats_compile_guard_uses_dynamo_fallback(monkeypatch):
+    from kimodo.motion_rep.stats import Stats
+
+    stats = Stats()
+    stats.register_from_tensors(torch.zeros(4), torch.ones(4))
+    # L-090: torch 2.2 lacks torch.compiler.is_compiling; the fallback must
+    # consult torch._dynamo.is_compiling so the compile-time cache guard stays
+    # active instead of re-enabling the cache branch under torch.compile.
+    monkeypatch.delattr(torch.compiler, "is_compiling", raising=False)
+    monkeypatch.setattr(torch._dynamo, "is_compiling", lambda: True)
+    mean, std_eps = stats._stats_for(torch.device("cpu"), torch.float32)
+    assert torch.equal(mean, torch.zeros(4))
+    assert torch.allclose(std_eps, torch.sqrt(torch.ones(4) + stats.eps))
+    assert stats._cast_cache == {}
+    monkeypatch.setattr(torch._dynamo, "is_compiling", lambda: False)
+    stats._stats_for(torch.device("cpu"), torch.float32)
+    assert (torch.device("cpu"), torch.float32) in stats._cast_cache

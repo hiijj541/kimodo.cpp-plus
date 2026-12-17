@@ -6,7 +6,7 @@
 #pragma once
 
 #include <stdint.h>
-#if defined(__aarch64__) || defined(__arm64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) || defined(__arm64__) || defined(__ARM_NEON) || defined(_M_ARM64)
 // [kimodo.cpp-plus aarch64 portability shim] The upstream library is written against
 // SSE/SSE4.1 intrinsics; there is no SSE on aarch64. sse2neon (vendored next to this
 // header, MIT, DLTcollab/sse2neon v1.9.1) maps the intrinsics onto NEON.

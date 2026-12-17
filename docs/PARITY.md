@@ -113,44 +113,49 @@ Data assets are **not duplicated** inside the Python package: the verbatim
 Apache-2.0 assets live in the shared repository tree `repo/assets/` (also used
 by the C++ side); `kimodo/assets.py` resolves them there.
 
-The exact upstream revision pin and the per-file SHA-256 bytes of the vendored
-state are recorded in [PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §1/§5 and
-`python/VENDOR_MANIFEST.sha256`; the minimum pinned reference for the constraint
+The exact upstream revision pin is `nv-tlabs/kimodo` commit
+`e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954` (2026-10-15T20:41:05Z), recorded in
+[PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §1; the per-file SHA-256 bytes of
+the vendored state are recorded in PARITY_VENDOR_LOG.md §5 and
+`python/VENDOR_MANIFEST.sha256`. The minimum pinned reference for the constraint
 semantics is `kimodo/constraints.py` SHA-256
 `f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d`.
 
 ## 5. Summary of every vendored change (merged from PARITY_VENDOR_LOG.md)
 
-### 5.1 `python/kimodo/` — 36 Python files
+### 5.1 `python/kimodo/` — 36 Python files (35 upstream + 1 new helper)
 
 | Group / file | Upstream state | Change | Reason | Evidence |
 |---|---|---|---|---|
 | Core: `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py`, `postprocess.py` | byte-identical upstream | COPY | — | SHA-256 vs upstream; python/tests/test_02–06 |
-| `skeleton/`: `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | byte-identical upstream | COPY | — | SHA-256; test_05_skeleton.py |
+| `skeleton/`: `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted, others byte-identical upstream | PATH | strict asset helper in `base.py` (M-21) | SHA-256; test_05_skeleton.py |
 | `motion_rep/`: `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `__init__.py`, `reps/**` | byte-identical upstream | COPY | — | SHA-256; test_06/07 |
-| `motion_rep/stats.py` | byte-identical + one line | SHIM | torch<2.3 fallback for `torch.compiler.is_compiling()` (host torch 2.2) | test_04_misc.py Stats normalize/unnormalize; PARITY_VENDOR_LOG §3.3 |
+| `motion_rep/stats.py` | byte-identical + one line | SHIM | torch<2.3 fallback for `torch.compiler.is_compiling()` using `torch._dynamo.is_compiling()` on torch 2.2 (host torch 2.2; L-090) | test_04_misc.py Stats normalize/unnormalize + compile guard; PARITY_VENDOR_LOG §3.3 |
 | `exports/`: `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `bvh.py`, `mujoco.py`, `smplx.py`, `__init__.py` | byte-identical upstream | COPY | — | SHA-256; test_08_exports.py |
 | `scripts/motion_convert.py`, `scripts/__init__.py` | byte-identical upstream | COPY | — | test_08_exports/test_10_convert_cli |
 | `assets.py` | package-relative asset root | PATH | assets live in repo/assets or `$KIMODO_ASSETS_DIR` (shared with C++) | test_01_imports.py, test_02_assets.py; PARITY_VENDOR_LOG §3.2 |
 | `__init__.py` | imports the heavy model stack | INIT | importable with only torch/numpy/einops/scipy | test_01_imports.py; PARITY_VENDOR_LOG §3.1 |
 | `optional_deps.py` | new file (no upstream counterpart) | NEW | runtime extension-availability probe used by the bridge | test_09_postprocess.py; PARITY_VENDOR_LOG §3.4 |
 
-### 5.2 `python/MotionCorrection/` — 35 files (upstream layout preserved)
+### 5.2 `python/MotionCorrection/` — 36 tracked files (34 upstream + 2 added; upstream layout preserved)
 
 | File | Upstream state | Change | Reason | Evidence |
 |---|---|---|---|---|
-| 33 upstream sources (`python/motion_correction/**`, `src/cpp/**`, `setup.py`, `MANIFEST.in`, `run_test.py`) | byte-identical upstream | COPY | — | SHA-256; extension build + run_test.py; PARITY_VENDOR_LOG §5.3 |
+| 32 upstream source files (`python/motion_correction/**`, `src/cpp/**`, `setup.py`, `MANIFEST.in`, `run_test.py`) | byte-identical upstream, except the repaired/adapted rows below | COPY | — | SHA-256; extension build + run_test.py; PARITY_VENDOR_LOG §5.3 |
 | `python/MotionCorrection/src/cpp/Math/Quaternion.h`, `python/MotionCorrection/src/cpp/AnimProcessing/TrajectoryCorrector.cpp` | corrupt/truncated in the fetched snapshot | REPAIR | replaced with real upstream bytes (verified via two CDNs) | SHA-256 in PARITY_VENDOR_LOG §4 |
-| `python/MotionCorrection/src/cpp/Math/SIMD.h` | x86 `<immintrin.h>` only | SHIM | aarch64: include vendored sse2neon + `_mm_permutevar_ps` shim; x86 path unchanged | extension builds/imports, run_test.py passes; PARITY_VENDOR_LOG §3.6 |
+| `python/MotionCorrection/src/cpp/Math/SIMD.h` | x86 `<immintrin.h>` only | SHIM | aarch64 / MSVC ARM64: include vendored sse2neon + `_mm_permutevar_ps` shim; x86 path unchanged (L-091) | extension builds/imports, run_test.py passes; PARITY_VENDOR_LOG §3.6 |
+| `python/MotionCorrection/src/cpp/AnimProcessing/Utility.cpp` | upstream | SAFETY FIX | H-03 frame-count guard (`N==0` return, `N==1` skip `velocity_weights[1]`); numerically identical for `N>=2` | python/tests/test_09_postprocess.py; PARITY_VENDOR_LOG §2.2 |
 | `python/MotionCorrection/src/cpp/Math/sse2neon.h` | new third-party header (not upstream) | NEW | MIT, DLTcollab/sse2neon v1.9.1, license retained | hash in PARITY_VENDOR_LOG §3.6 |
-| `python/MotionCorrection/CMakeLists.txt` | x86 flags / FetchContent pybind11 | BUILD | aarch64 flags (-O3, no -msse4.1/-mavx) + pip-pybind11 discovery | build evidence; PARITY_VENDOR_LOG §3.7/3.8 |
+| `python/MotionCorrection/CMakeLists.txt` | x86 flags / FetchContent pybind11 | BUILD | aarch64 flags (-O3, no -msse4.1/-mavx); ARM64 checked before MSVC so `/arch:AVX` is not passed to MSVC ARM64 (L-091) + pip-pybind11 discovery | build evidence; PARITY_VENDOR_LOG §3.7/3.8 |
+| `python/MotionCorrection/AARCH64.md` | new documentation | NEW | aarch64 / MSVC ARM64 build and numerical-equivalence notes | this document + PARITY_VENDOR_LOG §3.6–3.8 |
 
 ### 5.3 `python/` packaging and bridge
 
 | File | Change | Notes |
 |---|---|---|
-| `python/pyproject.toml` | NEW (upstream pyproject not vendored) | name `kimodo` 1.0.0; deps `numpy>=1.24,<2`, `scipy>=1.14`, `einops>=0.7`, `torch>=2.0`; optional `bvh`; scripts `kimodo_plus.generate/convert` + `kimodo_convert` |
+| `python/pyproject.toml` | NEW (upstream pyproject not vendored) | name `kimodo-plus` 1.0.0; setuptools>=77 with `license-files = ["LICENSE", "NOTICE"]` (H-08); deps `numpy>=1.24,<2`, `scipy>=1.14`, `einops>=0.7`, `torch>=2.0`; optional `bvh`; scripts `kimodo-plus-generate`, `kimodo-plus-convert`, `kimodo_convert` |
 | `python/kimodo_plus/**` | NEW bridge (Apache-2.0, not vendored) | subprocess backend, orchestration, CLIs, model registry; contains no upstream math |
+| `python/LICENSE`, `python/NOTICE` | NEW copies of repository root license files | shipped by the wheel under `<dist-info>/licenses/` (H-08) |
 | `python/README.md`, `SMOKE_TEST.md`, `python/setup.py`, `VENDOR_MANIFEST.sha256` | NEW documentation/evidence | provenance, numeric evidence, 88-entry hash manifest |
 
 All other vendored files are byte-identical to upstream. The full per-file
@@ -161,7 +166,7 @@ SHA-256 audit trail, repair evidence and build logs are in
 
 | # | Deviation | Final status |
 |---|---|---|
-| 1 | SHIM torch<2.3: `stats.py` `torch.compiler.is_compiling` fallback | implemented, eager numerics unchanged; evidence test_04_misc + PARITY_VENDOR_LOG §3.3 |
+| 1 | SHIM torch<2.3: `stats.py` `torch.compiler.is_compiling` fallback (uses `torch._dynamo.is_compiling()` on torch 2.2, L-090) | implemented, compile-time cache guard preserved and eager numerics unchanged; evidence test_04_misc + PARITY_VENDOR_LOG §3.3 |
 | 2 | INIT `kimodo/__init__.py` light package init | implemented; `import kimodo` works without model deps; test_01_imports |
 | 3 | PATH `kimodo/assets.py` resolution (`$KIMODO_ASSETS_DIR` > in-package > repo/assets) | implemented; test_01/02; env override verified in fresh interpreters |
 | 4 | DEPS lazy `bvhio`/`glm`/`SpatialTransform` in `exports/bvh.py` | kept lazy (upstream already lazy); clear error when missing; tests skip without bvhio |

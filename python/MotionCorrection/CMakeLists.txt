@@ -84,15 +84,21 @@ endif()
 
 target_compile_definitions(motion_correction_cpp_base PUBLIC EIGEN_MPL2_ONLY)
 
-# Compiler-specific settings
-if(MSVC)
-    # MSVC-specific flags
-    target_compile_options(motion_correction_cpp_base PRIVATE /W4 /arch:AVX)
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+# Compiler-specific settings.  Check the processor before MSVC: /arch:AVX is
+# rejected on MSVC ARM64, where sse2neon.h (SIMD.h) maps the SSE intrinsics to
+# NEON instead (L-091).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     # [kimodo.cpp-plus aarch64 portability shim] The upstream -msse4.1/-mavx flags are
-    # x86-only; on aarch64 the SSE intrinsics are mapped onto NEON by sse2neon.h
-    # (see src/cpp/Math/SIMD.h), so no x86 ISA flags are passed here.
-    target_compile_options(motion_correction_cpp_base PRIVATE -Wall -Wextra -O3)
+    # x86-only; on aarch64 (including MSVC ARM64) the SSE intrinsics are mapped onto NEON
+    # by sse2neon.h (see src/cpp/Math/SIMD.h), so no x86 ISA flags are passed here.
+    if(MSVC)
+        target_compile_options(motion_correction_cpp_base PRIVATE /W4)
+    else()
+        target_compile_options(motion_correction_cpp_base PRIVATE -Wall -Wextra -O3)
+    endif()
+elseif(MSVC)
+    # MSVC-specific flags (x86/x64)
+    target_compile_options(motion_correction_cpp_base PRIVATE /W4 /arch:AVX)
 else()
     # GCC/Clang flags (also applies to MinGW on Windows)
     # Enable SSE4.1 and AVX instructions for SIMD operations

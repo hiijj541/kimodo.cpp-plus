@@ -11,13 +11,19 @@ the correction logic in `src/cpp/AnimProcessing/**` and `src/cpp/Math/**` is ups
 |---|---|---|
 | `src/cpp/Math/sse2neon.h` (new) | vendored DLTcollab/sse2neon **v1.9.1** (MIT) | translates the SSE/SSE4.1 intrinsics to NEON |
 | `src/cpp/Math/SIMD.h` | on aarch64 include `sse2neon.h` instead of `<immintrin.h>`; adds an `_mm_permutevar_ps` helper (sse2neon has no AVX 128-bit lane permute) | x86 header/intrinsic unavailable |
-| `CMakeLists.txt` | aarch64 branch uses `-Wall -Wextra -O3` instead of `-msse4.1 -mavx`; before the network `FetchContent`, pybind11 is discovered from the active interpreter (`python -m pybind11 --cmakedir`) | x86 flags/headers are invalid on ARM; avoid network fetch of an already-installed pybind11 |
+| `CMakeLists.txt` | processor check runs before MSVC so aarch64 uses `-Wall -Wextra -O3` (MSVC ARM64 uses `/W4` without `/arch:AVX`, which is illegal on ARM64); before the network `FetchContent`, pybind11 is discovered from the active interpreter (`python -m pybind11 --cmakedir`) | x86 flags/headers are invalid on ARM; avoid network fetch of an already-installed pybind11 |
 
-Non-aarch64 builds are untouched: the upstream `<immintrin.h>` path and the
-`-msse4.1 -mavx` flags remain exactly as upstream.
+Non-AArch64/ARM64 builds are untouched: the upstream `<immintrin.h>` path and the
+`-msse4.1 -mavx` (or MSVC `/arch:AVX`) flags remain exactly as upstream.
+MSVC ARM64 is covered by the `_M_ARM64` preprocessor guard in `SIMD.h` and the
+processor-first CMake branch.
 
-sse2neon translates each supported SSE intrinsic into its exact NEON equivalent, so the
-math library behaves as it does on x86 (float32 results).
+sse2neon maps each supported SSE intrinsic onto NEON, but the mapping is not
+guaranteed bit-identical to x86 SSE for every operation: reciprocal/reciprocal
+square-root estimates (`rcp`/`rsqrt`) and NaN handling in `min`/`max` can differ
+from the x86 instructions. For the MotionCorrection path the upstream
+`run_test.py` passes within its tolerances; treat results as numerically
+equivalent across architectures rather than proven bit-identical.
 
 ## Prerequisites (Ubuntu 24.04 aarch64, verified host)
 
