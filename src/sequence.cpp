@@ -1,11 +1,16 @@
 #include "denoiser.hpp"
 #include "ggml_weights.hpp"
+#include "motion_rep.hpp"
 #include "skeleton.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
+#include <expected>
+#include <span>
+#include <string>
 #include <vector>
 
 namespace kimodo::detail {
@@ -35,17 +40,29 @@ float condition_row(const float *raw, const skeleton_spec &s, float *value) {
     return angle;
 }
 
-// Validate one sampled sequence segment before any graph work.
+// Validate one sampled sequence segment before any graph work.  Segment lengths
+// share the single-prompt bound (2..10000; the public sequence API also limits
+// the stitched total to 10000).  Observed values and masks must be finite so
+// the arithmetic below cannot silently propagate NaN/Inf.
 std::expected<void, std::string> validate_segment(const sampled_sequence_segment &segment) {
-    if (segment.frames < 2 || segment.frames > 300)
-        return std::unexpected("each sequence segment must have 2..300 frames");
+    if (segment.frames < 2 || segment.frames > 10000)
+        return std::unexpected("each sequence segment must have 2..10000 frames");
     if (segment.embedding.size() != 4096)
         return std::unexpected("sequence segment embedding must contain 4096 values");
+    for (const float value : segment.embedding)
+        if (!std::isfinite(value))
+            return std::unexpected("sequence segment embedding contains a non-finite value");
     if (!segment.observed.empty() || !segment.observed_mask.empty()) {
         if (segment.observed.empty() || segment.observed_mask.empty())
             return std::unexpected("sequence segment observed and observed_mask must be supplied together");
         if (segment.observed.size() != segment.observed_mask.size())
             return std::unexpected("sequence segment observed and observed_mask dimensions differ");
+        for (const float value : segment.observed)
+            if (!std::isfinite(value))
+                return std::unexpected("sequence segment observed contains a non-finite value");
+        for (const float value : segment.observed_mask)
+            if (!std::isfinite(value))
+                return std::unexpected("sequence segment observed_mask contains a non-finite value");
     }
     return {};
 }
@@ -76,14 +93,27 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
     unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
     cfg_type mode, float first_heading_angle) {
     const size_t D=weights.motion_dim(),body=D-5;
-    if(segments.empty()||!transition_frames||!D)return std::unexpected("sequence requires segments and a transition");
+    if(segments.empty()||!D)return std::unexpected("sequence requires at least one segment");
+    if(segments.size()>1&&!transition_frames)
+        return std::unexpected("num_transition_frames must be at least 1 for multi-segment sequences");
+    if(transition_frames>60)return std::unexpected("num_transition_frames must be in 1..60");
     if(!std::isfinite(first_heading_angle))return std::unexpected("sequence first heading angle must be finite");
     auto gm=weights.f32_values("stats.global_root.mean"),gs=weights.f32_values("stats.global_root.std");
     auto bm=weights.f32_values("stats.body.mean"),bs=weights.f32_values("stats.body.std");
     if(!gm||!gs||!bm||!bs||gm->size()!=5||gs->size()!=5||bm->size()!=body||bs->size()!=body)return std::unexpected("motion GGUF lacks compatible motion statistics");
-    auto scale=[](float stddev){return std::sqrt(stddev*stddev+1.e-5F);};
-    auto unnormalize=[&](std::vector<float>&motion){for(size_t row=0;row<motion.size()/D;++row){auto*v=motion.data()+row*D;for(size_t d=0;d<5;++d)v[d]=v[d]*scale((*gs)[d])+(*gm)[d];for(size_t d=0;d<body;++d)v[5+d]=v[5+d]*scale((*bs)[d])+(*bm)[d];}};
-    auto normalize=[&](std::vector<float>&motion){for(size_t row=0;row<motion.size()/D;++row){auto*v=motion.data()+row*D;for(size_t d=0;d<5;++d)v[d]=(v[d]-(*gm)[d])/scale((*gs)[d]);for(size_t d=0;d<body;++d)v[5+d]=(v[5+d]-(*bm)[d])/scale((*bs)[d]);}};
+    std::vector<float> mean(D),stddev(D);
+    std::copy_n(gm->begin(),5,mean.begin());std::copy_n(gs->begin(),5,stddev.begin());
+    std::copy_n(bm->begin(),body,mean.begin()+5);std::copy_n(bs->begin(),body,stddev.begin()+5);
+    // L-055: reuse the shared in-place normalization (validates finite values
+    // and computes sqrt(std^2 + eps) without FMA contraction on aarch64).
+    auto normalize=[&](std::vector<float>&motion)->std::expected<void,std::string>{
+        if(motion.size()%D)return std::unexpected("sequence motion dimensions are invalid");
+        return normalize_features_in_place(motion,motion.size()/D,mean,stddev,1.e-5F);
+    };
+    auto unnormalize=[&](std::vector<float>&motion)->std::expected<void,std::string>{
+        if(motion.size()%D)return std::unexpected("sequence motion dimensions are invalid");
+        return unnormalize_features_in_place(motion,motion.size()/D,mean,stddev,1.e-5F);
+    };
     auto sample_conditioned=[&](const sampled_sequence_segment &segment, std::span<const float> observed,
                                 std::span<const float> mask, float heading, std::size_t frames)
         -> std::expected<std::vector<float>, std::string> {
@@ -107,15 +137,15 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
                 auto sampled=sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight);
                 if(!sampled)return std::unexpected(sampled.error());
                 current=std::move(*sampled);
-                unnormalize(current);
+                if(auto applied=unnormalize(current);!applied)return std::unexpected(applied.error());
             }else{
                 std::vector<float> observed(sampled_frames*D,0.f),mask(sampled_frames*D,0.f);
                 if(has_user){std::copy(segment.observed.begin(),segment.observed.end(),observed.begin());std::copy(segment.observed_mask.begin(),segment.observed_mask.end(),mask.begin());}
-                normalize(observed);
+                if(auto applied=normalize(observed);!applied)return std::unexpected(applied.error());
                 auto sampled=sample_conditioned(segment,observed,mask,first_heading_angle,sampled_frames);
                 if(!sampled)return std::unexpected(sampled.error());
                 current=std::move(*sampled);
-                unnormalize(current);
+                if(auto applied=unnormalize(current);!applied)return std::unexpected(applied.error());
             }
             joined=current;
         }else{
@@ -144,11 +174,11 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
                 }
                 for(size_t i=0;i<observed.size();++i)observed[i]*=mask[i];
             }
-            normalize(observed);
+            if(auto applied=normalize(observed);!applied)return std::unexpected(applied.error());
             auto sampled=sample_conditioned(segment,observed,mask,transition->first_heading,sampled_frames);
             if(!sampled)return std::unexpected(sampled.error());
             current=std::move(*sampled);
-            unnormalize(current);
+            if(auto applied=unnormalize(current);!applied)return std::unexpected(applied.error());
             for(size_t frame=0;frame<sampled_frames;++frame){auto*row=current.data()+frame*D;row[0]+=origin_x;row[2]+=origin_z;}
             const size_t start=joined.size()-overlap*D;
             for(size_t frame=0;frame<overlap;++frame){

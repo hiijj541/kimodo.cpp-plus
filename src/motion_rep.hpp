@@ -37,5 +37,15 @@ std::expected<std::vector<float>, std::string> normalize_features(
 std::expected<std::vector<float>, std::string> unnormalize_features(
     std::span<const float> values, std::size_t rows,
     std::span<const float> mean, std::span<const float> stddevs, float eps = 1.e-5f);
+// In-place forms shared by sequence.cpp and the allocating wrappers above.
+// They validate dimensions, finite statistics and finite values, and compute
+// sqrt(std^2 + eps) without FMA contraction so the result matches torch's
+// separate mul/add operations bit-for-bit on aarch64.
+std::expected<void, std::string> normalize_features_in_place(
+    std::span<float> values, std::size_t rows,
+    std::span<const float> mean, std::span<const float> stddevs, float eps = 1.e-5f);
+std::expected<void, std::string> unnormalize_features_in_place(
+    std::span<float> values, std::size_t rows,
+    std::span<const float> mean, std::span<const float> stddevs, float eps = 1.e-5f);
 
 } // namespace kimodo::detail

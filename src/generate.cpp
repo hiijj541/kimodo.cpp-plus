@@ -425,9 +425,13 @@ std::optional<kimodo::motion_condition> build_external_condition(
             std::copy_n(stats->body_mean.begin(), model.info().body_dim, mean.begin() + 5);
             std::copy_n(stats->body_std.begin(), model.info().body_dim, stddev.begin() + 5);
             for (std::size_t i = 0; i < condition.observed.size(); ++i) {
-                const float scale = std::sqrt(stddev[i % dim] * stddev[i % dim] +
+                const std::size_t d = i % dim;
+                // L-033/L-055: keep the square and eps addition separately
+                // rounded (no FMA contraction on aarch64, matching torch).
+                volatile float squared = stddev[d] * stddev[d];
+                const float scale = std::sqrt(static_cast<float>(squared) +
                                               model.info().normalization_epsilon);
-                condition.observed[i] = (condition.observed[i] - mean[i % dim]) / scale;
+                condition.observed[i] = (condition.observed[i] - mean[d]) / scale;
             }
         }
         condition.frames = frame_counts;

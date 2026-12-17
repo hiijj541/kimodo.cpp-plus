@@ -154,6 +154,13 @@ no model downloads, no GPU, no text bundle.
 
 - CPU-only: configure with `-DKIMODO_ENABLE_VULKAN=OFF`; GGML detects ARM
   NEON/FMA kernels at build time.
+- Numerical parity: `src/diffusion.cpp`, `src/motion_rep.cpp` and
+  `src/sequence.cpp` are compiled with `-ffp-contract=off` on GCC/Clang
+  (`/fp:precise` on MSVC), and normalization keeps the multiply and add in
+  separate volatile-rounding statements. This prevents aarch64 FMA contraction
+  from changing the DDIM/CFG/feature-normalization results by one ulp relative
+  to the separate-operations PyTorch reference; integration tests that compile
+  those sources directly use the same flag.
 - **MotionCorrection** (Python post-processing extension) is x86-SSE C++
   upstream. The vendored copy adds an aarch64 branch:
   `src/cpp/Math/SIMD.h` includes the MIT-licensed `sse2neon.h` (v1.9.1) and

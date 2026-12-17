@@ -15,6 +15,19 @@
 
 set(KIMODO_INTEGRATION_TEST_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 set(KIMODO_INTEGRATION_TEST_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
+# Keep DDIM/CFG and feature normalization bit-identical on aarch64 in tests
+# that compile numerical sources directly (same flag as the kimodo library
+# target in the root CMakeLists).
+if(MSVC)
+  set(_kimodo_diffusion_fp_options /fp:precise)
+else()
+  set(_kimodo_diffusion_fp_options -ffp-contract=off)
+endif()
+set_source_files_properties(
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp"
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/motion_rep.cpp"
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/sequence.cpp"
+  PROPERTIES COMPILE_OPTIONS "${_kimodo_diffusion_fp_options}")
 
 function(kimodo_add_integration_test test_name test_source)
   add_executable("${test_name}" "${CMAKE_CURRENT_SOURCE_DIR}/${test_source}")

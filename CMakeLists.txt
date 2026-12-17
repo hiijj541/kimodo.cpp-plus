@@ -25,6 +25,19 @@ endif()
 set(KIMODO_LLM_TOKENIZER "${_kimodo_default_tokenizer}" CACHE FILEPATH "Tokenizer GGUF used by kimodo-llm-tokenizer-test")
 set(KIMODO_LLM_TEXT_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/llm2vec-real-prompt" CACHE PATH "Captured LLM2Vec fixture required by text parity tests")
 set(KIMODO_MULTIPROMPT_FIXTURE "" CACHE PATH "Optional extracted upstream multi-prompt fixture for raw trajectory parity")
+# M-04 / L-033 / L-055: DDIM/CFG and feature normalization must not be
+# changed by FMA contraction.  The baseline CPU targets default to
+# -ffp-contract=fast on aarch64 (which fuses a*b+c into fmadd and breaks
+# bit-identical parity with torch); disable contraction explicitly for the
+# numeric translation units (MSVC defaults to /fp:precise).
+if(MSVC)
+  set(_kimodo_diffusion_fp_options /fp:precise)
+else()
+  set(_kimodo_diffusion_fp_options -ffp-contract=off)
+endif()
+set_source_files_properties(
+  src/diffusion.cpp src/motion_rep.cpp src/sequence.cpp
+  PROPERTIES COMPILE_OPTIONS "${_kimodo_diffusion_fp_options}")
 add_library(kimodo src/capi.cpp src/model.cpp src/gguf.cpp src/diffusion.cpp src/motion_rep.cpp src/motion_decode.cpp)
 add_library(kimodo::kimodo ALIAS kimodo)
 target_include_directories(kimodo PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")

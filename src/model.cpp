@@ -332,11 +332,15 @@ std::expected<motion_data, std::string> model::generate_text_sequence(
     const size_t motion_dim=impl_->skeleton->motion_dim(), body_dim=impl_->skeleton->body_dim();
     const auto frames=static_cast<unsigned>(joined->size()/motion_dim);
     auto normalized=*joined;
-    for (size_t row=0; row<frames; ++row) {
-        auto *value=normalized.data()+row*motion_dim;
-        for (size_t d=0; d<5; ++d) value[d]=(value[d]-(*gm)[d])/std::sqrt((*gs)[d]*(*gs)[d]+1.e-5F);
-        for (size_t d=0; d<body_dim; ++d) value[5+d]=(value[5+d]-(*bm)[d])/std::sqrt((*bs)[d]*(*bs)[d]+1.e-5F);
-    }
+    std::vector<float> mean(motion_dim), stddev(motion_dim);
+    std::copy_n(gm->begin(), 5, mean.begin());
+    std::copy_n(gs->begin(), 5, stddev.begin());
+    std::copy_n(bm->begin(), body_dim, mean.begin() + 5);
+    std::copy_n(bs->begin(), body_dim, stddev.begin() + 5);
+    if (auto applied = detail::normalize_features_in_place(
+            normalized, frames, mean, stddev, impl_->info.normalization_epsilon);
+        !applied)
+        return std::unexpected(applied.error());
     auto decoded=detail::decode_motion(normalized,frames,*impl_->skeleton,*gm,*gs,*bm,*bs);
     if (!decoded) return std::unexpected(decoded.error());
     motion_data result; result.frames=frames; result.joints=static_cast<unsigned>(impl_->skeleton->joints());
@@ -526,8 +530,10 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
         return std::unexpected("sequence requires 1..16 prompt segments");
     if (embeddings.size() != segment_frames.size())
         return std::unexpected("expected one embedding per sequence segment");
-    if (transition_frames == 0 || transition_frames > 60)
-        return std::unexpected("num_transition_frames must be in 1..60");
+    if ((segment_frames.size() > 1 && transition_frames == 0) || transition_frames > 60)
+        return std::unexpected(segment_frames.size() > 1
+                                   ? "num_transition_frames must be in 1..60"
+                                   : "num_transition_frames must be in 0..60");
     if (options.num_samples == 0 || options.num_samples > 256)
         return std::unexpected("num_samples must be in 1..256");
     if (options.diffusion_steps == 0 || options.diffusion_steps > 1000)
@@ -547,8 +553,8 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
     unsigned total_frames = 0;
     for (std::size_t index = 0; index < segment_frames.size(); ++index) {
         const unsigned frames = segment_frames[index];
-        if (frames < 2 || frames > 300)
-            return std::unexpected("each sequence segment must have 2..300 frames");
+        if (frames < 2 || frames > 10000)
+            return std::unexpected("each sequence segment must have 2..10000 frames");
         if (index && transition_frames >= frames)
             return std::unexpected("num_transition_frames must be shorter than every "
                                    "following sequence segment");
@@ -680,8 +686,10 @@ std::expected<motion_features, std::string> model::generate_text_features_sequen
     const feature_options &options, std::string_view constraints_json) const {
     if (segments.empty() || segments.size() > 16)
         return std::unexpected("sequence requires 1..16 prompt segments");
-    if (transition_frames == 0 || transition_frames > 60)
-        return std::unexpected("num_transition_frames must be in 1..60");
+    if ((segments.size() > 1 && transition_frames == 0) || transition_frames > 60)
+        return std::unexpected(segments.size() > 1
+                                   ? "num_transition_frames must be in 1..60"
+                                   : "num_transition_frames must be in 0..60");
 #ifdef KIMODO_HAVE_GGML
     if (!impl_->text) return std::unexpected("model was loaded without a native text bundle");
     std::vector<std::array<float, embedding_width>> embeddings(segments.size());
@@ -690,8 +698,8 @@ std::expected<motion_features, std::string> model::generate_text_features_sequen
         const auto &segment = segments[index];
         if (segment.prompt.empty())
             return std::unexpected("each sequence segment must contain a prompt");
-        if (segment.frames < 2 || segment.frames > 300)
-            return std::unexpected("each sequence segment must have 2..300 frames");
+        if (segment.frames < 2 || segment.frames > 10000)
+            return std::unexpected("each sequence segment must have 2..10000 frames");
         if (index && transition_frames >= segment.frames)
             return std::unexpected("num_transition_frames must be shorter than every "
                                    "following sequence segment");

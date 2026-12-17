@@ -73,6 +73,12 @@ void test_normalization() {
     assert(!unnormalize_features(values, 2, mean3, std3, -1.f));
     const float bad_std[]{1.f, std::numeric_limits<float>::quiet_NaN(), 1.f};
     assert(!unnormalize_features(values, 2, mean3, bad_std));
+    // L-032: zero standard deviation is valid (sqrt(0^2 + eps) > 0); only
+    // non-finite statistics are rejected.
+    const float zero_std[]{1.f, 0.f, 2.f};
+    auto zero_std_values = unnormalize_features(values, 2, mean3, zero_std);
+    assert(zero_std_values && zero_std_values->size() == 6);
+    for (const float value : *zero_std_values) assert(std::isfinite(value));
 }
 
 void test_root_local_lengths() {
@@ -104,22 +110,46 @@ void test_root_local_lengths() {
         0x426b06e2u, 0x4010a3ffu, 0x413f0972u, 0x3ce14b55u,
         0xc2926b68u, 0x3fc147deu, 0x413f0954u, 0xbceb83cbu,
         0xc2926b68u, 0x3fc147deu, 0x413f0954u, 0xbceb83cbu,
-        0xc2926b68u, 0x3fc147deu, 0x413f0954u, 0xbd75c28cu,
-        0xc2926b68u, 0x3fc147deu, 0x413f0954u, 0xbd75c28cu};
+        0xbc23d6d4u, 0x3c23d6fdu, 0xbd75c14cu, 0xbd75c28cu,
+        0xbc23d6d4u, 0x3c23d6fdu, 0xbd75c14cu, 0xbd75c28cu,
+        0xbc23d6d4u, 0x3c23d6fdu, 0xbd75c14cu, 0xbd75c28cu};
+    // L-028: padded frames keep the upstream raw differences (the trailing
+    // zero-pad frame has zero velocity and each padded frame t uses
+    // positions[t+1] - positions[t]); the golden covers all 32 rows.
     for (std::size_t i = 0; i < 32; ++i) {
-        // Only valid frames are parity-relevant; the goldens cover all 32 rows
-        // but padded rows are checked with a wider tolerance because their
-        // velocity inputs are unspecified upstream (they are zeroed there).
-        const bool valid = (i / 4) < 4 || ((i / 4) >= 4 && (i / 4) % 4 < 2);
         const float expected = from_bits(expected_bits[i]);
         const float difference = std::abs((*local)[i] - expected);
-        if (valid) assert(difference <= 1e-5f * (1.f + std::abs(expected)));
+        if (difference > 1e-5f * (1.f + std::abs(expected)))
+            std::fprintf(stderr, "root local row %zu: got %.9g expected %.9g\n",
+                         i, static_cast<double>((*local)[i]), static_cast<double>(expected));
+        assert(difference <= 1e-5f * (1.f + std::abs(expected)));
     }
-    // A single-valid-frame sample is rejected (upstream last-valid velocity
-    // repeat needs two frames).
+    // L-029: a one-frame sample is valid upstream (compute_vel_xyz and
+    // compute_vel_angle replace frame 0 with zero velocity via velocity_prev).
     std::vector<float> short_mask{1.f, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f};
-    assert(!global_root_to_local_root(root, short_mask, 2, 4, global_mean, global_std,
-                                       local_mean, local_std));
+    auto short_local = global_root_to_local_root(root, short_mask, 2, 4, global_mean, global_std,
+                                                 local_mean, local_std);
+    assert(short_local && short_local->size() == 32);
+    {
+        const float local_epsilon = 1.e-5f;
+        const float local_scale[4] = {
+            std::sqrt(local_std[0] * local_std[0] + local_epsilon),
+            std::sqrt(local_std[1] * local_std[1] + local_epsilon),
+            std::sqrt(local_std[2] * local_std[2] + local_epsilon),
+            std::sqrt(local_std[3] * local_std[3] + local_epsilon),
+        };
+        const float y = root[4 * 5 + 1] * std::sqrt(global_std[1] * global_std[1] + local_epsilon) +
+                        global_mean[1];
+        const float expected_first[4] = {
+            (0.f - local_mean[0]) / local_scale[0],
+            (0.f - local_mean[1]) / local_scale[1],
+            (0.f - local_mean[2]) / local_scale[2],
+            (y - local_mean[3]) / local_scale[3],
+        };
+        for (std::size_t d = 0; d < 4; ++d)
+            assert(std::abs((*short_local)[4 * 4 + d] - expected_first[d]) <=
+                   1.e-5f * (1.f + std::abs(expected_first[d])));
+    }
 }
 
 void test_pad_mask_helpers() {
