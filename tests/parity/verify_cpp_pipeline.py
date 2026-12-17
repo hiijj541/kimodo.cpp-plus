@@ -969,10 +969,12 @@ _UPSTREAM_RESOLVE_CACHE: dict[str, Any] = {}
 
 
 def _load_real_upstream_resolve_cfg():
-    """Import the real upstream resolve_cfg_kwargs when ../upstream-src exists.
+    """Load the real upstream resolve_cfg_kwargs when ../upstream-src exists.
 
-    Clean checkouts do not ship that sibling directory, so the exact
-    transcription below remains the fallback reference.
+    Executing upstream generate.py directly imports the full training stack
+    (transformers/peft), which may be unavailable on a runtime-only host, so
+    the one pure function is compiled from its AST in an isolated namespace.
+    Clean checkouts without ../upstream-src use the exact transcription below.
     """
     if "loaded" in _UPSTREAM_RESOLVE_CACHE:
         return _UPSTREAM_RESOLVE_CACHE["value"]
@@ -981,22 +983,31 @@ def _load_real_upstream_resolve_cfg():
     path = sibling / "kimodo" / "scripts" / "generate.py"
     if path.is_file():
         try:
-            import importlib.util
-            import sys
-            pc.ensure_import_paths()
-            name = "_kimodo_upstream_generate_reference"
-            spec = importlib.util.spec_from_file_location(name, path)
-            if spec is not None and spec.loader is not None:
-                module = importlib.util.module_from_spec(spec)
-                sys.modules[name] = module
-                spec.loader.exec_module(module)
-                value = module.resolve_cfg_kwargs
+            import argparse
+            import ast
+            from typing import Any, Dict, Optional
+
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            function = next(
+                node
+                for node in tree.body
+                if isinstance(node, ast.FunctionDef) and node.name == "resolve_cfg_kwargs"
+            )
+            module = ast.Module(body=[function], type_ignores=[])
+            ast.fix_missing_locations(module)
+            namespace: dict[str, Any] = {
+                "argparse": argparse,
+                "Any": Any,
+                "Dict": Dict,
+                "Optional": Optional,
+            }
+            exec(compile(module, str(path), "exec"), namespace)
+            value = namespace["resolve_cfg_kwargs"]
         except Exception:  # noqa: BLE001 - optional external reference
             value = None
     _UPSTREAM_RESOLVE_CACHE["loaded"] = True
     _UPSTREAM_RESOLVE_CACHE["value"] = value
     return value
-
 
 def upstream_resolve_cfg(
     cfg_type: str | None, cfg_weight: Sequence[float] | None
