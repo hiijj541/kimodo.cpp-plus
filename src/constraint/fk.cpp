@@ -20,9 +20,13 @@ using joint_count_t = std::size_t;
 static constexpr std::size_t kRotationStride = 9;
 static constexpr std::size_t kPositionStride = 3;
 
-[[noreturn]] void throw_size_error(const char* function, const char* what, std::size_t expected, std::size_t actual) {
-    throw std::invalid_argument(std::string(function) + ": " + what + " expected " + std::to_string(expected) +
-                                " floats, got " + std::to_string(actual));
+[[noreturn]] void throw_rotation_size_error(const char* function, const char* what,
+                                            std::size_t rotation_stride, std::size_t actual) {
+    // L-011: report the actual [frames * J * 9] layout requirement (the old
+    // modulus-based "expected" value collapsed to 0 for short buffers).
+    throw std::invalid_argument(std::string(function) + ": " + what +
+                                " must be [frames * J * 9] (" + std::to_string(rotation_stride) +
+                                " floats per frame), got " + std::to_string(actual) + " floats");
 }
 
 // Heading helpers index posed joints through skeleton.hip_indices; reject
@@ -36,29 +40,31 @@ void validate_hip_indices(const skeleton_data& skeleton, const char* function) {
     }
 }
 
-// The upstream FK assumes a single root at joint 0 and a topologically ordered
-// hierarchy (kinematics.compute_idx_levels() iterates joints 1..J-1 and requires
-// the parent to have already been assigned a level). The generated data is
-// validated by the generator; this check protects the public API from malformed
-// hand-built skeleton_data.
-void validate_skeleton(const skeleton_data& skeleton) {
+// L-015: validate only the fields each entry point consumes, matching the
+// upstream access surface instead of forcing the full FK table validation on
+// inversion and heading helpers.
+void validate_parent_hierarchy(const skeleton_data& skeleton, const char* function) {
     const joint_count_t joints = skeleton.joints();
     if (joints == 0 || skeleton.parents.size() != joints) {
-        throw std::invalid_argument("forward_kinematics: malformed skeleton parents");
-    }
-    if (skeleton.neutral_joints.size() != joints * kPositionStride) {
-        throw std::invalid_argument("forward_kinematics: malformed skeleton neutral joints");
+        throw std::invalid_argument(std::string(function) + ": malformed skeleton parents");
     }
     if (skeleton.root_idx != 0 || skeleton.parents[0] != -1) {
-        throw std::invalid_argument("forward_kinematics: upstream FK requires the root to be joint 0");
+        throw std::invalid_argument(std::string(function) + ": requires the root to be joint 0");
     }
     for (joint_count_t joint = 1; joint < joints; ++joint) {
         const int parent = skeleton.parents[joint];
         if (parent < 0 || static_cast<joint_count_t>(parent) >= joint) {
-            throw std::invalid_argument("forward_kinematics: skeleton hierarchy is not topologically ordered");
+            throw std::invalid_argument(std::string(function) + ": skeleton hierarchy is not topologically ordered");
         }
     }
-    validate_hip_indices(skeleton, "forward_kinematics");
+}
+
+void validate_fk_skeleton(const skeleton_data& skeleton) {
+    validate_parent_hierarchy(skeleton, "forward_kinematics");
+    const joint_count_t joints = skeleton.joints();
+    if (skeleton.neutral_joints.size() != joints * kPositionStride) {
+        throw std::invalid_argument("forward_kinematics: malformed skeleton neutral joints");
+    }
 }
 
 // Per-skeleton scratch: the neutral joints (optionally recentered) and the
@@ -151,14 +157,13 @@ fk_output forward_kinematics(const skeleton_data& skeleton,
                              std::span<const float> local_joint_rots,
                              std::span<const float> root_positions,
                              fk_options options) {
-    validate_skeleton(skeleton);
+    validate_fk_skeleton(skeleton);
     const joint_count_t joints = skeleton.joints();
     const std::size_t rotation_stride = joints * kRotationStride;
     const std::size_t position_stride = joints * kPositionStride;
     if (rotation_stride == 0 || local_joint_rots.size() % rotation_stride != 0) {
-        throw_size_error("forward_kinematics", "local_joint_rots",
-                         local_joint_rots.size() - (local_joint_rots.size() % (rotation_stride == 0 ? 1 : rotation_stride)),
-                         local_joint_rots.size());
+        throw_rotation_size_error("forward_kinematics", "local_joint_rots", rotation_stride,
+                                  local_joint_rots.size());
     }
     const std::size_t frames = local_joint_rots.size() / rotation_stride;
     if (root_positions.size() != frames * kPositionStride) {
@@ -211,7 +216,7 @@ void forward_kinematics_frame(const skeleton_data& skeleton,
                               float* posed_joints_out,
                               float* posed_joints_norootpos_out,
                               fk_options options) {
-    validate_skeleton(skeleton);
+    validate_fk_skeleton(skeleton);
     const joint_count_t joints = skeleton.joints();
     if (local_joint_rots.size() != joints * kRotationStride) {
         throw std::invalid_argument("forward_kinematics_frame: local_joint_rots must be [J * 9]");
@@ -230,7 +235,7 @@ void forward_kinematics_frame(const skeleton_data& skeleton,
 void global_rots_to_local_rots(const skeleton_data& skeleton,
                                std::span<const float> global_joint_rots,
                                std::span<float> local_joint_rots_out) {
-    validate_skeleton(skeleton);
+    validate_parent_hierarchy(skeleton, "global_rots_to_local_rots");
     const joint_count_t joints = skeleton.joints();
     const std::size_t rotation_stride = joints * kRotationStride;
     if (global_joint_rots.size() % rotation_stride != 0 || local_joint_rots_out.size() != global_joint_rots.size()) {

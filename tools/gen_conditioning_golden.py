@@ -63,7 +63,7 @@ import _kimodo_upstream as kup  # noqa: E402
 
 import numpy as np  # noqa: E402
 
-DEFAULT_UPSTREAM = REPO_ROOT.parent / "upstream-src"
+DEFAULT_UPSTREAM = kup.DEFAULT_UPSTREAM
 DEFAULT_ASSETS = REPO_ROOT / "assets" / "skeletons"
 DEFAULT_DEMO = REPO_ROOT / "assets" / "demo" / "examples"
 DEFAULT_SKELETON_DATA = REPO_ROOT / "tools" / "skeleton_data.json"

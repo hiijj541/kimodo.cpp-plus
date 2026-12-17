@@ -320,7 +320,11 @@ def generate_cpp(skeletons: list, soma_conversion: dict, provenance: dict) -> st
     add("inline constexpr int soma77_joint_count = " + str(len(relaxed) // 9) + ";")
     add("")
     emit_int_array(lines, "std::array<int, " + str(len(slice_30_in_77)) + ">", "soma30_to_soma77_joint_slice", slice_30_in_77)
-    emit_float_array(lines, "std::array<float, " + str(len(relaxed)) + ">", "soma77_relaxed_hands_rest_pose_rots", relaxed, 9)
+    # The relaxed-hands table is already emitted once above as
+    # somaskel77_relaxed_hands_rest_pose_rots; alias it instead of duplicating
+    # the 693-float payload in the generated header (L-013).
+    add("inline constexpr const std::array<float, " + str(len(relaxed)) +
+        "> &soma77_relaxed_hands_rest_pose_rots = somaskel77_relaxed_hands_rest_pose_rots;")
     add("} // namespace kimodo::detail::gen")
     add("")
     add("#endif // KIMODO_CONSTRAINT_SKELETON_DATA_GEN_INC")
@@ -381,19 +385,7 @@ def build_json(skeletons: list, soma_conversion: dict, provenance: dict) -> dict
 
 
 def read_upstream_version(upstream_root: pathlib.Path) -> str:
-    pyproject = upstream_root / "pyproject.toml"
-    if pyproject.is_file():
-        try:
-            import tomllib
-
-            with open(pyproject, "rb") as handle:
-                data = tomllib.load(handle)
-            version = data.get("project", {}).get("version")
-            if version:
-                return str(version)
-        except Exception:
-            pass
-    return "unknown"
+    return upstream.read_upstream_version(upstream_root)
 
 
 def main(argv=None) -> int:
@@ -425,16 +417,10 @@ def main(argv=None) -> int:
                 }
     substitutions = []
     for substitution in build_info["substitutions"]:
-        asset_path = pathlib.Path(substitution["asset"])
-        fallback_path = pathlib.Path(substitution["fallback"])
-        try:
-            asset_rel = str(asset_path.relative_to(assets_root))
-        except ValueError:
-            asset_rel = asset_path.name
         substitutions.append(
             {
-                "asset": asset_rel,
-                "fallback": "tools/asset_fallbacks/" + fallback_path.name,
+                "asset": substitution["asset"],
+                "fallback": substitution["fallback"],
                 "fallback_sha256": substitution["fallback_sha256"],
             }
         )

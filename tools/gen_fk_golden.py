@@ -309,7 +309,7 @@ def main(argv=None) -> int:
     emit_math(writer, args.math_samples, MATH_SEED)
 
     provenance = {
-        "upstream_version": "1.0.0",
+        "upstream_version": upstream.read_upstream_version(upstream_root),
         "upstream_files": {},
         "assets_substitutions": build_info["substitutions"],
         "torch_version": torch.__version__,

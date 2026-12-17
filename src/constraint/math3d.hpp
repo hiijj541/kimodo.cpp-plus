@@ -170,7 +170,7 @@ struct mat3 {
     constexpr float kEps = 1e-6F;
     const float angle = norm(axis_angle);
     const float scale = angle + kEps;
-    const vec3 axis = axis_angle * (1.0F / scale);
+    const vec3 axis{axis_angle.x / scale, axis_angle.y / scale, axis_angle.z / scale};
 
     const float x = axis.x;
     const float y = axis.y;
@@ -215,9 +215,13 @@ struct mat3 {
     vec3 x_raw{cont6d[0], cont6d[1], cont6d[2]};
     const vec3 y_raw{cont6d[3], cont6d[4], cont6d[5]};
 
-    vec3 x = x_raw * (1.0F / norm(x_raw));
+    // Direct division matches upstream torch elementwise `x / torch.norm(x)`
+    // bit-for-bit; multiplying by a precomputed reciprocal rounds differently.
+    const float x_length = norm(x_raw);
+    vec3 x{x_raw.x / x_length, x_raw.y / x_length, x_raw.z / x_length};
     vec3 z = cross(x, y_raw);
-    z = z * (1.0F / norm(z));
+    const float z_length = norm(z);
+    z = vec3{z.x / z_length, z.y / z_length, z.z / z_length};
     const vec3 y = cross(z, x);
 
     mat3 rotation{};
@@ -270,8 +274,10 @@ struct mat3 {
 
     // q_abs = sqrt(max(0, .)) of the four diagonal combinations.
     auto sqrt_positive_part = [](float value) noexcept {
-        const float clamped = value > 0.0F ? value : 0.0F;
-        return std::sqrt(clamped);
+        // Upstream _sqrt_positive_part: torch.sqrt(x * (x > 0)).  The
+        // multiplication preserves NaN (NaN * 0 = NaN) instead of clamping
+        // NaN to zero and silently producing a finite quaternion.
+        return std::sqrt(value * (value > 0.0F ? 1.0F : 0.0F));
     };
     std::array<float, 4> q_abs{
         sqrt_positive_part(1.0F + m00 + m11 + m22),

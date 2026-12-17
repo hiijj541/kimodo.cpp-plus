@@ -97,6 +97,7 @@ static_assert(g1skel34_joint_count == 34);
 static_assert(somaskel30_joint_count == soma30_joint_count);
 static_assert(somaskel77_joint_count == soma77_joint_count);
 static_assert(gen::soma30_to_soma77_joint_slice.size() == soma30_joint_count);
+static_assert(gen::somaskel77_relaxed_hands_rest_pose_rots.size() == soma77_joint_count * 9);
 static_assert(gen::soma77_relaxed_hands_rest_pose_rots.size() == soma77_joint_count * 9);
 
 constexpr skeleton_data make_smplx22() {

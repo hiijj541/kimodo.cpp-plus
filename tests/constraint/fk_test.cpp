@@ -276,14 +276,22 @@ void check_invalid_inputs(test_reporter& reporter) {
         return;
     }
     bool threw = false;
+    std::string rotation_error;
     try {
         std::vector<float> local_rots(5, 0.0F);
         std::vector<float> roots(9, 0.0F);
         (void)forward_kinematics(*skeleton, local_rots, roots);
-    } catch (const std::invalid_argument&) {
+    } catch (const std::invalid_argument& error) {
         threw = true;
+        rotation_error = error.what();
     }
     reporter.check(threw, "forward_kinematics rejects malformed rotation buffer sizes");
+    // L-011: the diagnostic must state the real [frames * J * 9] layout
+    // requirement instead of a collapsed "expected 0 floats".
+    reporter.check(rotation_error.find("[frames * J * 9]") != std::string::npos &&
+                       rotation_error.find("floats per frame") != std::string::npos &&
+                       rotation_error.find("expected 0") == std::string::npos,
+                   "forward_kinematics size error reports [frames * J * 9] requirement");
 
     threw = false;
     try {
@@ -304,6 +312,39 @@ void check_invalid_inputs(test_reporter& reporter) {
         threw = true;
     }
     reporter.check(threw, "global_rots_to_local_rots rejects mismatched buffer sizes");
+
+    // L-015: inversion and heading helpers validate only the fields they read
+    // (parents for inversion, hip indices for heading), matching upstream
+    // instead of requiring the full FK neutral/hierarchy table.
+    {
+        skeleton_data relaxed = *skeleton;
+        relaxed.neutral_joints = {};
+        relaxed.hip_indices = {{1000, 1001}};
+        std::vector<float> global(static_cast<std::size_t>(skeleton->joints()) * 9, 0.0F);
+        for (std::size_t joint = 0; joint < static_cast<std::size_t>(skeleton->joints()); ++joint)
+            mat3::identity().store_row_major(global.data() + joint * 9);
+        std::vector<float> local(global.size(), 0.0F);
+        bool inverse_ok = true;
+        try {
+            global_rots_to_local_rots(relaxed, global, local);
+        } catch (const std::invalid_argument&) {
+            inverse_ok = false;
+        }
+        reporter.check(inverse_ok, "global_rots_to_local_rots ignores unused neutral/hip fields");
+    }
+    {
+        skeleton_data relaxed = *skeleton;
+        relaxed.parents = {};
+        relaxed.neutral_joints = {};
+        std::vector<float> posed(static_cast<std::size_t>(skeleton->joints()) * 3, 0.0F);
+        bool heading_ok = true;
+        try {
+            (void)compute_heading_angle(relaxed, posed);
+        } catch (const std::invalid_argument&) {
+            heading_ok = false;
+        }
+        reporter.check(heading_ok, "compute_heading_angle ignores unused parent/neutral fields");
+    }
 
     // M-02: malformed hip indices must be rejected by every heading entry point
     // before indexing the posed-joint buffer (previously an out-of-bounds read).

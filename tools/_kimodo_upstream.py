@@ -23,7 +23,16 @@ import tempfile
 import types
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-DEFAULT_UPSTREAM = REPO_ROOT.parent / "upstream-src"
+# The tracked vendored upstream subset under repo/python is self-contained, so
+# generators work from a clean checkout.  A sibling upstream-src snapshot is
+# still accepted as an explicit override (or fallback when python/ is absent).
+VENDORED_UPSTREAM = REPO_ROOT / "python"
+SIBLING_UPSTREAM = REPO_ROOT.parent / "upstream-src"
+DEFAULT_UPSTREAM = (
+    VENDORED_UPSTREAM
+    if (VENDORED_UPSTREAM / "kimodo" / "skeleton" / "definitions.py").is_file()
+    else SIBLING_UPSTREAM
+)
 DEFAULT_ASSETS = REPO_ROOT / "assets" / "skeletons"
 FALLBACK_DIR = pathlib.Path(__file__).resolve().parent / "asset_fallbacks"
 
@@ -68,16 +77,45 @@ def load_upstream_package(upstream_root: pathlib.Path | str | None = None) -> ty
     generators dependent only on the skeleton/geometry modules.
     """
     root = pathlib.Path(upstream_root or DEFAULT_UPSTREAM)
-    package_dir = root / "kimodo"
+    package_dir = (root / "kimodo").resolve()
     if not (package_dir / "skeleton" / "definitions.py").is_file():
         raise SystemExit(f"upstream kimodo package not found at {package_dir}")
     module = sys.modules.get("kimodo")
-    if module is None:
-        module = types.ModuleType("kimodo")
-        module.__path__ = [str(package_dir)]
-        module.__file__ = str(package_dir / "__init__.py")
-        sys.modules["kimodo"] = module
+    if module is not None:
+        # L-016: never silently reuse a different already-imported kimodo
+        # package (e.g. an installed release instead of the reference tree).
+        package_paths = getattr(module, "__path__", None)
+        if package_paths is None or all(
+            pathlib.Path(path).resolve() != package_dir for path in package_paths
+        ):
+            raise SystemExit(
+                f"kimodo module is already imported from {package_paths!r}, "
+                f"expected the reference package {str(package_dir)}"
+            )
+        return module
+    module = types.ModuleType("kimodo")
+    module.__path__ = [str(package_dir)]
+    module.__file__ = str(package_dir / "__init__.py")
+    sys.modules["kimodo"] = module
     return module
+
+
+def read_upstream_version(upstream_root: pathlib.Path | str | None = None) -> str:
+    """Read the kimodo package version from an upstream pyproject.toml."""
+    root = pathlib.Path(upstream_root or DEFAULT_UPSTREAM)
+    pyproject = root / "pyproject.toml"
+    if pyproject.is_file():
+        try:
+            import tomllib
+
+            with open(pyproject, "rb") as handle:
+                parsed = tomllib.load(handle)
+            version = parsed.get("project", {}).get("version")
+            if version:
+                return str(version)
+        except Exception:
+            pass
+    return "unknown"
 
 
 def prepare_assets(assets_root: pathlib.Path | str, workdir: pathlib.Path | str | None = None):
@@ -121,8 +159,8 @@ def prepare_assets(assets_root: pathlib.Path | str, workdir: pathlib.Path | str 
                 shutil.copyfile(fallback, target)
                 substitutions.append(
                     {
-                        "asset": str(source),
-                        "fallback": str(fallback),
+                        "asset": source.relative_to(assets_root).as_posix(),
+                        "fallback": "tools/asset_fallbacks/" + fallback.name,
                         "asset_sha256": sha256_file(source),
                         "fallback_sha256": sha256_file(fallback),
                         "bytes": fallback.stat().st_size,
