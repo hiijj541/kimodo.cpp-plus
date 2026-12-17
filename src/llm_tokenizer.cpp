@@ -3,6 +3,7 @@
 // 78ec4c378031811671d1c76a067acbee4f4c56ce as a reference.  No llama.cpp
 // source is copied here.
 #include "llm_tokenizer.hpp"
+#include "unicode_categories.hpp"
 
 #include <gguf.h>
 
@@ -12,7 +13,9 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace kimodo::detail {
 namespace {
@@ -25,18 +28,200 @@ std::string utf8(std::uint32_t codepoint) {
     else { result.push_back(static_cast<char>(0xe0 | (codepoint >> 12))); result.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f))); result.push_back(static_cast<char>(0x80 | (codepoint & 0x3f))); }
     return result;
 }
-bool ascii_alpha(unsigned char c) { return std::isalpha(c) != 0 || c >= 0x80; }
-bool ascii_digit(unsigned char c) { return c >= '0' && c <= '9'; }
-bool ascii_space(unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
-bool contraction(std::string_view text, size_t at, size_t &length) {
-    if (at >= text.size() || text[at] != '\'') return false;
-    const auto lower = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
-    const std::string_view rest = text.substr(at);
-    for (const std::string_view option : {"'re", "'ve", "'ll", "'s", "'t", "'m", "'d"}) {
-        if (rest.size() >= option.size() && std::equal(option.begin(), option.end(), rest.begin(), [&](char a, char b) { return a == lower(b); })) { length = option.size(); return true; }
+struct decoded_codepoint {
+    std::uint32_t codepoint = 0;
+    std::size_t length = 0;
+};
+
+decoded_codepoint decode_codepoint(std::string_view text, std::size_t position) noexcept {
+    const unsigned char first = static_cast<unsigned char>(text[position]);
+    if (first < 0x80) return {first, 1};
+    if (first < 0xe0) {
+        return {static_cast<std::uint32_t>((first & 0x1f) << 6) |
+                    (static_cast<unsigned char>(text[position + 1]) & 0x3f),
+                2};
     }
-    return false;
+    if (first < 0xf0) {
+        return {static_cast<std::uint32_t>((first & 0x0f) << 12) |
+                    (static_cast<std::uint32_t>(static_cast<unsigned char>(text[position + 1]) & 0x3f) << 6) |
+                    (static_cast<unsigned char>(text[position + 2]) & 0x3f),
+                3};
+    }
+    return {static_cast<std::uint32_t>((first & 0x07) << 18) |
+                (static_cast<std::uint32_t>(static_cast<unsigned char>(text[position + 1]) & 0x3f) << 12) |
+                (static_cast<std::uint32_t>(static_cast<unsigned char>(text[position + 2]) & 0x3f) << 6) |
+                (static_cast<unsigned char>(text[position + 3]) & 0x3f),
+            4};
 }
+
+char ascii_lower(char value) noexcept {
+    return value >= 'A' && value <= 'Z' ? static_cast<char>(value - 'A' + 'a') : value;
+}
+
+// Case-insensitive ASCII contraction prefix (regex (?i:'s|'t|'re|'ve|'m|'ll|'d)).
+std::size_t contraction_length(std::string_view text, std::size_t position) noexcept {
+    if (position >= text.size() || text[position] != '\'') return 0;
+    static constexpr std::string_view options[] = {"'s", "'t", "'re", "'ve", "'m", "'ll", "'d"};
+    for (const std::string_view option : options) {
+        if (position + option.size() > text.size()) continue;
+        bool matches = true;
+        for (std::size_t offset = 0; offset < option.size(); ++offset) {
+            if (ascii_lower(text[position + offset]) != option[offset]) {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return option.size();
+    }
+    return 0;
+}
+
+// Official Llama-3 pre-tokenization regex (tokenizer.json pre_tokenizer
+// Split behavior=Isolated), seven alternatives in order:
+//   (?i:'s|'t|'re|'ve|'m|'ll|'d)
+//   [^\r\n\p{L}\p{N}]?\p{L}+
+//   \p{N}{1,3}
+//    ?[^\s\p{L}\p{N}]+[\r\n]*
+//   \s*[\r\n]+
+//   \s+(?!\S)
+//   \s+
+// The last three implement the regex greedy/backtracking order: newline runs
+// include any leading whitespace through the rightmost CR/LF, \s+(?!\S) keeps
+// the final whitespace character when followed by non-whitespace, and the
+// final branch is the pure-whitespace fallback.
+std::vector<std::string_view> pretokenize(std::string_view text) {
+    std::vector<std::string_view> pieces;
+    std::size_t position = 0;
+    while (position < text.size()) {
+        const std::size_t contraction = contraction_length(text, position);
+        if (contraction != 0) {
+            pieces.push_back(text.substr(position, contraction));
+            position += contraction;
+            continue;
+        }
+        const decoded_codepoint first = decode_codepoint(text, position);
+
+        // Branch 2: optional non-CR/LF single code point before a letter run.
+        if (unicode::is_letter(first.codepoint)) {
+            std::size_t end = position + first.length;
+            while (end < text.size()) {
+                const decoded_codepoint next = decode_codepoint(text, end);
+                if (!unicode::is_letter(next.codepoint)) break;
+                end += next.length;
+            }
+            pieces.push_back(text.substr(position, end - position));
+            position = end;
+            continue;
+        }
+        if (first.codepoint != '\r' && first.codepoint != '\n' &&
+            !unicode::is_letter(first.codepoint) && !unicode::is_number(first.codepoint)) {
+            const std::size_t next_position = position + first.length;
+            if (next_position < text.size()) {
+                const decoded_codepoint next = decode_codepoint(text, next_position);
+                if (unicode::is_letter(next.codepoint)) {
+                    std::size_t end = next_position + next.length;
+                    while (end < text.size()) {
+                        const decoded_codepoint after = decode_codepoint(text, end);
+                        if (!unicode::is_letter(after.codepoint)) break;
+                        end += after.length;
+                    }
+                    pieces.push_back(text.substr(position, end - position));
+                    position = end;
+                    continue;
+                }
+            }
+        }
+
+        // Branch 3: numbers in runs of 1..3 code points.
+        if (unicode::is_number(first.codepoint)) {
+            std::size_t end = position + first.length;
+            unsigned count = 1;
+            while (count < 3 && end < text.size()) {
+                const decoded_codepoint next = decode_codepoint(text, end);
+                if (!unicode::is_number(next.codepoint)) break;
+                end += next.length;
+                ++count;
+            }
+            pieces.push_back(text.substr(position, end - position));
+            position = end;
+            continue;
+        }
+
+        // Branch 4: optional ASCII space + non-whitespace/non-letter/non-number
+        // run, followed by trailing CR/LF characters.
+        {
+            std::size_t cursor = position;
+            if (text[cursor] == ' ') ++cursor;
+            std::size_t end = cursor;
+            std::size_t punctuation_count = 0;
+            while (end < text.size()) {
+                const decoded_codepoint next = decode_codepoint(text, end);
+                if (unicode::is_whitespace(next.codepoint) || unicode::is_letter(next.codepoint) ||
+                    unicode::is_number(next.codepoint))
+                    break;
+                end += next.length;
+                ++punctuation_count;
+            }
+            if (punctuation_count != 0) {
+                while (end < text.size()) {
+                    const decoded_codepoint next = decode_codepoint(text, end);
+                    if (next.codepoint != '\r' && next.codepoint != '\n') break;
+                    end += next.length;
+                }
+                pieces.push_back(text.substr(position, end - position));
+                position = end;
+                continue;
+            }
+        }
+
+        // Branches 5-7 require a whitespace start.  Every code point at this
+        // point is whitespace because letters and numbers were handled above.
+        if (unicode::is_whitespace(first.codepoint)) {
+            std::size_t run_end = position;
+            std::size_t last_codepoint_start = position;
+            std::size_t last_newline_end = 0;
+            bool has_newline = false;
+            while (run_end < text.size()) {
+                const decoded_codepoint next = decode_codepoint(text, run_end);
+                if (!unicode::is_whitespace(next.codepoint)) break;
+                last_codepoint_start = run_end;
+                run_end += next.length;
+                if (next.codepoint == '\r' || next.codepoint == '\n') {
+                    has_newline = true;
+                    last_newline_end = run_end;
+                }
+            }
+            // Branch 5: \s*[\r\n]+ (greedy through the last CR/LF).
+            if (has_newline) {
+                pieces.push_back(text.substr(position, last_newline_end - position));
+                position = last_newline_end;
+                continue;
+            }
+            // Branch 6: \s+(?!\S) matches the whole run at end of input, or
+            // all but the final whitespace code point before non-whitespace.
+            if (run_end == text.size()) {
+                pieces.push_back(text.substr(position, run_end - position));
+                position = run_end;
+                continue;
+            }
+            if (last_codepoint_start > position) {
+                pieces.push_back(text.substr(position, last_codepoint_start - position));
+                position = last_codepoint_start;
+                continue;
+            }
+            // Branch 7: \s+ fallback (single whitespace before non-whitespace).
+            pieces.push_back(text.substr(position, run_end - position));
+            position = run_end;
+            continue;
+        }
+
+        // Defensive fallback: should be unreachable for valid UTF-8 input.
+        pieces.push_back(text.substr(position, first.length));
+        position += first.length;
+    }
+    return pieces;
+}
+
 bool valid_utf8(std::string_view text) {
     for (size_t i = 0; i < text.size();) {
         const unsigned char first = static_cast<unsigned char>(text[i]);
@@ -110,24 +295,12 @@ std::expected<std::unique_ptr<llm_tokenizer>, std::string> llm_tokenizer::load(s
 std::expected<std::vector<int>, std::string> llm_tokenizer::encode(std::string_view text) const {
     if (!impl_) return std::unexpected("invalid tokenizer");
     if (!valid_utf8(text)) return std::unexpected("prompt is not valid UTF-8");
-    std::vector<std::string> words;
-    for (size_t pos = 0; pos < text.size();) {
-        size_t size = 0;
-        if (contraction(text, pos, size)) { words.emplace_back(text.substr(pos, size)); pos += size; continue; }
-        const unsigned char first = static_cast<unsigned char>(text[pos]);
-        const bool prefixed_letter = !ascii_digit(first) && first != '\r' && first != '\n' && !ascii_alpha(first) && pos + 1 < text.size() && ascii_alpha(static_cast<unsigned char>(text[pos + 1]));
-        if (ascii_alpha(first) || prefixed_letter) { size = prefixed_letter ? 1 : 0; while (pos + size < text.size() && ascii_alpha(static_cast<unsigned char>(text[pos + size]))) ++size; words.emplace_back(text.substr(pos, size)); pos += size; continue; }
-        if (ascii_digit(first)) { while (size < 3 && pos + size < text.size() && ascii_digit(static_cast<unsigned char>(text[pos + size]))) ++size; words.emplace_back(text.substr(pos, size)); pos += size; continue; }
-        if (!ascii_space(first) || (pos + 1 < text.size() && !ascii_space(static_cast<unsigned char>(text[pos + 1])) && !ascii_alpha(static_cast<unsigned char>(text[pos + 1])) && !ascii_digit(static_cast<unsigned char>(text[pos + 1])))) {
-            size = first == ' ' ? 1 : 0; while (pos + size < text.size() && !ascii_space(static_cast<unsigned char>(text[pos + size])) && !ascii_alpha(static_cast<unsigned char>(text[pos + size])) && !ascii_digit(static_cast<unsigned char>(text[pos + size]))) ++size; words.emplace_back(text.substr(pos, size)); pos += size; continue;
-        }
-        while (pos + size < text.size() && ascii_space(static_cast<unsigned char>(text[pos + size]))) ++size;
-        words.emplace_back(text.substr(pos, size)); pos += size;
-    }
+    const std::vector<std::string_view> words = pretokenize(text);
     std::vector<int> result{impl_->bos};
-    for (const auto &word : words) {
+    for (const std::string_view word : words) {
         std::vector<std::string> symbols;
-        for (unsigned char byte : word) symbols.push_back(impl_->byte_encode[byte]);
+        symbols.reserve(word.size());
+        for (const unsigned char byte : word) symbols.push_back(impl_->byte_encode[byte]);
         while (symbols.size() > 1) {
             int best_rank = std::numeric_limits<int>::max(); size_t best = symbols.size();
             for (size_t i = 0; i + 1 < symbols.size(); ++i) {

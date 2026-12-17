@@ -57,10 +57,37 @@ int main(int argc, char **argv) {
         {"caf\xc3\xa9 d\xc3\xa9j\xc3\xa0 vu", {128000, 936, 59958, 46939, 33614}},
         {"\xe4\xbd\xa0\xe5\xa5\xbd\xef\xbc\x8c\xe4\xb8\x96\xe7\x95\x8c", {128000, 57668, 53901, 3922, 102616}},
         {"\xf0\x9f\x99\x82 running\nfast", {128000, 9468, 19044, 4401, 198, 9533}},
+        // M-12: multi-whitespace, punctuation+newline, NBSP, tabs, leading/
+        // trailing whitespace and case-insensitive contraction cases.  The
+        // expected IDs were produced by the independent Hugging Face
+        // tokenizers implementation configured with the official Llama-3
+        // Split regex (the tokenizer.json pre_tokenizer pattern) over the
+        // exact BPE vocabulary and merges stored in tokenizer.gguf; no
+        // upstream input_ids.i64 capture was available on this host.
+        {"runs  fast", {128000, 54410, 220, 5043}},
+        {"!\nA", {128000, 4999, 32}},
+        {"a\xc2\xa0" "b", {128000, 64, 115648}},
+        {"caf\xc3\xa9\xc2\xa0x", {128000, 936, 59958, 4194, 87}},
+        {"  leading", {128000, 220, 6522}},
+        {"trailing  ", {128000, 376, 14612, 256}},
+        {"a\t\tb", {128000, 64, 197, 2282}},
+        {"a   b", {128000, 64, 256, 293}},
+        {"'s 'RE 'll 'x", {128000, 596, 364, 793, 364, 657, 364, 87}},
+        {"1234567", {128000, 4513, 10961, 22}},
+        {"\n \n x", {128000, 27907, 865}},
+        {"multiple    spaces and\n\nnewlines", {128000, 36773, 262, 12908, 323, 271, 943, 8128}},
+        {"EVEN  MORE  SPACE", {128000, 36, 42122, 220, 18954, 220, 53160}},
     };
     for (const auto &[text, reference] : cases) {
         auto actual = (*tokenizer)->encode(text);
-        if (!actual || *actual != reference) { std::fprintf(stderr, "UTF-8 tokenizer mismatch for %s\n", text); return 1; }
+        if (!actual || *actual != reference) {
+            std::fprintf(stderr, "UTF-8 tokenizer mismatch for %s\n  got:", text);
+            if (actual) for (int id : *actual) std::fprintf(stderr, " %d", id);
+            std::fprintf(stderr, "\n  expected:");
+            for (int id : reference) std::fprintf(stderr, " %d", id);
+            std::fprintf(stderr, "\n");
+            return 1;
+        }
     }
     if ((*tokenizer)->encode("\xc3").has_value()) { std::fprintf(stderr, "malformed UTF-8 was accepted\n"); return 1; }
     std::printf("tokenizer matched prompt and %zu UTF-8 upstream cases\n", std::size(cases)); return 0;
