@@ -2174,20 +2174,30 @@ document wins (it is based on reading the actual code and on measurements).
 
 # 13. Risks, open questions, and assumptions to verify with real weights
 
-1. GGUF metadata: stats.global_root/body/local_root and kimodo.skeleton /
-   motion_dim / body_dim are assumed present with the expected names (the
-   existing baseline reads them; handover 5.4 says so). Verify on the first real
-   GGUF (T1) and fail loudly if missing.
+1. GGUF metadata: stats.global_root/local_root/body and kimodo.skeleton /
+   motion_dim / body_dim, all hardcoded constant keys (hidden_size, layers,
+   heads, feed_forward_size, num_text_tokens, base_diffusion_steps,
+   global_root_dim, local_root_dim, format_version, text_embedding_width) and
+   the complete 414-tensor shape whitelist are validated at load time; missing
+   or mismatched keys/shapes are rejected with a structured error instead of a
+   later GGML matmul assertion. `scripts/convert_motion_to_gguf.py` writes the
+   structural switches `kimodo.activation`, `kimodo.norm_order`,
+   `kimodo.motion_mask_mode` and `kimodo.use_text_mask` (derived from
+   config.yaml; defaults gelu/post/concat/false match the released configs).
+   Legacy GGUFs without those structural keys keep loading with a warning and
+   the legacy defaults; an explicitly unsupported value is rejected.
 
 2. Model config constants not visible in the upstream source tree: num_base_steps
    (assumed 1000), llm_shape (assumed [50,4096]; text token count 50),
    use_text_mask, input_first_heading_angle (assumed True), cfg_type default
-   (assumed separated), motion_mask_mode (assumed concat). The reference
-   harness (reference/dump_*.py) and the GGUF conversion path must be treated as
-   the source of truth; exports from safetensors may need to record these in
-   GGUF metadata. If input_first_heading_angle were False, the existing C++
-   graph (which always adds the heading token) would not match - add a hard
-   metadata/checksum check in T8.
+   (assumed separated), motion_mask_mode (assumed concat). The converter now
+   records activation/norm_order/motion_mask_mode/use_text_mask in GGUF
+   metadata. The runtime supports only the released values and rejects
+   `use_text_mask=true` at load time (the C++ graph has no text-key mask
+   path); the converter records the switch without silently enabling it. If
+   input_first_heading_angle were False, the existing C++ graph (which always
+   adds the heading token) would not match - add a hard metadata/checksum check
+   in T8.
 
 3. fps = 30 for all released checkpoints (docs plus demo durations: 5 s = 150
    frames; constraints frame indices up to 300 for a 10 s clip). If GGUF lacks

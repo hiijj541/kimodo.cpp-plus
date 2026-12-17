@@ -217,6 +217,84 @@ int main() {
         assert((*loaded)->info().normalization_epsilon == 1.e-5f);
         std::filesystem::remove(path);
     }
+    // 6. M-05/M-06 structural contract: the converter-recorded switches are
+    // validated; an unsupported value or use_text_mask=true is rejected.
+    {
+        auto metadata = kimodo_test::metadata_defaults();
+        metadata.activation = "relu";
+        const auto path = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-gguf-metadata-test-activation.gguf", metadata);
+        auto loaded = kimodo::model::load(path.string());
+        assert(!loaded);
+        assert(loaded.error().find("kimodo.activation") != std::string::npos);
+        std::filesystem::remove(path);
+    }
+    {
+        auto metadata = kimodo_test::metadata_defaults();
+        metadata.norm_order = "pre";
+        const auto path = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-gguf-metadata-test-norm-order.gguf", metadata);
+        auto loaded = kimodo::model::load(path.string());
+        assert(!loaded);
+        assert(loaded.error().find("kimodo.norm_order") != std::string::npos);
+        std::filesystem::remove(path);
+    }
+    {
+        auto metadata = kimodo_test::metadata_defaults();
+        metadata.motion_mask_mode = "split";
+        const auto path = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-gguf-metadata-test-mask-mode.gguf", metadata);
+        auto loaded = kimodo::model::load(path.string());
+        assert(!loaded);
+        assert(loaded.error().find("kimodo.motion_mask_mode") != std::string::npos);
+        std::filesystem::remove(path);
+    }
+    {
+        auto metadata = kimodo_test::metadata_defaults();
+        metadata.use_text_mask = true;
+        const auto path = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-gguf-metadata-test-text-mask.gguf", metadata);
+        auto loaded = kimodo::model::load(path.string());
+        assert(!loaded);
+        assert(loaded.error().find("kimodo.use_text_mask") != std::string::npos);
+        std::filesystem::remove(path);
+    }
+    // Legacy GGUFs without the structural keys keep loading (warning only),
+    // preserving compatibility with the existing released model conversions.
+    {
+        auto metadata = kimodo_test::metadata_defaults();
+        metadata.include_structural_metadata = false;
+        const auto path = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-gguf-metadata-test-legacy-structure.gguf", metadata);
+        auto loaded = kimodo::model::load(path.string());
+        assert(loaded);
+        assert((*loaded)->info().skeleton == "smplx22");
+        std::filesystem::remove(path);
+    }
+    // 7. Missing required constant keys and tensor shape mismatches are
+    // rejected by validate_motion_gguf before any weight allocation.
+    {
+        auto metadata = kimodo_test::metadata_defaults();
+        metadata.omit_uint_key = "kimodo.hidden_size";
+        const auto path = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-gguf-metadata-test-missing-key.gguf", metadata);
+        auto loaded = kimodo::model::load(path.string());
+        assert(!loaded);
+        assert(loaded.error().find("kimodo.hidden_size") != std::string::npos);
+        std::filesystem::remove(path);
+    }
+    {
+        auto metadata = kimodo_test::metadata_defaults();
+        metadata.override_tensor_name = "root_model.input_linear.weight";
+        metadata.override_tensor_dims = {123, 456};
+        const auto path = kimodo_test::write_synthetic_motion_gguf(
+            "kimodo-gguf-metadata-test-shape.gguf", metadata);
+        auto loaded = kimodo::model::load(path.string());
+        assert(!loaded);
+        assert(loaded.error().find("root_model.input_linear.weight") != std::string::npos);
+        assert(loaded.error().find("shape") != std::string::npos);
+        std::filesystem::remove(path);
+    }
     std::printf("gguf metadata tests passed\n");
     return 0;
 }

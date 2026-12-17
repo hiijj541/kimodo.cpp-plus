@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <cstddef>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -16,21 +17,61 @@ namespace kimodo::detail {
     std::string escaped;
     escaped.reserve(text.size() + 2);
     char buffer[8];
-    for (const unsigned char character : text) {
-        switch (character) {
-            case '"': escaped += "\\\""; break;
-            case '\\': escaped += "\\\\"; break;
-            case '\n': escaped += "\\n"; break;
-            case '\r': escaped += "\\r"; break;
-            case '\t': escaped += "\\t"; break;
-            default:
-                if (character < 0x20) {
-                    std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(character));
-                    escaped += buffer;
-                } else {
-                    escaped.push_back(static_cast<char>(character));
+    const auto append_scalar = [&](std::size_t index, unsigned length) {
+        for (std::size_t offset = 0; offset < length; ++offset)
+            escaped.push_back(text[index + offset]);
+    };
+    for (std::size_t index = 0; index < text.size();) {
+        const unsigned char character = static_cast<unsigned char>(text[index]);
+        if (character < 0x80) {
+            switch (character) {
+                case '"': escaped += "\\\""; break;
+                case '\\': escaped += "\\\\"; break;
+                case '\n': escaped += "\\n"; break;
+                case '\r': escaped += "\\r"; break;
+                case '\t': escaped += "\\t"; break;
+                default:
+                    if (character < 0x20) {
+                        std::snprintf(buffer, sizeof(buffer), "\\u%04x", static_cast<unsigned>(character));
+                        escaped += buffer;
+                    } else {
+                        escaped.push_back(static_cast<char>(character));
+                    }
+                    break;
+            }
+            ++index;
+            continue;
+        }
+        // Validate one UTF-8 sequence.  Invalid bytes would produce a JSON
+        // string that is not valid UTF-8; substitute U+FFFD instead so
+        // meta.json stays parseable for arbitrary prompt/path bytes.
+        unsigned length = 0;
+        if (character >= 0xc2 && character <= 0xdf) length = 2;
+        else if (character >= 0xe0 && character <= 0xef) length = 3;
+        else if (character >= 0xf0 && character <= 0xf4) length = 4;
+        bool valid = length != 0 && index + length <= text.size();
+        if (valid) {
+            for (unsigned offset = 1; offset < length; ++offset) {
+                if ((static_cast<unsigned char>(text[index + offset]) & 0xc0) != 0x80) {
+                    valid = false;
+                    break;
                 }
-                break;
+            }
+        }
+        if (valid) {
+            const unsigned char second = static_cast<unsigned char>(text[index + 1]);
+            if ((character == 0xe0 && second < 0xa0) ||
+                (character == 0xed && second >= 0xa0) ||
+                (character == 0xf0 && second < 0x90) ||
+                (character == 0xf4 && second >= 0x90))
+                valid = false;
+        }
+        if (valid) {
+            append_scalar(index, length);
+            index += length;
+        } else {
+            escaped += "\\ufffd";
+            ++index;
         }
     }
     return escaped;

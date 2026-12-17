@@ -171,6 +171,38 @@ int main() {
         }
     }
 
+    // M-07: a condition built for the batch max_frames (frames recorded as
+    // {max_frames,...}) can be combined with per-sample generation lengths.
+    // Use a deliberately malformed initial_noise (checked after conditions)
+    // so the call fails on the noise shape rather than loading weights.
+    {
+        auto condition = model->build_constraint_condition(root2d_json, frames, 2);
+        assert(condition);
+        assert(condition->frames.size() == 2 && condition->frames[0] == frames &&
+               condition->frames[1] == frames);
+        const std::vector<std::array<float, kimodo::embedding_width>> two_embeddings(
+            2, std::array<float, kimodo::embedding_width>{});
+        kimodo::feature_options per_sample;
+        per_sample.frames_per_sample = {frames, 3};
+        per_sample.diffusion_steps = 1;
+        per_sample.initial_noise = {0.f};  // size mismatch caught after conditions
+        auto result = model->generate_embedding_features(two_embeddings, per_sample, &*condition);
+        assert(!result);
+        assert(result.error().find("condition frames") == std::string::npos);
+        assert(result.error().find("initial noise") != std::string::npos);
+        // An unrelated condition frame count is still rejected.
+        kimodo::motion_condition wrong_condition;
+        wrong_condition.frames = {frames, 3};
+        kimodo::feature_options uniform;
+        uniform.frames = frames;
+        uniform.num_samples = 2;
+        uniform.diffusion_steps = 1;
+        auto rejected = model->generate_embedding_features(
+            two_embeddings, uniform, &wrong_condition);
+        assert(!rejected);
+        assert(rejected.error().find("condition frames") != std::string::npos);
+    }
+
     // 4. Error handling: malformed documents and invalid frame counts fail
     // loudly instead of falling back to unconstrained generation.
     assert(!model->build_constraint_condition("not json", frames, 1));

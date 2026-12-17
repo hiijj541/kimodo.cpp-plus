@@ -45,7 +45,9 @@ using detail::json_escape;
 // Shortest JSON number that round-trips an F32 value; keeps a fractional form
 // so JSON readers keep it as a float.
 std::string json_number(float value) {
-    if (!std::isfinite(value)) return "0";
+    // Non-finite statistics have no JSON numeric literal; emit null instead
+    // of silently writing 0 (which would look like a valid zero statistic).
+    if (!std::isfinite(value)) return "null";
     char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%.9g", static_cast<double>(value));
     std::string text(buffer);
@@ -82,7 +84,8 @@ std::expected<model_info, std::string> read_model_info(const detail::gguf_file &
     const auto check_uint = [&](const char *key, std::uint64_t expected)
         -> std::expected<void, std::string> {
         const auto found = file.uints.find(key);
-        if (found == file.uints.end()) return {};
+        if (found == file.uints.end())
+            return std::unexpected("motion GGUF is missing " + std::string(key));
         if (found->second != expected)
             return std::unexpected("motion GGUF " + std::string(key) + "=" +
                                    std::to_string(found->second) +
@@ -407,7 +410,11 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
         }
         if (!condition->frames.empty())
             for (unsigned b = 0; b < num_samples; ++b)
-                if (condition->frames[b] != (*frames)[b])
+                // M-07: build_constraint_condition() builds one shared
+                // max_frames condition and records {max_frames,...}; a
+                // per-sample condition may instead record its valid length.
+                // Accept both, while still rejecting unrelated frame counts.
+                if (condition->frames[b] != max_frames && condition->frames[b] != (*frames)[b])
                     return std::unexpected("condition frames do not match the generation frames");
         if (!condition->first_heading.empty()) {
             if (options.has_first_heading_angle)
@@ -718,18 +725,19 @@ std::expected<motion_features, std::string> model::generate_text_features_sequen
 
 std::expected<motion_stats, std::string> model::motion_statistics() const {
 #ifdef KIMODO_HAVE_GGML
-    const std::lock_guard inference_lock(impl_->inference_mutex);
-    if (!impl_->weights) {
-        auto loaded = detail::ggml_motion_weights::load(impl_->motion_path);
-        if (!loaded) return std::unexpected(loaded.error());
-        impl_->weights = std::move(*loaded);
-    }
-    auto global_mean = impl_->weights->f32_values("stats.global_root.mean");
-    auto global_std = impl_->weights->f32_values("stats.global_root.std");
-    auto local_mean = impl_->weights->f32_values("stats.local_root.mean");
-    auto local_std = impl_->weights->f32_values("stats.local_root.std");
-    auto body_mean = impl_->weights->f32_values("stats.body.mean");
-    auto body_std = impl_->weights->f32_values("stats.body.std");
+    // Read the six small statistics tensors directly from the validated GGUF
+    // header directory instead of forcing the full multi-hundred-MB weight
+    // set to load (metadata/conditioning callers only need these tensors).
+    const auto read_stat = [&](const char *name)
+        -> std::expected<std::vector<float>, std::string> {
+        return detail::read_gguf_f32_tensor(impl_->motion_path, impl_->motion, name);
+    };
+    auto global_mean = read_stat("stats.global_root.mean");
+    auto global_std = read_stat("stats.global_root.std");
+    auto local_mean = read_stat("stats.local_root.mean");
+    auto local_std = read_stat("stats.local_root.std");
+    auto body_mean = read_stat("stats.body.mean");
+    auto body_std = read_stat("stats.body.std");
     if (!global_mean) return std::unexpected(global_mean.error());
     if (!global_std) return std::unexpected(global_std.error());
     if (!local_mean) return std::unexpected(local_mean.error());

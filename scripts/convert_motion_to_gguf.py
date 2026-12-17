@@ -167,6 +167,67 @@ def metadata_uint32(key: str, value: int) -> bytes:
 def metadata_float32(key: str, value: float) -> bytes:
     return string(key) + struct.pack("<I", TYPE_FLOAT32) + struct.pack("<f", value)
 
+def metadata_bool(key: str, value: bool) -> bytes:
+    return string(key) + struct.pack("<I", 7) + struct.pack("<?", bool(value))
+
+CONFIG_SWITCH_KEYS = (
+    "activation",
+    "norm_first",
+    "norm_order",
+    "motion_mask_mode",
+    "use_text_mask",
+)
+
+def parse_config_bool(value: str, key: str) -> bool:
+    lowered = value.lower()
+    if lowered in ("true", "yes", "1"):
+        return True
+    if lowered in ("false", "no", "0"):
+        return False
+    raise SystemExit(f"config.yaml {key} must be a boolean, got {value!r}")
+
+def parse_config_switches(config: str) -> dict[str, str | bool]:
+    """Read the transformer structural switches from upstream config.yaml.
+
+    The converter stays dependency-free (no PyYAML import): only simple
+    top-level scalar assignments for the four relevant upstream keys are
+    parsed.  Missing keys keep the released-model defaults.
+    """
+    switches: dict[str, str | bool] = {
+        "activation": "gelu",
+        "norm_order": "post",
+        "motion_mask_mode": "concat",
+        "use_text_mask": False,
+    }
+    seen: dict[str, str] = {}
+    for line in config.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*?)\s*$", stripped)
+        if not match:
+            continue
+        key, raw_value = match.groups()
+        if key not in CONFIG_SWITCH_KEYS:
+            continue
+        value = raw_value.split(" #", 1)[0].strip().strip("'\"")
+        if key in seen and seen[key] != value:
+            raise SystemExit(f"config.yaml has conflicting {key} values: {seen[key]!r} vs {value!r}")
+        seen[key] = value
+        if key == "activation":
+            switches["activation"] = value
+        elif key == "motion_mask_mode":
+            switches["motion_mask_mode"] = value
+        elif key == "norm_order":
+            if value not in ("pre", "post"):
+                raise SystemExit(f"config.yaml norm_order must be pre or post, got {value!r}")
+            switches["norm_order"] = value
+        elif key == "norm_first":
+            switches["norm_order"] = "pre" if parse_config_bool(value, key) else "post"
+        elif key == "use_text_mask":
+            switches["use_text_mask"] = parse_config_bool(value, key)
+    return switches
+
 def tensor_info(tensor: Tensor, offset: int) -> bytes:
     # GGML stores dim 0 as the contiguous dimension. PyTorch F32 storage is
     # row-major, so reverse dimensions without changing the underlying bytes.
@@ -212,6 +273,7 @@ def main() -> None:
     config = (root / "config.yaml").read_text(encoding="utf-8")
     if f"_target_: kimodo.skeleton.{skeleton_class}" not in config:
         raise SystemExit("config.yaml skeleton does not match REVISION model identity")
+    switches = parse_config_switches(config)
     motion_dim = 9 + 12 * joints
     body_dim = motion_dim - 5
     meta = [
@@ -240,6 +302,13 @@ def main() -> None:
         metadata_uint("kimodo.fps", 30),
         # kimodo.motion_rep.stats.Stats uses sqrt(std**2 + eps).
         metadata_float32("kimodo.normalization_epsilon", 1.0e-5),
+        # M-05/M-06 structural contract: record the transformer switches so a
+        # loader can reject unsupported configurations instead of silently
+        # hardcoding released-model assumptions.
+        metadata_string("kimodo.activation", str(switches["activation"])),
+        metadata_string("kimodo.norm_order", str(switches["norm_order"])),
+        metadata_string("kimodo.motion_mask_mode", str(switches["motion_mask_mode"])),
+        metadata_bool("kimodo.use_text_mask", bool(switches["use_text_mask"])),
     ]
     offsets, cursor = [], 0
     for tensor in tensors:

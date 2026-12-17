@@ -9,6 +9,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -167,6 +168,36 @@ void test_meta_json_multiprompt() {
     assert(!single_parsed.contains("num_transition_frames"));
 }
 
+void test_json_utf8_and_non_finite_stats() {
+    // L-034: invalid UTF-8 in prompt/meta strings must not be passed through
+    // as malformed JSON; each invalid byte becomes the U+FFFD replacement
+    // escape, while the document stays valid UTF-8 and parseable.
+    const auto features = make_features();
+    kimodo::motion_features_meta meta;
+    std::string invalid_prompt = "bad ";
+    invalid_prompt.push_back(static_cast<char>(0xff));
+    invalid_prompt += " and ";
+    invalid_prompt.push_back(static_cast<char>(0xc0));
+    invalid_prompt += " end";
+    meta.prompt = invalid_prompt;
+    const std::string escaped_text = kimodo::motion_features_meta_json(features, meta);
+    const auto escaped_parsed = nlohmann::json::parse(escaped_text);
+    const std::string decoded = escaped_parsed["prompt"].get<std::string>();
+    assert(decoded.find("\xEF\xBF\xBD") != std::string::npos);
+    assert(decoded.find("bad ") == 0);
+
+    // Non-finite statistics cannot be represented as JSON numbers; write
+    // null instead of silently turning NaN/Inf into 0.0.
+    kimodo::motion_stats stats = make_stats();
+    stats.global_root_std[0] = std::numeric_limits<float>::quiet_NaN();
+    stats.body_mean[1] = std::numeric_limits<float>::infinity();
+    const std::string stats_text = kimodo::motion_stats_json(stats);
+    const auto stats_parsed = nlohmann::json::parse(stats_text);
+    assert(stats_parsed["global_root"]["std"][0].is_null());
+    assert(stats_parsed["body"]["mean"][1].is_null());
+    assert(stats_parsed["global_root"]["mean"][0].get<float>() == 0.1f);
+}
+
 void test_feature_slicing() {
     const auto features = make_features();
     auto sample0 = kimodo::motion_features_sample(features, 0);
@@ -193,6 +224,7 @@ int main() {
     test_stats_json();
     test_meta_json();
     test_meta_json_multiprompt();
+    test_json_utf8_and_non_finite_stats();
     test_feature_slicing();
     std::printf("features/json tests passed\n");
     return 0;

@@ -196,7 +196,22 @@ void test_api_validation() {
     }
     {
         const unsigned frames[] = {10};
-        assert(!model.generate_embedding_features_sequence(one, frames, 0, options));
+        // L-058: a single-segment sequence ignores the transition length
+        // (upstream only validates it for following segments).  Verify the
+        // transition=0 request passes the sequence transition validation by
+        // pairing it with an invalid diffusion_steps value that fails next.
+        kimodo::feature_options invalid_steps = options;
+        invalid_steps.diffusion_steps = 0;
+        auto single_zero_transition =
+            model.generate_embedding_features_sequence(one, frames, 0, invalid_steps);
+        assert(!single_zero_transition);
+        assert(single_zero_transition.error().find("num_transition_frames") == std::string::npos);
+        assert(single_zero_transition.error().find("diffusion_steps") != std::string::npos);
+        const unsigned two_frames[] = {10, 20};
+        auto multi_zero_transition =
+            model.generate_embedding_features_sequence(two, two_frames, 0, options);
+        assert(!multi_zero_transition);
+        assert(multi_zero_transition.error().find("num_transition_frames") != std::string::npos);
         assert(!model.generate_embedding_features_sequence(one, frames, 61, options));
         kimodo::feature_options bad = options;
         bad.num_samples = 0;

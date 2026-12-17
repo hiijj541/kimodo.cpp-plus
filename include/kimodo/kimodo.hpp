@@ -85,9 +85,14 @@ struct motion_features {
 // continuation segments; the constraint JSON convenience APIs build it
 // internally from the model statistics.
 struct motion_condition {
-    std::vector<unsigned> frames;      // [num_samples] valid frames; empty => max_frames
-    std::vector<float> observed;       // [num_samples, frames, motion_dim]; empty => none
-    std::vector<float> mask;           // [num_samples, frames, motion_dim] 0/1
+    // [num_samples] condition row count per sample.  Empty means max_frames.
+    // build_constraint_condition() records {max_frames,...} (the batch extent);
+    // per-sample generation may also record each sample's resolved valid frame
+    // count.  generate_*_features accepts either form when the buffer holds
+    // max_frames rows per sample.
+    std::vector<unsigned> frames;
+    std::vector<float> observed;       // [num_samples, max_frames, motion_dim]; empty => none
+    std::vector<float> mask;           // [num_samples, max_frames, motion_dim] 0/1
     std::vector<float> first_heading;  // [num_samples] radians; empty => options value
 };
 

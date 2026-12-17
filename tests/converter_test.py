@@ -63,6 +63,19 @@ class ConverterInputTest(unittest.TestCase):
         output.write_bytes(b"\x93NUMPY" + bytes((1, 0)) + struct.pack("<H", len(header)) + header + payload)
         return output
 
+    def test_config_structural_switches(self) -> None:
+        defaults = CONVERTER.parse_config_switches("_target_: kimodo.model.Kimodo\n")
+        self.assertEqual(defaults["activation"], "gelu")
+        self.assertEqual(defaults["norm_order"], "post")
+        self.assertEqual(defaults["motion_mask_mode"], "concat")
+        self.assertIs(defaults["use_text_mask"], False)
+        parsed = CONVERTER.parse_config_switches(
+            "activation: gelu\nnorm_first: true\nmotion_mask_mode: concat\n"
+            "use_text_mask: true\n"
+        )
+        self.assertEqual(parsed["norm_order"], "pre")
+        self.assertIs(parsed["use_text_mask"], True)
+
     def test_npy_payload_and_layout_are_checked(self) -> None:
         valid = self.write_npy("{'descr': '<f4', 'fortran_order': False, 'shape': (2,), }", b"\0" * 8)
         self.assertEqual(CONVERTER.read_npy(valid, "stats.test").size, 8)
