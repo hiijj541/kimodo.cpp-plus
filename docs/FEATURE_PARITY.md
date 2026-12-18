@@ -43,7 +43,7 @@ Verification conventions:
 | Text and prompt conditioning | 8 | 3 | 3 | 1 | 0 | 1 | 0 |
 | Generation parameters and batching | 12 | 7 | 2 | 2 | 1 | 0 | 0 |
 | generate CLI parameters | 15 | 14 | 0 | 0 | 1 | 0 | 0 |
-| Constraints (core plus feature) | 23 | 18 | 1 | 2 | 1 | 1 | 0 |
+| Constraints (core plus feature) | 23 | 17 | 1 | 2 | 2 | 1 | 0 |
 | Skeletons and kinematics | 12 | 5 | 3 | 4 | 0 | 0 | 0 |
 | Motion representation | 12 | 0 | 9 | 2 | 0 | 1 | 0 |
 | Diffusion / denoiser / CFG | 13 | 4 | 0 | 8 | 1 | 0 | 0 |
@@ -51,7 +51,7 @@ Verification conventions:
 | Post-processing | 10 | 1 | 8 | 0 | 1 | 0 | 0 |
 | Exports and conversion | 15 | 0 | 12 | 1 | 0 | 1 | 1 |
 | Tooling / utilities / assets | 14 | 0 | 2 | 3 | 1 | 8 | 0 |
-| **Total** | **140** | **55** | **41** | **25** | **6** | **12** | **1** |
+| **Total** | **140** | **54** | **41** | **25** | **7** | **12** | **1** |
 
 Reading the counts: the only intentional gaps are upstream features that are
 demo/UI/metrics/training-only (`N/A`), the `PARTIAL` runtime areas documented in §15
@@ -59,7 +59,10 @@ demo/UI/metrics/training-only (`N/A`), the `PARTIAL` runtime areas documented in
 reconstruction K17, exact `use_text_mask` handling D11, and two CLI/helper parameter
 rows), and the `RETAINED` rows inherited from kimodo.cpp. All 23 constraint rows
 (K1–K23), all conditioning/sampling/CFG rows (D/F), and all post-processing/export
-rows are implemented or ported with named tests. Multi-prompt with user constraints is
+rows carry named tests. The 23 constraint rows break down as 17 implemented, 1
+ported (K18), 2 retained baseline (K22, K23), 2 partial by design (K15
+shared-batch-only batched conditioning, K17 transition reconstruction) and 1 N/A
+(K19). Multi-prompt with user constraints is
 implemented in C++ since T8b (rows T5/F3/G8 updated).
 
 ---
@@ -139,7 +142,7 @@ kimodo/motion_rep/conditioning.py, kimodo/motion_rep/reps/kimodo_motionrep.py.
 | K13 | create_conditions (observed/mask [T,D]) | reps/kimodo_motionrep.py:267-327 | 5 feature blocks written in fixed order; normalize whole buffer | NO | IMPLEMENTED (C++, T5): conditioning.cpp create_conditions: 5 feature blocks in fixed order + whole-buffer normalization (never-written cells become normalize(0)). Tests: kimodo-constraint-conditioning-test + -golden-test; T9 30/30 conditioning cases PASS (max abs ~<=1e-6). |
 | K14 | create_conditions_from_constraints | reps/base.py:540-549 | build dicts then conditions | NO | IMPLEMENTED (C++): conditioning.cpp build_constraint_condition_detailed / build_constraint_condition (parse+resolve+create_conditions); wired via src/model.cpp:599. Tests: kimodo-integration-constraint-features-test, kimodo-integration-cli-constraint-test. |
 | K15 | batched wrapper (shared/per-sample) | reps/base.py:551-588 | T=max(lengths), repeat/stack | NO | PARTIAL (C++, T5): `create_conditions_batched_shared` + `build_constraint_condition_batched` implement the **shared** constraint-list batched form with per-sample lengths (T=max, repeat); CLI `--batch` uses it. The upstream per-sample **list-of-lists** constraint form is not implemented in C++ (documented; T11 review n4). Tests: kimodo-constraint-conditioning-test; T9 synthetic_batch_shared case PASS. |
-| K16 | crop_move (constraint cropping for segments) | constraints.py:123-137, 261-270, 429-445 | keep/rebased segment constraints | NO | IMPLEMENTED (library, C++, T5): constraints_json.cpp crop_move(start,end) exact port. Wired into `generate_embedding/text_features_sequence` (T8b): full-sequence constraints are cropped per segment with T=segment_frames. Tests: kimodo-constraint-json-test; kimodo-integration-multiprompt-e2e (real SOMA, constraints cropped per segment). |
+| K16 | crop_move (constraint cropping for segments) | constraints.py:123-137, 261-270, 429-445 | keep/rebased segment constraints | NO | IMPLEMENTED (library, C++, T5): constraints_json.cpp crop_move(start,end) exact port. Wired into `generate_embedding/text_features_sequence` (T8b): full-sequence constraints are cropped per segment with T=segment_frames. Tests: kimodo-constraint-json-test; kimodo-integration-multiprompt-e2e (real SOMA, constraints cropped per segment); T9 parity section 1b (120 crops vs upstream `<class>.crop_move` on all four skeletons + 4 cross-skeleton rejections). |
 | K17 | transition constraints from previous output | kimodo_model.py:187-243 | FullBody + EE built from inverse(previous tail) | PARTIAL: sequence.cpp prepare_sequence_transition reconstructs an equivalent feature-space condition (no constraint objects; differences documented) | PARTIAL (by design, T8b): the C++ multiprompt loop keeps the equivalent feature-space reconstruction (`prepare_sequence_transition`) instead of rebuilding upstream constraint objects; the resulting observed/mask/heading are fixture-verified (`kimodo-multiprompt-fixture-parity` when a fixture dir is supplied) and the stitched output is deterministic + seam-checked in `kimodo-integration-multiprompt-e2e`. |
 | K18 | constraints save/load round-trip | constraints.py:595-625; get_save_info | serialize constraints to JSON | NO | PORTED (Python): python/kimodo/constraints.py save_constraints_lst/get_save_info. Tests: python/tests/test_06_constraints.py (round-trip 3.4e-6). |
 | K19 | foot-contact constraints | docs key_concepts/constraints.md:30 | trained-for but NOT exposed in API/demo | NO | N/A: foot-contact constraints are trained-for but not exposed by the upstream API/demo; not implemented by design (same as upstream public surface). |
@@ -335,19 +338,23 @@ P2 — optional/non-runtime (inventory only):
   upstream stack and the independent numpy oracle `docs/ref_conditioning.py`;
   `tests/parity/compare.py` runs `kmd-constraint-dump` on every case and compares
   observed/mask/FK element-wise (observed/FK max_abs ≤ 1e-5, mask bit-identical,
-  CLI-vs-oracle ≤ 2e-5), recomputes the 19 committed T5 fixtures from scratch,
-  checks CLI error/edge paths against upstream behaviour, and
+  CLI-vs-oracle ≤ 2e-5), recomputes the 21 committed T5 fixtures from scratch,
+  checks CLI error/edge paths against upstream behaviour, compares 120
+  `crop_move` per-segment crops with upstream Python through a C++ library probe,
   `tests/parity/verify_pipeline.py` checks the Python pipeline end-to-end, and
   `tests/parity/verify_static_parity.py` + `verify_cpp_pipeline.py` cover the
-  phase-2 formulas and the real-GGUF feature pipeline. Final generated run:
-  **83/83 checks PASS with zero skips** (strict skip policy: a skipped section or
-  check now fails the harness unless `--allow-skips` is explicit; 30
-  conditioning cases: observed raw ≤ 4.77e-07,
-  normalized ≤ 8.64e-07, FK ≤ 6.26e-07, mask mismatch 0 everywhere; 19 T5 goldens
-  recomputed exactly; 30/30 CLI error/edge paths; Python pipeline 81/81;
-  phase-2 static 29/29 with the cosine schedule bit-identical to torch after the T8 hardening; real-GGUF
-  feature pipeline 71/71). Evidence: `tests/parity/REPORT.md` and
-  `tests/parity/out/results.json` (report is host-path-free).
+  phase-2 formulas and the real-GGUF feature pipeline. Latest run (2026-12-18,
+  issue #1 audit-fix tree, clean working tree): **86/86 top-level checks PASS with
+  zero skips** (1410 individual assertions; strict skip policy: a skipped section
+  or check fails the harness unless `--allow-skips` is explicit; 30 conditioning
+  cases: observed raw ≤ 4.77e-07, normalized ≤ 8.64e-07, FK ≤ 4.77e-07, mask
+  mismatch 0 everywhere; 21 T5 goldens recomputed exactly; 30/30 CLI error/edge
+  paths; Python pipeline 83 sub-checks; phase-2 static 31 sub-checks with the
+  cosine schedule bit-identical to torch; real-GGUF feature pipeline 85
+  sub-checks). Evidence: `tests/parity/REPORT.md` and the committed
+  `tests/parity/results.json` (both host-path-free; chain verified by
+  `tests/parity/check_report.py`). The harness covers the listed surfaces, not the
+  complete sampler against the upstream PyTorch denoiser.
 - Python stack evidence: `python/SMOKE_TEST.md` (encode→inverse 7.15e-7, FK
   1.07e-6, normalization 1.79e-7, all export round-trips, post-processing
   before/after constraint errors) and `python/tests/` (combined vendored + bridge
@@ -406,3 +413,4 @@ claims must be backed by a named test or a documented manual verification.
 | 2026-12-06 | T8 pre-release hardening (M2/m2/m4/m5/m6/m8/m9/m10/n2): C-API embedding batch replication + validation order + dedupe, denoiser GGML-context RAII, upstream-exact DDIM reciprocals and cosine schedule (PyTorch CPU double-accumulator cumprod; alpha_cumprod/prev **bit-identical** to torch on all five released schedules, parity static schedule max_abs 0.0 vs was 2.98e-07–4.77e-07), pad-mask shape validation, frame-accessor contract, shared `include/kimodo/cfg_type.h`. Golden `tests/integration/data/single_prompt_regression.f32` regenerated (sha256 `4acdbf8b…`; supersedes `b5b0a0d9…`); gated E2E Run E prints max_abs = 0 |
 | 2026-12-06 | T11 release validation on the frozen tree: clean Release + Debug builds; Release ctest **40/40** (125.7 s) and Debug **40/40** (assert build; only host-blocked `llm-text-session` fixture test excluded from both), parity harness **83/83**, Python **192 passed / 5 skipped** (75.9 s), no-GGML build **18/18**, real-model E2E E1–E5 re-measured, public-release hygiene (no internal paths/secrets/weights). Shipped as functional snapshot `006da64` + release-validation commit on `main` |
 | 2026-12-06 | Post-audit fixes (P-01…P-20): dry-run fixture preservation; constraint-API bounds/skeleton validation; frames/batch limits with structured errors; `-UNDEBUG` + SKIP-77 fixtures (tokenizer/sampler2 now registered); multi-prompt `--num_samples` forwarded; `--model-path` path-only resolution for G1/SMPL-X; C-API per-sample heading + `has_first_heading_angle`; per-key attention bias broadcast in-graph; upstream 8-key Kimodo NPZ; strict parity skip policy; distribution renamed `kimodo-plus` with wheel-bundled assets and regenerated 88-entry vendor manifest; ATTRIBUTIONS retained; docs re-aligned (SMOKE_TEST re-run: 199 passed / 5 skipped). Validation on the audit-fix tree: Release ctest **43/43**, parity **83/83 zero-skip**, Python **199/5**, no-GGML **18/18**; Debug re-run in the follow-up validation commit |
+| 2026-12-18 | Issue #1 audit follow-up (evidence chain): §0 counts corrected (constraints implemented 17 / partial 2; total implemented 54 / partial 7 — L-099); parity harness gained section 1b (`crop_move` library probe vs upstream Python, L-102), pinned upstream source fixtures (H-06, L-093), strict skip policy with an explicit external-weight SKIPPED section (H-05), bridge-import failure as a real failure (H-07), defined counting (M-25), committed `REPORT.md` + `results.json` with CLI/manifest sha256 and `check_report.py` (C-01, M-28); spec §9.4 note on the upstream zero-frame `write_frames` RuntimeError observed by the probe; validation numbers re-attributed to the trees they were measured on (H-04) |

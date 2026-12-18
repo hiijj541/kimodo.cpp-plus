@@ -10,6 +10,7 @@ negative paths introduced for the evidence-chain audit items:
   * M-24 empty T5 manifest and missing-model coverage guards
   * L-026 exact mask comparison (no booleanization)
   * H-06 T5 provenance without a sibling upstream checkout
+  * L-102 crop_move probe windows, zero-frame divergence and coverage guards
 """
 
 from __future__ import annotations
@@ -180,6 +181,102 @@ class VerifierFreshnessTests(unittest.TestCase):
                     False,
                 )
         self.assertEqual(section["status"], "FAIL")
+
+
+ZERO_FRAME_MESSAGE = (
+    "cannot reshape tensor of 0 elements into shape [0, -1] because the unspecified dimension "
+    "size -1 can be any value and is ambiguous"
+)
+
+
+class CropMoveProbeTests(unittest.TestCase):
+    """L-102: the crop_move probe driver and its documented zero-frame divergence."""
+
+    class FakeFrameIndices:
+        def __init__(self, frame_count):
+            self.frame_count = frame_count
+
+        def numel(self):
+            return self.frame_count
+
+    class FakeConstraint:
+        def __init__(self, frame_count):
+            self.frame_indices = CropMoveProbeTests.FakeFrameIndices(frame_count)
+
+    class FakeRepresentation:
+        def __init__(self, raise_for_zero_frame_entries, message=ZERO_FRAME_MESSAGE):
+            self.raise_for_zero_frame_entries = raise_for_zero_frame_entries
+            self.message = message
+            self.calls = []
+
+        def create_conditions_from_constraints(self, constraints, length, to_normalize, device):
+            self.calls.append([int(c.frame_indices.numel()) for c in constraints])
+            if self.raise_for_zero_frame_entries and any(int(c.frame_indices.numel()) == 0 for c in constraints):
+                raise RuntimeError(self.message)
+            return "observed", "mask"
+
+    def test_windows_are_deterministic_and_cut_the_case(self):
+        windows = compare.crop_move_windows(135)
+        self.assertEqual(
+            windows,
+            [("interior", 27, 108), ("head", 0, 67), ("tail", 67, 135), ("final_frame", 134, 135)],
+        )
+        self.assertEqual(
+            compare.crop_move_windows(4),
+            [("whole", 0, 4), ("head", 0, 2), ("tail", 2, 4), ("final_frame", 3, 4)],
+        )
+        for _label, start, end in compare.crop_move_windows(5):
+            self.assertGreaterEqual(start, 0)
+            self.assertLess(start, end)
+            self.assertLessEqual(end, 5)
+
+    def test_zero_frame_runtime_error_is_retried_without_the_empty_entries(self):
+        representation = self.FakeRepresentation(raise_for_zero_frame_entries=True)
+        constraints = [self.FakeConstraint(0), self.FakeConstraint(3)]
+        observed, mask, has_raised = compare._upstream_create_conditions(representation, constraints, 4, False)
+        self.assertTrue(has_raised)
+        self.assertEqual((observed, mask), ("observed", "mask"))
+        self.assertEqual(representation.calls, [[0, 3], [3]])
+
+    def test_unrelated_runtime_error_propagates(self):
+        representation = self.FakeRepresentation(raise_for_zero_frame_entries=True, message="device mismatch")
+        with self.assertRaises(RuntimeError):
+            compare._upstream_create_conditions(representation, [self.FakeConstraint(0)], 4, False)
+        self.assertEqual(representation.calls, [[0]])
+
+    def test_rejection_row_requires_structured_error(self):
+        probe_binary = PARITY_DIR / "crop_move_probe"  # never executed: run_command is mocked
+        case = {"name": "synthetic_case", "skeleton": "somaskel30", "dir": "cases/synthetic_case"}
+        expected_message = (
+            "crop_move: constraint was resolved against skeleton 'somaskel30', cannot crop it "
+            "for skeleton 'g1skel34'"
+        )
+
+        def rejected_run(command, timeout=0.0):
+            return subprocess.CompletedProcess(command, 3, stdout=expected_message + "\n", stderr="")
+
+        with mock.patch.object(compare.pc, "run_command", side_effect=rejected_run):
+            row = compare.measure_crop_move_rejection(probe_binary, case, "g1skel34", ("interior", 1, 4))
+        self.assertEqual(row["status"], "PASS", row["problems"])
+
+        def accepted_run(command, timeout=0.0):
+            return subprocess.CompletedProcess(command, 0, stdout="UNEXPECTED_OK\n", stderr="")
+
+        with mock.patch.object(compare.pc, "run_command", side_effect=accepted_run):
+            row = compare.measure_crop_move_rejection(probe_binary, case, "g1skel34", ("interior", 1, 4))
+        self.assertEqual(row["status"], "FAIL")
+        self.assertTrue(any("expected 3" in problem for problem in row["problems"]))
+
+    def test_coverage_guard_fails_when_a_skeleton_has_no_rejection(self):
+        case = {"name": "synthetic_case", "skeleton": "somaskel30", "dir": "cases/synthetic_case", "frames": 4}
+        with tempfile.TemporaryDirectory() as temporary_root, mock.patch.object(
+            compare, "compile_crop_move_probe", return_value={"returncode": 0, "binary": "/dev/null"}
+        ), mock.patch.object(compare, "measure_crop_move", return_value={"status": "PASS", "problems": []}), mock.patch.object(
+            compare, "measure_crop_move_rejection", return_value={"status": "PASS", "problems": []}
+        ):
+            section = compare.run_crop_move_section("unused", [case], Path(temporary_root))
+        self.assertEqual(section["status"], "FAIL")
+        self.assertTrue(any("no non-empty reference case for skeleton" in problem for problem in section["problems"]))
 
 
 class CppPipelineCoverageTests(unittest.TestCase):

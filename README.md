@@ -382,16 +382,17 @@ weights are **not** redistributed by this repository.
 
 **Release status.** The functional snapshot of kimodo.cpp-plus is on `main`
 (commit `006da64`, on top of kimodo.cpp `75ed52d`), followed by the
-release-validation commit containing this README and the final acceptance
-numbers. Validation on the audit-fix tree: clean Release build, C++ ctest
-**43/43 pass** (44 registered; only the host-blocked
-`kimodo-llm-text-session-cpu` fixture test excluded; see below), parity harness
-**83/83 checks with zero skips** (skips now fail the harness), Python suite
-**199 passed / 5 skipped**, no-GGML build **18/18** (the model-dependent C API
-test reports SKIP 77 there), and real-model end-to-end runs (text
-single/multi-prompt, embedding paths, SOMA/SMPL-X/G1 constraints + post-processing
-+ exports). The Debug assert build is re-run in the follow-up validation commit;
-see [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §3.2.
+release-validation commit and the post-audit fix commits. Evidence for the issue
+#1 audit-fix tree (2026-12-18, aarch64 CPU host): parity harness
+**86/86 top-level checks PASS, 0 failed, 0 skipped** (1410 individual assertions;
+report and public results committed, see below), `ctest -R 'constraint|integration'`
+**38 passed / 1 skipped** of 39 registered, no-GGML build ctest **20 passed / 1
+skipped** of 21 registered (the skips are weight-gated tests: SKIP 77 without the
+required model or fixture), and the Python suite **253 passed / 5 skipped**. Not
+re-run on that tree and therefore not claimed for it: the full weight-fixture
+Release matrix (**43/43** on the earlier audit-fix tree `a651fbb`), the Debug
+assert-build sweep and the real-model end-to-end runs, which stay measurements of
+the trees named in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §3, §6 and §13.
 
 Implemented and verified on this branch:
 
@@ -399,17 +400,19 @@ Implemented and verified on this branch:
   the 10 upstream demo constraint files + synthetic all-7-type cases, SOMA
   30↔77 conversion, duplicate-frame semantics, normalization: observed/mask
   compared element-wise against the vendored upstream stack and an independent
-  numpy oracle. The parity harness reports **83/83 checks PASS** (30
-  conditioning cases with observed raw ≤ 4.77e-07 and bit-identical masks,
-  forced T5-golden recomputation, CLI error/edge paths, Python pipeline,
-  phase-2 static parity and the real-GGUF feature pipeline). Harness:
-  [tests/parity/](tests/parity/) — generated evidence in
-  [tests/parity/REPORT.md](tests/parity/REPORT.md).
+  numpy oracle. The parity harness reports **86/86 top-level checks PASS** (30
+  conditioning cases with observed raw ≤ 4.77e-07 and bit-identical masks, 120
+  `crop_move` per-segment crops compared with upstream Python, forced T5-golden
+  recomputation, CLI error/edge paths, Python pipeline, phase-2 static parity
+  and the real-GGUF feature pipeline). It covers these surfaces only, not the
+  complete sampler against the upstream PyTorch model. Harness:
+  [tests/parity/](tests/parity/) — committed evidence in
+  [tests/parity/REPORT.md](tests/parity/REPORT.md) and
+  [tests/parity/results.json](tests/parity/results.json).
 - C++ unit/integration tests for the constraint module and the new sampler
-  features (`ctest -R 'constraint|integration'`: 28/28 pass on the verified
-  aarch64 host, including the T8b multi-prompt sequence/CLI tests, the
-  real-weight gated `kimodo-integration-multiprompt-e2e`, and the new
-  audit-regression tests).
+  features (`ctest -R 'constraint|integration'`: 38 passed / 1 skipped of 39
+  registered on the issue #1 audit-fix tree; the skip is the real-weight gated
+  `kimodo-integration-multiprompt-e2e`, which needs the fixture directory).
 - C++ → Python feature contract: a C++ `--constraints --condition-out` run
   produced conditioning buffers **bit-identical** to `kmd-constraint-dump`
   for the same input, and the Python bridge decoded/exported C++ features
@@ -423,9 +426,10 @@ Implemented and verified on this branch:
   prompt (text and embedding, with user constraints) also verified. Full numbers,
   commands and residuals: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 - Vendored Python stack + bridge suite (inverse / postprocess / 30→77 / all
-  exports / CLIs): **199 passed, 5 skipped** with
-  `python -m pytest python/tests -q` on the verified aarch64 host (the skips
-  are optional-dependency degradation cases, e.g. the extension-missing path).
+  exports / CLIs): **253 passed, 5 skipped** with
+  `python -m pytest python/tests -q` on the issue #1 audit-fix tree (the skips
+  are optional-dependency degradation cases and the opt-in real-binary /
+  real-weights modules when their environment variables are not set).
   Numeric evidence: [python/SMOKE_TEST.md](python/SMOKE_TEST.md); bridge test
   map: [python/README_BRIDGE.md](python/README_BRIDGE.md) §10.
 

@@ -12,8 +12,10 @@ SOMA 30 → 77 expansion, NPZ/BVH/CSV/MuJoCo/AMASS/SMPL-X export) is the
 upstream Python code vendored as-is.
 
 Status: **complete** — release-validated and pushed to `origin/main`: functional
-snapshot `006da64`, the release-validation commit, and the post-audit fix +
-re-validation commits (this docs revision).
+snapshot `006da64`, the release-validation commit, the post-audit fix commits, and
+the issue #1 audit-fix commits. Which validation result was measured on which tree
+is listed in docs/ACCEPTANCE.md §13.1; results that were never re-run are marked as
+such there instead of being announced.
 This file records the final architecture, the task board outcome (T1–T11),
 evidence pointers and the deviations from the original plan. Feature-level
 status is in [docs/FEATURE_PARITY.md](FEATURE_PARITY.md); user docs in
@@ -94,30 +96,38 @@ did not edit `src/`; no agent committed to git.
 
 Full evidence and commands: [docs/ACCEPTANCE.md](ACCEPTANCE.md).
 
-Release validation on the audit-fix tree: clean Release build (exit 0),
-`ctest -E 'llm-text-session'` **43/43 pass** (44 registered, only the
-host-blocked `kimodo-llm-text-session-cpu` excluded), `tests/parity/run_parity.sh`
+Release validation on the audit-fix tree `a651fbb` (before the issue #1 audit): clean
+Release build (exit 0), `ctest -E 'llm-text-session'` **43/43 pass** (44 registered,
+only the host-blocked `kimodo-llm-text-session-cpu` excluded), parity harness
 **83/83 with zero skips** (strict skip policy), `python -m pytest python/tests -q`
 **199 passed / 5 skipped** (99.1 s), no-GGML build **18/18** (skip-77 for the
-model-dependent C API test). The Debug assert build is re-run in the follow-up
-validation commit; see docs/ACCEPTANCE.md §3.2.
+model-dependent C API test). The Debug assert build was not re-run afterwards; see
+docs/ACCEPTANCE.md §3.2. Re-validation of the issue #1 audit-fix tree (2026-12-18):
+parity harness **86/86 top-level checks with zero skips** (committed report),
+`ctest -R 'constraint|integration'` **38 passed / 1 skipped** of 39, no-GGML ctest
+**20 passed / 1 skipped** of 21, Python **253 passed / 5 skipped** (91.3 s); the
+full weight-fixture matrix, the Debug sweep and the real-model end-to-end runs were
+not re-run on that tree (docs/ACCEPTANCE.md §13.1).
 
 Model-free / always runnable (on the aarch64 development host):
 
-- `ctest -R 'constraint|integration'`: **28/28 pass** (7 constraint-module tests +
-  21 sampler/CFG/padding/feature-contract/CLI/sequence tests, including the T8b
-  `kimodo-integration-sequence-test`, the six multi-prompt CLI argument tests,
-  the real-weight gated `kimodo-integration-multiprompt-e2e`, and the new
-  audit-fix CLI regression).
-- `tests/parity/run_parity.sh`: **83/83 checks PASS**, exit 0, zero skipped (strict
-  skip policy) — C++ vs vendored-
+- `ctest -R 'constraint|integration'`: **38 passed / 1 skipped** of 39 registered on
+  the issue #1 audit-fix tree (constraint-module tests plus the
+  sampler/CFG/padding/feature-contract/CLI/sequence tests, including the T8b
+  `kimodo-integration-sequence-test`, the multi-prompt CLI argument tests and the
+  audit regressions; the skip is the real-weight gated
+  `kimodo-integration-multiprompt-e2e`).
+- `tests/parity/run_parity.sh`: **86/86 top-level checks PASS**, exit 0, zero
+  skipped (strict skip policy; 1410 individual assertions) — C++ vs vendored-
   upstream + numpy-oracle conditioning parity over 30 cases (observed raw
-  ≤ 4.77e-07, normalized ≤ 8.64e-07, FK ≤ 6.26e-07, mask bit-identical), T5
-  golden recomputation (19/19 exact), CLI error/edge paths (30/30), Python
-  pipeline (81/81), phase-2 static parity (29/29: cosine schedule bit-identical
-  to torch on all released step counts, DDIM ≤ 1.49e-08, CFG construction exact)
-  and the real-GGUF feature pipeline (71/71). Report: `tests/parity/REPORT.md`.
-- `python -m pytest python/tests -q`: **199 passed, 5 skipped in 99.1 s**
+  ≤ 4.77e-07, normalized ≤ 8.64e-07, FK ≤ 4.77e-07, mask bit-identical), 120
+  `crop_move` per-segment crops against upstream Python, T5 golden recomputation
+  (21/21 exact), CLI error/edge paths (30/30), Python pipeline (83 sub-checks),
+  phase-2 static parity (31 sub-checks: cosine schedule bit-identical to torch on
+  all released step counts, DDIM ≤ 1.49e-08, CFG construction exact) and the
+  real-GGUF feature pipeline (85 sub-checks). Committed report:
+  `tests/parity/REPORT.md` + `tests/parity/results.json`.
+- `python -m pytest python/tests -q`: **253 passed, 5 skipped in 91.3 s**
   (vendored stack + bridge suite; the skips are documented optional-dependency
   cases; report in python/SMOKE_TEST.md, final run recorded in
   docs/ACCEPTANCE.md).

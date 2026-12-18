@@ -12,8 +12,11 @@ Runs four independent verification sections and writes tests/parity/REPORT.md:
        b) the independent numpy oracle (docs/ref_conditioning.py, second opinion).
      Tolerances: observed raw/normalized <= 1e-5, FK intermediates <= 1e-5,
      mask bit-identical.  The CLI meta.json contract and stats handling are
-     validated too.
-  2. T5 golden-fixture verification (19 committed cases): the T5 fixtures are
+     validated too.  Section 1b exercises the library-level crop_move() API
+     (multi-prompt per-segment cropping) with a C++ probe on every reference
+     case and compares the cropped condition buffers with upstream
+     <class>.crop_move + create_conditions_from_constraints.
+  2. T5 golden-fixture verification (21 committed cases): the T5 fixtures are
      recomputed by gen_reference.py --verify-t5 with the vendored stack + oracle
      (not by T5's own tests) and additionally evaluated with the real CLI and
      compared against the committed .f32 files.
@@ -39,6 +42,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -1111,6 +1115,326 @@ def _global_positions_guard_probe(cli: str, work_dir: Path) -> dict[str, Any]:
 
 
 # ===========================================================================
+# Section 1b: crop_move parity (library probe vs upstream Python, L-102).
+# ===========================================================================
+CROP_MOVE_REJECTION_PREFIX = "crop_move: constraint was resolved against skeleton"
+CROP_MOVE_SKELETON_ROTATION = ("smplx22", "somaskel30", "somaskel77", "g1skel34")
+CROP_MOVE_PROBE_NAME = "crop_move_probe.cpp"
+
+
+def crop_move_windows(total_frames: int) -> list[tuple[str, int, int]]:
+    """Deterministic crop windows [start, end) that cut through a case.
+
+    ``interior`` drops frames on both sides, ``head`` and ``tail`` keep one
+    boundary, and ``final_frame`` is a single-frame segment (the smallest
+    window the multi-prompt path can request).  Duplicate windows of very
+    short cases are dropped.
+    """
+    interior_start = total_frames // 5
+    candidates = [
+        ("interior", interior_start, max(interior_start + 1, total_frames - interior_start)),
+        ("head", 0, max(1, total_frames // 2)),
+        ("tail", total_frames // 2, total_frames),
+        ("final_frame", max(0, total_frames - 1), total_frames),
+    ]
+    windows: list[tuple[str, int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    for label, start, end in candidates:
+        if start == 0 and end == total_frames:
+            label = "whole"
+        if start < end and (start, end) not in seen:
+            seen.add((start, end))
+            windows.append((label, start, end))
+    return windows
+
+
+def compile_crop_move_probe(cli: str, work_dir: Path) -> dict[str, Any]:
+    """Compile crop_move_probe.cpp against the kimodo_constraint library of the tested build."""
+    source = Path(__file__).resolve().parent / CROP_MOVE_PROBE_NAME
+    build_dir = Path(cli).parents[2]
+    binary = work_dir / "crop_move_probe"
+    command = [
+        "g++", "-std=c++23", "-O2",
+        f"-I{pc.REPO_ROOT / 'src' / 'constraint'}",
+        f"-I{pc.REPO_ROOT / 'third_party'}",
+        str(source),
+        "-L" + str(build_dir / "src" / "constraint"),
+        "-lkimodo_constraint",
+        "-o", str(binary),
+    ]
+    compiled = pc.run_command(command, timeout=180.0)
+    return {
+        "source": str(source),
+        "source_sha256": pc.sha256_file(source),
+        "binary": str(binary),
+        "binary_sha256": pc.sha256_file(binary) if binary.is_file() else None,
+        "command_line": shell_join(command),
+        "returncode": compiled.returncode,
+        "stderr": compiled.stderr.strip()[-2000:],
+    }
+
+
+CROP_MOVE_ZERO_FRAME_MESSAGE_PART = "cannot reshape tensor of 0 elements"
+CROP_MOVE_ZERO_FRAME_DIVERGENCE = (
+    "documented divergence (docs/CONSTRAINT_INPUT_SPEC.md section 9.5): the crop left one or "
+    "more constraints with zero frames and upstream create_conditions raised RuntimeError at "
+    "write_frames (reshape(0, -1)); the C++ module treats zero-frame constraints as no-ops, so "
+    "the C++ buffers are compared with upstream applied to the non-empty constraints only"
+)
+
+
+def _upstream_create_conditions(
+    representation: Any, constraints: list, frames: int, to_normalize: bool
+) -> tuple[Any, Any, bool]:
+    """Run upstream create_conditions; report whether the zero-frame RuntimeError fired.
+
+    A crop can leave constraints with zero frames.  Upstream keeps them and its
+    write_frames helper raises RuntimeError (reshape(0, -1)) whenever a gathered
+    write list becomes empty; the C++ module treats such constraints as no-ops.
+    The RuntimeError is accepted only when at least one cropped constraint has
+    zero frames, and upstream is then evaluated on the non-empty constraints
+    only (the documented divergence); any other RuntimeError propagates.
+    """
+    non_empty_constraints = [
+        constraint for constraint in constraints if int(constraint.frame_indices.numel()) > 0
+    ]
+    try:
+        observed, mask = representation.create_conditions_from_constraints(constraints, frames, to_normalize, "cpu")
+    except RuntimeError as error:
+        if CROP_MOVE_ZERO_FRAME_MESSAGE_PART not in str(error) or len(non_empty_constraints) == len(constraints):
+            raise
+        observed, mask = representation.create_conditions_from_constraints(
+            non_empty_constraints, frames, to_normalize, "cpu"
+        )
+        return observed, mask, True
+    return observed, mask, False
+
+
+def _upstream_crop_move_conditions(
+    case: Mapping[str, Any], constraints_path: Path, start: int, end: int, mean: np.ndarray, std: np.ndarray
+) -> dict[str, Any]:
+    """Evaluate the upstream crop_move + create_conditions sequence (source of truth)."""
+    modules = pc.vendored_modules()
+    upstream_skeleton = pc.build_vendored_skeleton(case["skeleton"])
+    constraints = modules["load_constraints_lst"](str(constraints_path), upstream_skeleton)
+    cropped = [constraint.crop_move(start, end) for constraint in constraints]
+    representation = pc.build_vendored_rep(case["skeleton"], mean=mean, std=std)
+    segment_frames = end - start
+    raw, raw_mask, raw_raised = _upstream_create_conditions(representation, cropped, segment_frames, False)
+    normalized, normalized_mask, normalized_raised = _upstream_create_conditions(
+        representation, cropped, segment_frames, True
+    )
+    return {
+        "constraint_count": len(cropped),
+        "selected_frames": sum(int(constraint.frame_indices.numel()) for constraint in cropped),
+        "raised_on_zero_frame_constraint": raw_raised or normalized_raised,
+        "zero_frame_constraints": sum(
+            1 for constraint in cropped if int(constraint.frame_indices.numel()) == 0
+        ),
+        "raw": np.asarray(raw, dtype=np.float32).reshape(-1),
+        "raw_mask": np.asarray(raw_mask, dtype=np.float32).reshape(-1),
+        "normalized": np.asarray(normalized, dtype=np.float32).reshape(-1),
+        "normalized_mask": np.asarray(normalized_mask, dtype=np.float32).reshape(-1),
+    }
+
+
+def measure_crop_move(probe_binary: Path, case: Mapping[str, Any], window: tuple[str, int, int], work_dir: Path) -> dict[str, Any]:
+    """Compare one cropped segment: C++ probe buffers vs upstream Python buffers."""
+    label, start, end = window
+    case_dir = pc.REFERENCE_DIR / case["dir"]
+    constraints_path = case_dir / "constraints.json"
+    row: dict[str, Any] = {
+        "name": f"{case['name']}[{start}:{end}]",
+        "case": case["name"],
+        "window": label,
+        "skeleton": case["skeleton"],
+        "start": start,
+        "end": end,
+        "frames": end - start,
+        "status": "PASS",
+        "problems": [],
+    }
+    try:
+        mean, std = _fixture_stats(case)
+        output_dir = work_dir / "cpp"
+        if output_dir.exists():
+            shutil.rmtree(output_dir)
+        output_dir.mkdir(parents=True)
+        command = ["--evaluate", case["skeleton"], str(constraints_path), str(start), str(end), str(output_dir)]
+        if case.get("stats_recipe", "canonical") != "canonical":
+            mean_path = work_dir / "mean.f32"
+            std_path = work_dir / "std.f32"
+            pc.write_f32(mean_path, mean)
+            pc.write_f32(std_path, std)
+            command += ["--mean", str(mean_path), "--std", str(std_path)]
+        run = pc.run_command([str(probe_binary), *command], timeout=60.0)
+        row["probe"] = {
+            "returncode": run.returncode,
+            "stdout": run.stdout.strip()[-500:],
+            "stderr": run.stderr.strip()[-500:],
+        }
+        if run.returncode != 0:
+            row["status"] = "FAIL"
+            row["problems"].append(
+                f"probe exited {run.returncode}: {run.stdout.strip()[:300]}{run.stderr.strip()[:300]}"
+            )
+            return row
+        upstream = _upstream_crop_move_conditions(case, constraints_path, start, end, mean, std)
+        row["upstream"] = {
+            "constraint_count": upstream["constraint_count"],
+            "selected_frames": upstream["selected_frames"],
+            "zero_frame_constraints": upstream["zero_frame_constraints"],
+            "raised_on_zero_frame_constraint": upstream["raised_on_zero_frame_constraint"],
+        }
+        # The documented zero-frame divergence may only be claimed when the
+        # crop really left a constraint without frames.
+        is_divergence_claimed = upstream["raised_on_zero_frame_constraint"]
+        if is_divergence_claimed and upstream["zero_frame_constraints"] == 0:
+            row["status"] = "FAIL"
+            row["problems"].append("upstream raised although no constraint was left without frames")
+        if is_divergence_claimed:
+            row["documented_divergence"] = CROP_MOVE_ZERO_FRAME_DIVERGENCE
+        selected_match = re.search(r"selected_frames=(\d+)", run.stdout)
+        probe_selected = int(selected_match.group(1)) if selected_match else None
+        row["selected_frames"] = {"cpp": probe_selected, "upstream": upstream["selected_frames"]}
+        if probe_selected is None or probe_selected != upstream["selected_frames"]:
+            row["status"] = "FAIL"
+            row["problems"].append(
+                f"selected frame count C++ {probe_selected} != upstream {upstream['selected_frames']}"
+            )
+        for tag, expected_key, expected_mask_key in (
+            ("raw", "raw", "raw_mask"),
+            ("norm", "normalized", "normalized_mask"),
+        ):
+            observed = pc.read_f32(output_dir / f"observed_{tag}.f32")
+            observed_mask = pc.read_f32(output_dir / f"mask_{tag}.f32")
+            observed_stats = pc.diff_stats(upstream[expected_key], observed)
+            mask_stats = pc.mask_compare(upstream[expected_mask_key], observed_mask)
+            row[f"{tag}_observed"] = observed_stats
+            row[f"{tag}_mask"] = mask_stats
+            if observed_stats.get("max_abs") is None or observed_stats["max_abs"] > OBSERVED_TOLERANCE:
+                row["status"] = "FAIL"
+                row["problems"].append(f"{tag} observed max_abs={observed_stats.get('max_abs')}")
+            if mask_stats["mismatch_count"] != 0:
+                row["status"] = "FAIL"
+                row["problems"].append(f"{tag} mask mismatches={mask_stats['mismatch_count']}")
+    except Exception as error:  # noqa: BLE001
+        row["status"] = "FAIL"
+        row["problems"].append(f"{type(error).__name__}: {error}")
+    return row
+
+
+def measure_crop_move_rejection(
+    probe_binary: Path, case: Mapping[str, Any], foreign_skeleton: str, window: tuple[str, int, int]
+) -> dict[str, Any]:
+    """A constraint resolved against one skeleton must not be cropped for another.
+
+    Upstream binds every constraint set to its own skeleton (crop_move is a
+    class method), so a cross-skeleton call cannot be expressed there; the
+    expected C++ behaviour is the structured rejection error.
+    """
+    _, start, end = window
+    constraints_path = pc.REFERENCE_DIR / case["dir"] / "constraints.json"
+    row: dict[str, Any] = {
+        "name": f"crop_move_cross_skeleton/{case['skeleton']}_to_{foreign_skeleton}",
+        "case": case["name"],
+        "resolved_skeleton": case["skeleton"],
+        "foreign_skeleton": foreign_skeleton,
+        "status": "PASS",
+        "problems": [],
+    }
+    command = [
+        str(probe_binary), "--reject-cross-skeleton", case["skeleton"], str(constraints_path),
+        foreign_skeleton, str(start), str(end),
+    ]
+    run = pc.run_command(command, timeout=60.0)
+    message = run.stdout.strip()
+    row["probe"] = {"returncode": run.returncode, "stdout": message[-500:], "stderr": run.stderr.strip()[-500:]}
+    if run.returncode != 3:
+        row["status"] = "FAIL"
+        row["problems"].append(
+            f"probe exited {run.returncode} (expected 3 = structured rejection): {message[:300]}"
+        )
+    if not message.startswith(CROP_MOVE_REJECTION_PREFIX) or f"'{foreign_skeleton}'" not in message:
+        row["status"] = "FAIL"
+        row["problems"].append(f"unexpected rejection message {message[:300]!r}")
+    return row
+
+
+def run_crop_move_section(cli: str, cases: Sequence[Mapping[str, Any]], work_root: Path) -> dict[str, Any]:
+    """Run section 1b and aggregate it into one top-level result (L-102)."""
+    work_dir = work_root / "crop_move"
+    if work_dir.exists():
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True)
+    section: dict[str, Any] = {
+        "status": "UNKNOWN",
+        "reason": None,
+        "rows": [],
+        "rejections": [],
+        "problems": [],
+    }
+    if not cases:
+        section["status"] = "FAIL"
+        section["reason"] = "no reference cases available for the crop_move section"
+        return section
+    section["probe"] = compile_crop_move_probe(cli, work_dir)
+    if section["probe"]["returncode"] != 0:
+        section["status"] = "FAIL"
+        section["reason"] = f"crop_move_probe compilation failed: {section['probe']['stderr'][:1000]}"
+        return section
+    probe_binary = Path(section["probe"]["binary"])
+    expected_rows = 0
+    for case in cases:
+        windows = crop_move_windows(int(case["frames"]))
+        if len(windows) < 2:
+            section["problems"].append(f"{case['name']}: only {len(windows)} crop window(s) were generated")
+        expected_rows += len(windows)
+        for window in windows:
+            row = measure_crop_move(probe_binary, case, window, work_dir / case["name"])
+            section["rows"].append(row)
+            if row["status"] != "PASS":
+                section["problems"].extend(f"{row['name']}: {problem}" for problem in row["problems"])
+    # Cross-skeleton rejection: one non-empty case per skeleton, cropped for
+    # the next skeleton of a fixed rotation.
+    covered_skeletons: dict[str, Mapping[str, Any]] = {}
+    for case in cases:
+        if case["name"] not in covered_skeletons and "empty_constraints" not in case["name"]:
+            covered_skeletons.setdefault(case["skeleton"], case)
+    missing_skeletons = [key for key in CROP_MOVE_SKELETON_ROTATION if key not in covered_skeletons]
+    for key in missing_skeletons:
+        section["problems"].append(f"no non-empty reference case for skeleton {key}; rejection unchecked")
+    for position, resolved_key in enumerate(CROP_MOVE_SKELETON_ROTATION):
+        case = covered_skeletons.get(resolved_key)
+        if case is None:
+            continue
+        foreign_key = CROP_MOVE_SKELETON_ROTATION[(position + 1) % len(CROP_MOVE_SKELETON_ROTATION)]
+        rejection = measure_crop_move_rejection(probe_binary, case, foreign_key, crop_move_windows(int(case["frames"]))[0])
+        section["rejections"].append(rejection)
+        if rejection["status"] != "PASS":
+            section["problems"].extend(f"{rejection['name']}: {problem}" for problem in rejection["problems"])
+    # Coverage guard (M-24): every reference case must contribute at least two
+    # windows and all four skeletons must have a rejection row; a silently
+    # empty section can never report PASS.
+    if expected_rows < 2 * len(cases) or len(section["rows"]) != expected_rows:
+        section["problems"].append(f"crop_move row coverage {len(section['rows'])} < {2 * len(cases)}")
+    if len(section["rejections"]) != len(CROP_MOVE_SKELETON_ROTATION):
+        section["problems"].append(
+            f"crop_move rejection coverage {len(section['rejections'])} != {len(CROP_MOVE_SKELETON_ROTATION)}"
+        )
+    section["summary"] = {
+        "cases": len(cases),
+        "rows": len(section["rows"]),
+        "rejections": len(section["rejections"]),
+        "windows_per_case_max": max((len(crop_move_windows(int(case["frames"]))) for case in cases), default=0),
+    }
+    section["status"] = "FAIL" if section["problems"] else "PASS"
+    if section["problems"]:
+        section["reason"] = "; ".join(section["problems"][:5])
+    return section
+
+
+# ===========================================================================
 # Section 4: Python pipeline parity (vendored stack + bridge contract).
 # ===========================================================================
 def run_pipeline_section(skip: bool) -> dict[str, Any]:
@@ -1368,6 +1692,71 @@ def render_report(results: Mapping[str, Any]) -> str:
             f"| {_fmt_number(oracle)} | {_status_icon(row['status'])} |"
         )
     lines.append("")
+    crop_move = results.get("crop_move") or {}
+    lines.append(
+        "### 1b. crop_move parity (C++ library probe vs upstream Python, "
+        f"{_status_icon(crop_move.get('status', '?'))})"
+    )
+    lines.append("")
+    lines.append(
+        "`crop_move(start, end)` crops whole-sequence constraints to one multi-prompt segment. "
+        "It is not reachable through `kmd-constraint-dump`, so every reference case is cropped "
+        "to deterministic windows by a small C++ probe linked against the same "
+        "`kimodo_constraint` library (load_constraints_lst -> crop_move -> create_conditions), "
+        "and the resulting raw/normalized observed and mask buffers are compared elementwise "
+        "with the vendored upstream `<class>.crop_move` + `create_conditions_from_constraints` "
+        f"(tolerance: observed max_abs <= {OBSERVED_TOLERANCE:g}, mask bit-identical, selected "
+        "frame count equal)."
+    )
+    probe = crop_move.get("probe") or {}
+    if probe:
+        lines.append(
+            f"- Probe: {probe.get('source')} sha256 {probe.get('source_sha256')} -> "
+            f"binary sha256 {probe.get('binary_sha256')}"
+        )
+    if crop_move.get("reason"):
+        lines.append(f"- Reason: {crop_move['reason']}")
+    lines.append("")
+    lines.append(
+        f"Segments: {len(crop_move.get('rows', []))} over "
+        f"{(crop_move.get('summary') or {}).get('cases', 0)} reference cases; cross-skeleton "
+        f"rejections: {len(crop_move.get('rejections', []))}."
+    )
+    lines.append("")
+    divergence_count = sum(1 for row in crop_move.get("rows", []) if row.get("documented_divergence"))
+    zero_frame_count = sum(
+        1 for row in crop_move.get("rows", []) if (row.get("upstream") or {}).get("zero_frame_constraints")
+    )
+    lines.append(
+        f"Segments with a zero-frame constraint after the crop: {zero_frame_count}; of these, "
+        f"{divergence_count} hit the documented upstream RuntimeError (see the notes below the table)."
+    )
+    lines.append("")
+    lines.append("| case[window] | window | skeleton | frames | selected | raw max_abs | norm max_abs | raw mask mism | norm mask mism | status | note |")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---|---|")
+    for row in crop_move.get("rows", []):
+        selected = (row.get("selected_frames") or {}).get("upstream")
+        lines.append(
+            f"| {row['name']} | {row['window']} | {row['skeleton']} | {row['frames']} | {selected} "
+            f"| {_fmt_number((row.get('raw_observed') or {}).get('max_abs'))} "
+            f"| {_fmt_number((row.get('norm_observed') or {}).get('max_abs'))} "
+            f"| {(row.get('raw_mask') or {}).get('mismatch_count')} "
+            f"| {(row.get('norm_mask') or {}).get('mismatch_count')} | {_status_icon(row['status'])} "
+            f"| {'zero-frame divergence' if row.get('documented_divergence') else ''} |"
+        )
+    lines.append("")
+    if divergence_count:
+        lines.append(f"Zero-frame divergence ({divergence_count} segments): {CROP_MOVE_ZERO_FRAME_DIVERGENCE}.")
+        lines.append("")
+    lines.append("Cross-skeleton rejection (structured error expected; upstream cannot express the call):")
+    lines.append("")
+    lines.append("| check | probe exit | status |")
+    lines.append("|---|---:|---|")
+    for row in crop_move.get("rejections", []):
+        lines.append(
+            f"| {row['name']} | {(row.get('probe') or {}).get('returncode')} | {_status_icon(row['status'])} |"
+        )
+    lines.append("")
     lines.append("## 2. T5 committed golden fixtures (independent recomputation)")
     lines.append("")
     t5 = results["t5"]
@@ -1534,26 +1923,31 @@ def render_report(results: Mapping[str, Any]) -> str:
     lines.append("")
     lines.append(
         "Counting definitions (M-25): **sections=7** counts the seven top-level groups "
-        "(1 constraint-conditioning cases, 2a T5 recomputation, 2b T5 CLI fixtures, "
+        "(1 constraint-conditioning cases + crop_move probe result, 2a T5 recomputation, 2b T5 CLI fixtures, "
         "3 CLI error/edge paths, 4 Python pipeline, 5 Phase-2 static parity, "
         "6 real-GGUF C++ feature pipeline); **top-level checks** counts the row-level "
-        "results aggregated in the summary (30 parity cases + T5 verification + each T5 "
+        "results aggregated in the summary (30 parity cases + the crop_move probe result + T5 "
+        "verification + each T5 "
         "CLI case + each error path + one result per section 4/5/6); **individual "
         "assertions** counts the atomic comparison assertions inside those results "
         "(per parity case: raw/normalized observed, raw/normalized mask, oracle "
-        "raw/normalized/mask checks, FK comparison and both meta.json checks; per T5 "
+        "raw/normalized/mask checks, FK comparison and both meta.json checks; per crop_move "
+        "segment: selected-frame count, raw/normalized observed and raw/normalized mask, and "
+        "per cross-skeleton rejection the exit code and message; per T5 "
         "case: raw/normalized/mask/oracle checks, provenance and FK checks; per T5 CLI "
         "case: raw/normalized/mask/FK checks; each error-path row; and every sub-check "
         "reported by the Python pipeline, static-parity and C++ pipeline verifiers)."
     )
     lines.append("")
     lines.append(
-        "Known coverage note (L-102): the 30-case `gen_reference.py` matrix does not "
-        "contain a `crop_move` case because `crop_move` is a resolved-constraint API "
-        "operation not exposed by `kmd-constraint-dump`. `crop_move` coverage lives in "
-        "`kimodo-constraint-json-test` (root2d/fullbody/EE cropping, empty selection, "
-        "cross-skeleton rejection) and `kimodo-integration-multiprompt-e2e` (per-segment "
-        "cropping in the multi-prompt loop)."
+        "Known coverage note (L-102): `crop_move` is a resolved-constraint API operation not "
+        "exposed by `kmd-constraint-dump`, so the 30-case `gen_reference.py` matrix cannot "
+        "contain a `crop_move` case. Section 1b covers it instead with a library-level probe "
+        f"({len(crop_move.get('rows', []))} cropped segments over every reference case and "
+        f"{len(crop_move.get('rejections', []))} cross-skeleton rejections compared against "
+        "the vendored upstream `<class>.crop_move`). The sampler-side use of the cropped "
+        "conditions remains covered by `kimodo-integration-multiprompt-e2e` (per-segment "
+        "cropping in the multi-prompt loop, real weights)."
     )
     lines.append("")
     lines.append("## Reproduce")
@@ -1597,6 +1991,11 @@ def compute_individual_assertions(results: Mapping[str, Any]) -> int:
     )
     for row in results.get("parity_cases", []):
         count += sum(1 for field in parity_fields if field in row)
+    # crop_move: per cropped segment the selected-frame count, raw/normalized
+    # observed and raw/normalized mask; per rejection the exit code and message.
+    crop_move = results.get("crop_move") or {}
+    count += 5 * len(crop_move.get("rows", []))
+    count += 2 * len(crop_move.get("rejections", []))
     t5 = results.get("t5", {})
     verification = t5.get("verification", {})
     if verification.get("status") in {"PASS", "FAIL"}:
@@ -1684,6 +2083,44 @@ def build_public_results(results: Mapping[str, Any]) -> dict[str, Any]:
                 "problems": row.get("problems", []),
             }
             for row in results.get("parity_cases", [])
+        ],
+    }
+    crop_move = results.get("crop_move") or {}
+    public["crop_move"] = {
+        "status": crop_move.get("status"),
+        "reason": crop_move.get("reason"),
+        "probe": {
+            "source": CROP_MOVE_PROBE_NAME,
+            "source_sha256": (crop_move.get("probe") or {}).get("source_sha256"),
+            "binary_sha256": (crop_move.get("probe") or {}).get("binary_sha256"),
+        },
+        "summary": crop_move.get("summary"),
+        "rows": [
+            {
+                "name": row.get("name"),
+                "window": row.get("window"),
+                "skeleton": row.get("skeleton"),
+                "frames": row.get("frames"),
+                "status": row.get("status"),
+                "selected_frames": (row.get("selected_frames") or {}).get("upstream"),
+                "raw_max_abs": (row.get("raw_observed") or {}).get("max_abs"),
+                "normalized_max_abs": (row.get("norm_observed") or {}).get("max_abs"),
+                "raw_mask_mismatches": (row.get("raw_mask") or {}).get("mismatch_count"),
+                "normalized_mask_mismatches": (row.get("norm_mask") or {}).get("mismatch_count"),
+                "zero_frame_constraints": (row.get("upstream") or {}).get("zero_frame_constraints"),
+                "documented_divergence": bool(row.get("documented_divergence")),
+                "problems": row.get("problems", []),
+            }
+            for row in crop_move.get("rows", [])
+        ],
+        "rejections": [
+            {
+                "name": row.get("name"),
+                "status": row.get("status"),
+                "probe_exit": (row.get("probe") or {}).get("returncode"),
+                "problems": row.get("problems", []),
+            }
+            for row in crop_move.get("rejections", [])
         ],
     }
     t5 = results.get("t5", {})
@@ -1870,6 +2307,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         for problem in row["problems"]:
             print(f"          ! {problem}", flush=True)
 
+    print("[compare] running crop_move parity (library probe vs upstream Python)", flush=True)
+    crop_move = run_crop_move_section(cli, cases, work_root)
+    print(
+        f"[compare] crop_move {crop_move['status']}: {len(crop_move['rows'])} cropped segments, "
+        f"{len(crop_move['rejections'])} cross-skeleton rejections",
+        flush=True,
+    )
+    for problem in crop_move["problems"]:
+        print(f"          ! {problem}", flush=True)
+
     t5_section: dict[str, Any] = {}
     if args.skip_t5:
         t5_section = {
@@ -1936,6 +2383,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             failed += 1
             failures.extend(f"case {row['name']}: {problem}" for problem in row["problems"])
+    if crop_move.get("status") == "PASS":
+        passed += 1
+    else:
+        failed += 1
+        failures.extend(f"crop_move: {problem}" for problem in crop_move.get("problems", []))
+        if crop_move.get("reason") and not crop_move.get("problems"):
+            failures.append(f"crop_move: {crop_move['reason']}")
     verification = t5_section.get("verification", {})
     if verification.get("status") in {"PASS", "FAIL"}:
         if verification["status"] == "PASS":
@@ -2062,6 +2516,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         "cli": cli_info,
         "parity_cases": parity_cases,
+        "crop_move": crop_move,
         "t5": t5_section,
         "error_paths": error_paths,
         "pipeline": pipeline,

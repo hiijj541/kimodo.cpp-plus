@@ -10,9 +10,11 @@ in [FEATURE_PARITY.md](FEATURE_PARITY.md); this file is about *evidence*.
 - Baseline: kimodo.cpp commit `75ed52d`, plus the kimodo.cpp-plus work committed as
   functional snapshot `006da64` (T1–T12) and this release-validation commit (final
   numbers, DDIM/schedule golden update, docs).
-- Verified host: aarch64 (ARM64), 8 cores, 11 GB RAM, **no GPU** (CPU-only), Ubuntu 24.04,
-  GCC 13.3, CMake 4.5.1, Ninja 1.13.2, Python 3.12.3, numpy 1.26.4, torch 2.2.0 CPU,
-  scipy 1.14.1; GGML pinned at `8c63e70982c95ceb862e3a1073a2c1beef75d60a` (v0.20.2).
+- Verified host: aarch64 (ARM64), 8 cores, 11 GB RAM, **no GPU** (CPU-only), Ubuntu 24.04
+  userland (glibc 2.39) running on a Linux 5.15 Android kernel — the parity report
+  records the kernel version and the userland separately — GCC 13.3, CMake 4.5.1,
+  Ninja 1.13.2, Python 3.12.3, numpy 1.26.4, torch 2.2.0 CPU, scipy 1.14.1; GGML pinned
+  at `8c63e70982c95ceb862e3a1073a2c1beef75d60a` (v0.20.2).
 - All commands below are written with generic path placeholders: `REPO` = this
   checkout, `BUILD` = an out-of-tree Release build dir, `BUILD_DEBUG` = a Debug build
   dir (asserts enabled), `DATA` = local model directory (weights are **not** in the
@@ -71,8 +73,10 @@ fixture tests, in an assertion-enabled build.
 ctest --test-dir "$BUILD" --output-on-failure -E 'llm-text-session' -j2
 ```
 
-Result: **43/43 pass** on the audit-fix tree (320.9 s measured while the Debug and
-no-GGML validation builds were running concurrently). 44 tests are registered;
+Result: **43/43 pass** on the audit-fix tree `a651fbb` (320.9 s measured while the Debug and
+no-GGML validation builds were running concurrently). 44 tests were registered at that
+tree; 57 are registered on the current tree (regression tests added by the issue #1
+audit), and the full weight-fixture matrix has not been re-run on it — see §13.1.
 `ctest -E 'llm-text-session'` excludes only the host-blocked
 `kimodo-llm-text-session-cpu` fixture test. Composition: 16 baseline tests
 (sampler/denoiser/quantization/converter, real-weight parity/decode/smoke,
@@ -82,13 +86,15 @@ targets are compiled with `-UNDEBUG` so their `assert()`s stay active in
 Release; tests that need a missing host fixture return 77 and ctest reports SKIP
 instead of a vacuous pass.
 
-New registrations in this revision: `kimodo-llm-tokenizer-test`,
+New registrations in the audit-fix revision: `kimodo-llm-tokenizer-test`,
 `kimodo-sampler2-test` (both were previously built but never registered) and
 `kimodo-integration-cli-constraints-observed-conflict-test`.
 
-`ctest -R 'constraint|integration'`: **28/28 pass** (7 constraint-module +
-21 integration tests, incl. the gated multiprompt E2E and the new audit-fix
-regressions).
+`ctest -R 'constraint|integration'`: **28/28 pass** on the audit-fix tree `a651fbb`
+(7 constraint-module + 21 integration tests, incl. the gated multiprompt E2E and the
+audit-fix regressions). On the issue #1 audit-fix tree (2026-12-18): **38 passed,
+1 skipped** of 39 registered — the regression tests added by the audit are included
+and the skip is the weight-gated `kimodo-integration-multiprompt-e2e` (§13.1).
 
 ### 3.2 Debug build — full suite (`BUILD_DEBUG`, asserts enabled, real GGUFs + fixture)
 
@@ -99,9 +105,11 @@ ctest --test-dir "$BUILD_DEBUG" --output-on-failure -E 'llm-text-session' -j1
 Result on the pre-fix frozen tree (`006da64`) was **40/40 pass** (asserts
 enabled; single-pass sweep 1311.2 s; the gated multiprompt E2E passed separately in
 1683.2 s after its assert-build timeout was raised to 3600 s, see §9). The Debug
-matrix is re-run for the audit-fix tree after the fix commit as part of the
-follow-up validation run; the Release numbers in §3.1 are authoritative for this
-revision, and the same `-UNDEBUG`/SKIP-77 policies apply to both configs. Included: `kimodo-capi-test` (143 s — full C API text→embedding→motion path with
+matrix has **not** been re-run since — neither for the post-audit fix commits nor
+for the issue #1 audit fixes; that re-validation is an open item, not a completed
+result. The Release numbers in §3.1 are the latest full-suite evidence, the same
+`-UNDEBUG`/SKIP-77 policies apply to both configs, and the subsets that were re-run
+on the issue #1 audit-fix tree are listed in §13.1. Included: `kimodo-capi-test` (143 s — full C API text→embedding→motion path with
 the 8B text bundle + SMPLX motion GGUF), `kimodo-integration-capi-features-test`
 (129 s, weight-gated C API batch path), `kimodo-root-parity` (19.5 s),
 `kimodo-body-parity` (18.3 s), `kimodo-denoiser-runtime-{root,body,full}`,
@@ -130,31 +138,55 @@ Result: **199 passed, 5 skipped in 99.1 s** (204 collected: vendored upstream sm
 tests + bridge tests, including the new audit-fix regressions; the skips are the
 documented optional-dependency degradation
 case and the opt-in real-binary/real-weights modules when their environment variables
-are not set). The real-binary module was separately run against the built
+are not set). Re-run on the issue #1 audit-fix tree (2026-12-18, same command with
+Python 3.12.3): **253 passed, 5 skipped in 91.3 s** (§13.1). The real-binary module was separately run against the built
 `kmd-generate` with the real text bundle (3 passed, 1 skipped). Test map:
 [python/README_BRIDGE.md](../python/README_BRIDGE.md) §10.
 
 ## 4. Independent parity harness (C++ vs upstream Python)
 
 ```sh
-tests/parity/run_parity.sh          # exit 0
+PARITY_REQUIRE_MODELS=1 tests/parity/run_parity.sh   # exit 0
+python3 tests/parity/check_report.py                 # exit 0
 ```
 
-Result (generated [tests/parity/REPORT.md](../tests/parity/REPORT.md),
-machine-readable `tests/parity/out/results.json`): **83/83 checks PASS, 0 failed,
-0 skipped**.
+The committed evidence is [tests/parity/REPORT.md](../tests/parity/REPORT.md) with the
+machine-readable [tests/parity/results.json](../tests/parity/results.json) (slim,
+host-path-free). The report is regenerated on a clean working tree; its `Git` line
+names the tested revision, and the commit that adds the two evidence files is the
+direct child of that revision and changes nothing else. `check_report.py` verifies this
+chain: the tested revision is `HEAD` or an ancestor of `HEAD` followed only by commits
+that touch the two evidence files, the working tree was clean, the overall result is
+PASS with zero failed and zero skipped checks, and the tested-CLI and
+reference-manifest sha256 values are identical in both files.
 
-| Section | Checks | Key numbers |
-|---|---:|---|
-| Constraint-conditioning parity (C++ CLI vs vendored upstream + independent numpy oracle) | 30 | observed raw max_abs ≤ 4.77e-07, normalized ≤ 8.64e-07, **mask bit-identical** in 30/30, FK ≤ 6.26e-07 (tolerance 1e-5) |
-| T5 committed goldens recomputed independently | 19 | max_abs 0.0 in 19/19 (bit-identical) |
-| CLI error/edge paths vs upstream semantics | 30 | exact upstream error messages, all documented divergences asserted |
-| Python pipeline (inverse → postprocess → SOMA 30→77 → exports) | 81 | inverse ≤ 3.25e-06; postprocess on all 10 demo cases; NPZ reload 0.0; BVH 2.8e-06; AMASS 1.55e-06; G1 CSV 0.0 |
-| Phase-2 static parity (schedule/DDIM/CFG/argparse) | 29 | cosine schedule **bit-identical** to torch after the T8 hardening: `timesteps_exact=True`, `alpha_cumprod`/`alpha_cumprod_prev` max_abs **0.0** on all five released step counts (was 2.98e-07–4.77e-07); DDIM ≤ 1.49e-08; CFG batch construction exactly 0; all 16 upstream `generate.py` options present (4 unverifiable) and the C++ CLI covers the same surface |
-| Phase-2 feature pipeline with **real GGUFs** (SOMA+SMPLX+G1) | 71 | `--condition-out` bit-identical to `kmd-constraint-dump`; features→inverse→postprocess→exports deterministic; multi-sample variable lengths OK |
+Result on the issue #1 audit-fix tree (2026-12-18; aarch64 CPU host, Python 3.12.3,
+numpy 1.26.4, torch 2.2.0, scipy 1.14.1): **PASS — 86 top-level checks, 0 failed,
+0 skipped, 1410 individual assertions in 7 sections** (about 4 minutes wall clock).
+Counting definitions: a *section* is one of the seven top-level groups below, a
+*top-level check* is one aggregated result, and an *individual assertion* is one
+atomic comparison inside a result.
 
-The harness is model-free/weight-free by default and regenerates its reference data
-deterministically (`gen_reference.py` + `docs/ref_conditioning.py` oracle).
+| Section | Top-level checks | Rows / sub-checks | Key numbers |
+|---|---:|---:|---|
+| 1. Constraint-conditioning parity (C++ CLI vs vendored upstream + independent numpy oracle) | 30 | 11 assertions per case | observed raw ≤ 4.77e-07, normalized ≤ 8.64e-07, **mask bit-identical** in 30/30, FK ≤ 4.77e-07 (tolerance 1e-5) |
+| 1b. `crop_move` parity (C++ library probe vs upstream Python) | 1 | 120 cropped segments + 4 cross-skeleton rejections | selected frame count equal, observed raw ≤ 4.77e-07, normalized ≤ 8.64e-07, mask bit-identical in all segments; 17 segments hit the documented zero-frame divergence |
+| 2a. T5 committed goldens recomputed independently | 1 | 21 cases | max_abs 0.0 in 21/21 (bit-identical) |
+| 2b. T5 fixtures evaluated with the real CLI | 21 | 4 assertions per case | observed ≤ 9.54e-07 vs the committed files, mask identical, FK ≤ 5.66e-07 |
+| 3. CLI error/edge paths vs upstream semantics | 30 | 30 rows | exact upstream error messages, all documented divergences asserted |
+| 4. Python pipeline (inverse → postprocess → SOMA 30→77 → exports → bridge contract) | 1 | 83 sub-checks | export reload round-trips at 0.0; bridge contract on fake and real feature files |
+| 5. Phase-2 static parity (schedule/DDIM/CFG/argparse) | 1 | 31 sub-checks | cosine schedule **bit-identical** to torch on all five released step counts (`alpha_cumprod`/`alpha_cumprod_prev` max_abs 0.0); DDIM ≤ 1.49e-08; CFG batch construction exactly 0; upstream source fixtures verified by sha256 |
+| 6. Phase-2 feature pipeline with **real GGUFs** (SOMA+SMPLX+G1) | 1 | 85 sub-checks | `--condition-out` bit-identical to `kmd-constraint-dump`; normalization statistics cross-checked by an independent GGUF parser (0 mismatches); features→inverse→postprocess→exports deterministic |
+
+Sections 1–5 need no model weights and regenerate their reference data deterministically
+(`gen_reference.py` + `docs/ref_conditioning.py` oracle); the upstream sources they
+compare against are pinned under `tests/parity/fixtures/upstream/`. Section 6 needs the
+three released motion GGUF files and a GGML build of `kmd-generate`: without all three
+models it reports SKIPPED (`skip_kind=no_motion_models`) and the harness still exits 0,
+unless `PARITY_REQUIRE_MODELS=1` turns the missing models into a failure. Any other
+skip (verifier, bridge import, optional dependency) fails the run. The harness compares
+the listed surfaces only; it does not compare complete sampler outputs with the upstream
+PyTorch denoiser (scope: [tests/parity/README.md](../tests/parity/README.md)).
 
 ## 5. Constraint-conditioning bit-identity (C++ sampler vs parity CLI)
 
@@ -339,8 +371,10 @@ ctest --test-dir "$BUILD" -R 'constraint|integration|diffusion|converter|quantiz
 ctest --test-dir "$BUILD" --output-on-failure -E 'llm-text-session' -j2
 # 3. Python vendored stack + bridge (vendor tests + bridge CLI tests)
 python -m pytest python/tests -q
-# 4. independent parity harness (no weights needed)
+# 4. independent parity harness (sections 1-5 need no weights; section 6 needs the
+#    three motion GGUFs and is SKIPPED without them unless PARITY_REQUIRE_MODELS=1)
 tests/parity/run_parity.sh
+python3 tests/parity/check_report.py
 # 5. real end-to-end (needs the local GGUFs/fixtures; see §1)
 #    -- C++ sampler -> raw features
 "$BUILD/kmd-generate" "$DATA/models/kimodo-soma-rp-v1.1-f32.gguf" "$DATA/Llama-3-Kimodo-Q8_0.gguf" \
@@ -386,6 +420,9 @@ covered by the model-free tests and the parity harness.
 - Release validation: clean Release/Debug configure+build (181/181 targets), full test
   matrices, parity harness, Python suite, no-GGML build and re-measured E1–E5 runs were
   executed on the frozen tree (snapshot `006da64` + this docs revision).
+- Issue #1 audit follow-up: §4 and §13.1 (parity report and public results committed and
+  chain-verified; the other numbers of §13.1 are transcripts of the listed commands,
+  not committed artifacts).
 
 ## 11. Independent code review (pre-release, cxx-core-1)
 
@@ -520,7 +557,30 @@ changes are:
   keys, raw neutral-joint tables, multi-prompt support, as-built batched-API scope, SMOKE_TEST
   re-run, NPZ key count).
 
-Verification of the audit-fix tree: Release ctest **43/43**, parity harness **83/83 with zero
-skips**, Python **199 passed / 5 skipped**, no-GGML build **18/18** (the model-dependent
-`kimodo-capi-test` reports SKIP 77 there). Debug re-validation and the regenerated parity
-report are recorded in the follow-up validation commit.
+Verification of the audit-fix tree `a651fbb` (before the issue #1 audit): Release
+ctest **43/43**, parity harness **83/83 with zero skips**, Python **199 passed / 5
+skipped**, no-GGML build **18/18** (the model-dependent `kimodo-capi-test` reports
+SKIP 77 there). These numbers belong to that tree; they are not measurements of the
+later issue #1 audit-fix commits, and no committed artifact backs them beyond this
+transcript. The Debug re-validation of that tree never took place (see §3.2).
+
+### 13.1 Issue #1 audit follow-up: evidence re-validated on the audit-fix tree
+
+The issue #1 audit fixes were verified on 2026-12-18 on the same aarch64 CPU host
+with Python 3.12.3 / numpy 1.26.4 / torch 2.2.0 / scipy 1.14.1. Each number below
+names the command that produces it; the parity evidence is the only one stored as a
+committed artifact.
+
+| Check | Command | Result |
+|---|---|---|
+| Independent parity harness | `PARITY_REQUIRE_MODELS=1 tests/parity/run_parity.sh` | **PASS**, see §4; committed `tests/parity/REPORT.md` + `tests/parity/results.json`, chain verified by `python3 tests/parity/check_report.py` |
+| Constraint + integration tests (Release, GGML build) | `ctest --test-dir "$BUILD" -R 'constraint\|integration'` | **38 passed, 1 skipped** of 39 registered (the skip is the weight-gated `kimodo-integration-multiprompt-e2e`) |
+| No-GGML build | configure with `-DKIMODO_GGML_SOURCE_DIR=<empty dir> -DKIMODO_BUILD_TESTS=ON`, build, `ctest` | **20 passed, 1 skipped** of 21 registered (SKIP 77 for `kimodo-capi-test`); configure and build exit 0 |
+| Python suite | `python -m pytest python/tests -q` | **253 passed, 5 skipped** in 91.3 s |
+| Evidence-chain unit tests | `python -m pytest tests/parity/test_evidence_guards.py -q` | **17 passed** |
+
+Not re-run on the audit-fix tree, and therefore **not claimed** for it: the full
+weight-fixture Release matrix of §3.1 (the `smplx-zero-embedding` fixture directory
+is not present on the current host), the Debug assert-build sweep of §3.2, and the
+real-model end-to-end runs of §6–§7, which remain measurements of the frozen tree
+`006da64`.

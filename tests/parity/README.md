@@ -1,9 +1,30 @@
 # T9 parity harness: C++ constraint input vs upstream Python
 
 This directory is the **independent parity test suite** for kimodo.cpp-plus. It
-proves, with reproducible elementwise evidence, that the C++ constraint
-conditioning path and the vendored Python motion pipeline are equivalent to the
-upstream NVIDIA Kimodo reference implementation.
+checks, with reproducible elementwise evidence, a defined set of surfaces
+against the upstream NVIDIA Kimodo reference implementation (the vendored
+Python package under `python/kimodo` plus the pinned upstream source fixtures
+under `fixtures/upstream/`):
+
+* the C++ constraint-conditioning path: constraint JSON loading and resolution,
+  per-segment constraint cropping (`crop_move`) and the resulting
+  observed/mask conditioning tensors;
+* the C++ CLI error and edge paths;
+* the vendored Python motion pipeline (encode/inverse round trips,
+  post-processing against the demo constraints, SOMA 30->77 expansion, export
+  round trips) and the `kimodo_plus` bridge contract built on top of it;
+* the Phase-2 diffusion formulas (cosine schedule, DDIM step, CFG batch
+  construction, attention padding bias) and the CLI flag surface;
+* the C++ feature pipeline end to end, **only when the released motion GGUF
+  files are available** (section 6).
+
+The harness does **not** compare complete sampler outputs with the upstream
+PyTorch denoiser: the transformer forward pass with real weights, masked
+attention inside the graph, the text encoder and GGUF weight loading are
+outside its scope (they are covered by the weight-gated `ctest` suites, not
+here), and section 6 feeds the C++ sampler output through the vendored Python
+pipeline without an upstream sampler reference. "Parity" in this directory
+therefore means parity of the listed surfaces, not of the complete sampler.
 
 ```text
 tests/parity/
@@ -22,6 +43,17 @@ tests/parity/
                             meta.json -> vendored pipeline E2E (real GGUF models)
   conditioning_error_probe.cpp  C++ probe for the library-level
                             "global positions require smooth root" guard
+  crop_move_probe.cpp       C++ probe for the library-level crop_move()
+                            per-segment constraint cropping (section 1b)
+  independent_gguf.py       minimal GGUF reader that extracts normalization
+                            statistics without the tested code (M-27)
+  fixtures/upstream/        pinned upstream source files + MANIFEST.json
+                            (sha256 values) used for provenance checks
+  check_report.py           verifies the committed REPORT.md/results.json
+                            evidence chain against git (C-01, M-28)
+  test_evidence_guards.py   unit tests for the negative paths of the guards
+  results.json              slim host-path-free public results document
+                            (committed next to REPORT.md)
   run_parity.sh             one-command entry point
   REPORT.md                 generated report (overwritten on every run)
   out/                      generated artifacts (gitignored)
@@ -62,11 +94,36 @@ shared-constraint batch, and canonical + custom normalization statistics):
   sha256, stats round-trip, batch/lengths fields).
 
 Tolerances: observed raw/normalized max_abs <= 1e-5, FK intermediates max_abs
-<= 1e-5, mask bit-identical, CLI-vs-oracle max_abs <= 2e-5.
+<= 1e-5, mask bit-identical (exact 0/1 f32), CLI-vs-oracle max_abs <= 2e-5.
+
+#### 1b. `crop_move` parity (section 1b of the report)
+
+`crop_move(start, end)` is the per-segment constraint cropping of the
+multi-prompt path. It is a library-level operation on resolved constraints and
+cannot be reached through `kmd-constraint-dump`, so no case of the
+`gen_reference.py` matrix exercises it. Instead `crop_move_probe.cpp` is
+compiled against the same `kimodo_constraint` library as the tested CLI, and
+every reference case is cropped to up to four deterministic windows (whole,
+head, tail, final single frame). The probe runs the production sequence
+`load_constraints_lst` -> `crop_move` for every constraint ->
+`create_conditions` and its raw/normalized observed and mask buffers are
+compared elementwise with the vendored upstream
+`<class>.crop_move` + `create_conditions_from_constraints` (selected frame
+count equal, observed max_abs <= 1e-5, mask bit-identical). A cross-skeleton
+crop must return the structured rejection error (one row per skeleton).
+
+Documented divergence: when a window leaves a constraint with zero frames,
+upstream `create_conditions` may raise `RuntimeError: cannot reshape tensor of
+0 elements` (its `write_frames` helper on an empty gathered list), while the
+C++ module treats zero-frame constraints as no-ops. Such segments are marked in
+the report and the C++ buffers are compared with upstream applied to the
+non-empty constraints only (see `docs/CONSTRAINT_INPUT_SPEC.md` section 9.5).
 
 ### 2. T5 committed golden fixtures (`compare.py`, section 2)
 
-The 19 fixtures under `tests/constraint/data/conditioning/` are
+The 21 fixtures under `tests/constraint/data/conditioning/` (the 19 original
+T5 goldens plus `synthetic_zero_frame_condition_somaskel30` and
+`synthetic_smooth_root_fallback_somaskel30`, added by the issue #1 audit) are
 **recomputed from scratch** (vendored upstream Python + numpy oracle) -- not by
 re-running T5's own test binaries -- and additionally compared against a real
 `kmd-constraint-dump` run.  This includes the recorded provenance: T5's
@@ -150,9 +207,14 @@ CLI; the text encoder is not required (precomputed-embedding route +
   CFG flag resolution vs the upstream `resolve_cfg_kwargs` rules,
   multi-sample/variable-length batches and the feature-pipeline error paths.
 
-Both Phase-2 sections are skipped automatically when the binary/model/GGUF
-artifacts are unavailable (e.g. on a clean checkout before models are
-downloaded); the rest of the harness still runs.
+Section 5 runs without any model weight. Section 6 needs the released motion
+GGUF files and a GGML build of `kmd-generate`: without all three motion models
+(SOMA, SMPLX, G1) it reports **SKIPPED** (`skip_kind=no_motion_models`), the
+harness still exits 0 and the skip is visible in `REPORT.md`; a partial model
+set is a failure, not a skip. Set `PARITY_REQUIRE_MODELS=1` to turn the missing
+models into a failure for release evidence. Every other skip (a missing
+verifier script, a failed bridge import, a skipped sub-check) fails the run
+unless `PARITY_ALLOW_SKIPS=1` is given explicitly.
 
 ## Reference data generation (`gen_reference.py`)
 
@@ -193,7 +255,10 @@ changes.
   commit + working-tree state, every case's max errors, T5 provenance table,
   error-path table, pipeline table, reproduction commands).
 * `tests/parity/out/results.json` -- one machine-readable result document
-  with all per-case measurements.
+  with all per-case measurements (local, gitignored).
+* `tests/parity/results.json` -- slim host-path-free public results document
+  committed next to `REPORT.md`; `check_report.py` verifies that both agree
+  with each other and with the tested git revision.
 * `tests/parity/out/commands.log` -- exact build/run command lines.
 * `tests/parity/out/reference/`, `out/work/`, `out/pipeline/`
   -- generated reference data and scratch outputs (safe to delete; regenerated).
@@ -202,16 +267,47 @@ changes.
 
 * `python3` with numpy, scipy, torch 2.2 CPU (vendored stack; editable
   install or `PYTHONPATH=python`).
-* `motion_correction` aarch64 extension for the post-processing checks
-  (the section is skipped with a SKIP status when unavailable).
-* `bvhio` (+ PyGLM/SpatialTransform) for BVH export checks, skipped when
-  unavailable.
+* `motion_correction` aarch64 extension for the post-processing checks and
+  `bvhio` (+ PyGLM/SpatialTransform) for the BVH export checks. They are
+  optional dependencies of the bridge itself, but **not** of a passing parity
+  run: when one is unavailable the affected checks report SKIPPED and the
+  harness fails under the strict skip policy (pass `PARITY_ALLOW_SKIPS=1` only
+  for an explicitly partial run).
 * cmake + ninja + a C++23 compiler for the CLI (or pass a prebuilt binary).
-* No GGUF model weights are needed for any Phase 1 parity check.
+* No GGUF model weights are needed for sections 1-5. Section 6 needs the
+  three released motion GGUF files (`kimodo-soma-rp-v1.1-f32.gguf`,
+  `kimodo-smplx-rp-v1-f32.gguf`, `kimodo-g1-rp-v1-f32.gguf`); they are
+  looked up in `PARITY_MOTION_GGUF`, `PARITY_MOTION_MODEL_DIR`, `models/` and
+  the sibling `kimodo-data/models` directory of the checkout, and are never
+  committed.
+* `g++` (or the compiler used for the CLI) also compiles the two small C++
+  probes against the built `kimodo_constraint` library.
+* `git` is used to record the tested revision and the working-tree state in
+  the report; run from a clean working tree for release evidence.
+* No sibling checkout of the upstream Python repository is required: the
+  upstream sources used for provenance and formula checks are pinned under
+  `fixtures/upstream/` with sha256 values in `fixtures/upstream/MANIFEST.json`.
+
+## Counting and evidence chain
+
+`REPORT.md` states three numbers (M-25): **sections** (the seven top-level
+groups 1, 2a, 2b, 3, 4, 5, 6), **top-level checks** (30 conditioning cases +
+the `crop_move` probe result + T5 verification + one row per T5 CLI case and
+per error path + one result per section 4/5/6) and **individual assertions**
+(the atomic comparisons inside those results, defined in `compare.py`
+`compute_individual_assertions`). `python3 tests/parity/check_report.py`
+verifies that the committed report records a clean working tree at a revision
+that is `HEAD` or an ancestor of `HEAD` followed only by commits touching
+`REPORT.md`/`results.json`, that the overall result is PASS with zero failed
+and zero skipped checks, and that the CLI and reference-manifest sha256 values
+in `REPORT.md` and `results.json` agree.
 
 ## Adding a case
 
 Add an entry to `gen_reference.build_cases()` (deterministic JSON input +
 skeleton + frame count + stats recipe), then re-run
-`tests/parity/run_parity.sh`; the generator and the CLI comparison pick it
-up automatically.
+`tests/parity/run_parity.sh`; the generator, the CLI comparison and the
+`crop_move` section 1b pick it up automatically. The T5 golden inventory
+(`tests/constraint/data/conditioning/manifest.json`) is a separate, fixed set
+of 21 cases whose exact name list is asserted by the T5 coverage guard
+(M-24: an empty or shortened inventory fails).

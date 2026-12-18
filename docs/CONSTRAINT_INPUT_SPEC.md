@@ -1291,8 +1291,14 @@ Per segment index idx with prompt text and segment length num_frame:
 2. constraint_lst_base = [c.crop_move(current_frame, current_frame+num_frame)
    for c in constraint_lst] (constraints are authored on the full sequence;
    crop_move keeps frames inside the segment, rebases to 0; entries with no
-   frames inside are kept as empty constraints - they still run through
-   create_conditions with K=0, harmless).
+   frames inside are kept as empty constraints and still run through
+   create_conditions with K=0).  Executed note: a zero-frame entry is harmless
+   only while another entry of the same write kind still contributes frames;
+   when a gathered write list becomes empty, upstream write_frames raises
+   `RuntimeError: cannot reshape tensor of 0 elements into shape [0, -1]`
+   (observed by the parity harness section 1b on 17 of 46 cropped segments
+   that contain a zero-frame entry).  The C++ module keeps its documented
+   behaviour and treats zero-frame entries as no-ops (9.5 divergence table).
 3. observed_motion, motion_mask = create_conditions_from_constraints_batched(
        constraint_lst_base, lengths, to_normalize=False, device)
    -> [B, num_frame, D] (T = max(lengths) = num_frame).
