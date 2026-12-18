@@ -76,7 +76,8 @@ ctest --test-dir "$BUILD" --output-on-failure -E 'llm-text-session' -j2
 Result: **43/43 pass** on the audit-fix tree `a651fbb` (320.9 s measured while the Debug and
 no-GGML validation builds were running concurrently). 44 tests were registered at that
 tree; 57 are registered on the current tree (regression tests added by the issue #1
-audit), and the full weight-fixture matrix has not been re-run on it — see §13.1.
+audit). The full matrix with the real reference fixture was re-run on the final
+issue #1 audit-fix tree — see §13.1.
 `ctest -E 'llm-text-session'` excludes only the host-blocked
 `kimodo-llm-text-session-cpu` fixture test. Composition: 16 baseline tests
 (sampler/denoiser/quantization/converter, real-weight parity/decode/smoke,
@@ -578,9 +579,17 @@ committed artifact.
 | No-GGML build | configure with `-DKIMODO_GGML_SOURCE_DIR=<empty dir> -DKIMODO_BUILD_TESTS=ON`, build, `ctest` | **20 passed, 1 skipped** of 21 registered (SKIP 77 for `kimodo-capi-test`); configure and build exit 0 |
 | Python suite | `python -m pytest python/tests -q` | **253 passed, 5 skipped** in 91.3 s |
 | Evidence-chain unit tests | `python -m pytest tests/parity/test_evidence_guards.py -q` | **19 passed** |
+| Full Release suite, real reference fixture (final audit-fix tree) | §2.1 configure with `KIMODO_ROOT_PARITY_FIXTURE` pointing at the `smplx-zero-embedding` directory, then `ctest --test-dir "$BUILD" --output-on-failure -j2` | **56 passed, 1 skipped** of 57 registered in 164 s; the skip is the host-blocked `kimodo-llm-text-session-cpu` |
+| Full Release suite, reference fixture absent (final audit-fix tree) | same, with `KIMODO_ROOT_PARITY_FIXTURE` pointing at a missing directory | **48 passed, 0 failed, 9 skipped** of 57 registered; the nine skips are `kimodo-llm-text-session-cpu`, `kimodo-sampler2-test`, `kimodo-root-parity`, `kimodo-body-parity`, `kimodo-fixture-sampler-parity`, `kimodo-denoiser-runtime-{root,body,full}` and `kimodo-decode-test`, all reporting SKIP 77 |
+| No-GGML build (final audit-fix tree) | configure with `-DKIMODO_GGML_SOURCE_DIR=<empty dir> -DKIMODO_BUILD_TESTS=ON`, build, `ctest` | **20 passed, 1 skipped** of 21 registered in 29 s (SKIP 77 for `kimodo-capi-test`) |
+| Python suite with the real binary, motion GGUF, embedding file and text bundle (final audit-fix tree) | `KIMODO_PLUS_CPP=<build>/kmd-generate KIMODO_PLUS_REAL_MODEL=<motion GGUF> KIMODO_PLUS_REAL_EMBEDDING=<4096-float file> KIMODO_PLUS_REAL_TEXT_BUNDLE=<text GGUF> python -m pytest python/tests -q` | **257 passed, 1 skipped** in 119 s; the skip is the intentional `motion_correction is installed` case of `test_09_postprocess.py` |
 
-Not re-run on the audit-fix tree, and therefore **not claimed** for it: the full
-weight-fixture Release matrix of §3.1 (the `smplx-zero-embedding` fixture directory
-is not present on the current host), the Debug assert-build sweep of §3.2, and the
-real-model end-to-end runs of §6–§7, which remain measurements of the frozen tree
-`006da64`.
+On the final audit-fix tree the seven tests that compare against the reference
+fixture report ctest SKIP (77) when the fixture directory is absent, the same
+policy `kimodo-capi-test` and `kimodo-sampler2-test` already followed; a present
+but incomplete fixture directory still fails them. Before that change a missing
+fixture directory made these seven tests fail.
+
+Not re-run on the audit-fix tree, and therefore **not claimed** for it: the Debug
+assert-build sweep of §3.2 and the real-model end-to-end runs of §6–§7, which
+remain measurements of the frozen tree `006da64`.

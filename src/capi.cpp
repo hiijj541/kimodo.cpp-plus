@@ -286,7 +286,7 @@ kimodo_model *kimodo_model_load(const char *motion, const char *text, const char
         if (adapter && *adapter) { set_error(nullptr, err, err_len, "separate text adapters are unsupported; convert a merged native text bundle"); return nullptr; }
         auto loaded = kimodo::model::load(motion, text ? text : "");
         if (!loaded) { set_error(nullptr, err, err_len, loaded.error()); return nullptr; }
-        return new kimodo_model{std::move(*loaded), {}};
+        return new kimodo_model{std::move(*loaded), {}, {}};
     } catch (const std::exception &e) { set_error(nullptr, err, err_len, e.what()); return nullptr; }
     catch (...) { set_error(nullptr, err, err_len, "unknown C++ exception"); return nullptr; }
 }

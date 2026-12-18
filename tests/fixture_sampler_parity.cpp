@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -20,6 +21,10 @@ std::vector<float> read_f32(const std::string &path) {
 
 int main(int argc, char **argv) try {
     if (argc != 2) { std::fprintf(stderr, "usage: kimodo-fixture-sampler-parity FIXTURE_DIR\n"); return 2; }
+    // A host without the reference fixture reports ctest SKIP (77).
+    if (!std::filesystem::is_directory(argv[1])) {
+        std::printf("kimodo-fixture-sampler-parity: skipped (reference fixture directory is missing)\n"); return 77;
+    }
     const std::string dir = std::string(argv[1]) + "/";
     const auto root=read_f32(dir+"root_output.f32"), body=read_f32(dir+"body_output.f32"), expected=read_f32(dir+"sampling_output_0.f32");
     if (root.size() % 15 || body.size() % (3*268)) throw std::runtime_error("unexpected CFG fixture dimensions");

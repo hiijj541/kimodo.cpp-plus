@@ -306,6 +306,15 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       target_link_libraries(kimodo-decode-test PRIVATE kimodo ggml ${KIMODO_VK_LIBS})
       target_compile_definitions(kimodo-decode-test PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
       add_test(NAME kimodo-decode-test COMMAND kimodo-decode-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_ROOT_PARITY_FIXTURE}")
+      # These tests compare against the external smplx-zero-embedding reference
+      # fixture. A host without that directory reports ctest SKIP (77) for them,
+      # the same policy as kimodo-capi-test and kimodo-sampler2-test; a present
+      # but incomplete fixture directory still fails the tests.
+      foreach(kimodo_fixture_test IN ITEMS kimodo-root-parity kimodo-body-parity
+          kimodo-fixture-sampler-parity kimodo-denoiser-runtime-root
+          kimodo-denoiser-runtime-body kimodo-denoiser-runtime-full kimodo-decode-test)
+        set_tests_properties(${kimodo_fixture_test} PROPERTIES SKIP_RETURN_CODE 77)
+      endforeach()
       add_executable(kimodo-generate-smoke tests/generate_smoke.cpp)
       target_link_libraries(kimodo-generate-smoke PRIVATE kimodo)
       add_test(NAME kimodo-generate-smoke COMMAND kimodo-generate-smoke "${KIMODO_ROOT_PARITY_MODEL}")

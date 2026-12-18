@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -26,6 +27,10 @@ std::vector<float> read(const std::string &path) {
 
 int main(int argc, char **argv) try {
     if (argc != 4) return 2;
+    // A host without the reference fixture reports ctest SKIP (77).
+    if (!std::filesystem::is_directory(argv[2])) {
+        std::printf("kimodo-denoiser-runtime-test: skipped (reference fixture directory is missing)\n"); return 77;
+    }
     const std::string directory = std::string(argv[2]) + "/";
     const std::string stage = argv[3];
     auto weights = kimodo::detail::ggml_motion_weights::load(argv[1]);

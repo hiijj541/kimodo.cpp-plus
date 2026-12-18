@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <unordered_map>
@@ -149,6 +150,10 @@ ggml_tensor *transformer_layer(ggml_context *ctx, ggml_tensor *x, const weights 
 int main(int argc, char **argv) try {
     if (argc != 4 || (std::string_view(argv[3]) != "root" && std::string_view(argv[3]) != "body")) {
         std::fprintf(stderr, "usage: kimodo-root-parity MODEL.gguf FIXTURE_DIR {root|body}\n"); return 2;
+    }
+    // A host without the reference fixture reports ctest SKIP (77).
+    if (!std::filesystem::is_directory(argv[2])) {
+        std::printf("kimodo-root-parity: skipped (reference fixture directory is missing)\n"); return 77;
     }
     const std::string stage(argv[3]), prefix = stage + "_model.", f = std::string(argv[2]) + "/";
     const int input_dim = stage == "root" ? 546 : 545;
