@@ -1,0 +1,4367 @@
+{
+  "format": "kimodo-parity-results-public-v1",
+  "generated_utc": "2026-12-18T00:20:30.489292+00:00",
+  "elapsed_seconds": 196.784645,
+  "environment": {
+    "host": {
+      "kernel": "5.15.197-android13-8-g49765e7a6eea-dirty",
+      "userland": "Ubuntu 24.04.5 LTS",
+      "libc": "glibc 2.39",
+      "platform": "Linux-5.15.197-android13-8-g49765e7a6eea-dirty-aarch64-with-glibc2.39",
+      "machine": "aarch64"
+    },
+    "versions": {
+      "python": "3.12.3",
+      "numpy": "1.26.4",
+      "platform": "Linux-5.15.197-android13-8-g49765e7a6eea-dirty-aarch64-with-glibc2.39",
+      "machine": "aarch64",
+      "torch": "2.2.0",
+      "scipy": "1.14.1"
+    },
+    "packages": {
+      "kimodo": "python/kimodo/__init__.py",
+      "kimodo_plus": "python/kimodo_plus/__init__.py",
+      "motion_correction": "python/MotionCorrection/python/motion_correction/__init__.py"
+    },
+    "git": {
+      "commit": "c14a13f315937a0cf2081ee94cf7c84b2dfd8ab0",
+      "branch": "main",
+      "describe": "c14a13f",
+      "working_tree": "clean",
+      "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "reference": {
+    "manifest_path": "tests/parity/out/reference/manifest.json",
+    "generator": "tests/parity/gen_reference.py",
+    "generator_sha256": "f48d73ad75a114c941dbbb7728c14586fccbfba36ca72fea0b4678eeea305e42",
+    "oracle_sha256": "ae155e6b0be1a43e5a741bd0b18a1c9d24ccc494e1ca0c0a15559752ce68cba8",
+    "case_count": 30,
+    "manifest_sha256": "d2fff0aad2b302ffe522dfce20b813aa0ae4543a5dd29c8aace3f08d8749b4a0",
+    "tolerances": {
+      "cpp_observed_max_abs": 1e-05,
+      "cpp_fk_max_abs": 1e-05,
+      "oracle_vs_upstream_max_abs": 2e-05,
+      "mask": "bit-identical 0/1"
+    }
+  },
+  "cli": {
+    "path": "tests/parity/out/build/src/constraint/kmd-constraint-dump",
+    "sha256": "5395d3bf3f2f247b55a3bc53740825cf39fa272881242c649244c4926bceecca"
+  },
+  "summary": {
+    "overall": "PASS",
+    "passed": 86,
+    "failed": 0,
+    "skipped": 0,
+    "total": 86,
+    "failures": [],
+    "allow_skips": false,
+    "require_models": true,
+    "external_artifact_skips": 0,
+    "sections": 7,
+    "top_level_checks": 86,
+    "individual_assertions": 1410,
+    "tolerances": {
+      "observed_max_abs": 1e-05,
+      "fk_max_abs": 1e-05,
+      "oracle_max_abs": 2e-05,
+      "mask": "exact 0/1 f32"
+    }
+  },
+  "parity_cases": [
+    {
+      "name": "demo_kimodo-soma-rp_03_full_body_keyframes",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 135,
+      "status": "PASS",
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 3.5762786865234375e-07,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-soma-rp_04_ee_constraint",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 95,
+      "status": "PASS",
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 3.5762786865234375e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 1.7881393432617188e-07,
+      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-soma-rp_05_root_path",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 300,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-soma-rp_06_root_waypoints",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 181,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-soma-rp_07_mixed_constraints",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 152,
+      "status": "PASS",
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 1.341104507446289e-07,
+      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-g1-rp_02_multi_text_ee_constraint",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 156,
+      "status": "PASS",
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 3.5762786865234375e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 4.76837158203125e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.172325134277344e-07,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-g1-rp_03_full_body_keyframes",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 149,
+      "status": "PASS",
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.6193599700927734e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.6193599700927734e-07,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-g1-rp_04_ee_constraint",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 130,
+      "status": "PASS",
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-g1-rp_05_root_path",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 181,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "demo_kimodo-g1-rp_06_root_waypoints",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 241,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "cross30to77_kimodo-soma-rp_03_full_body_keyframes",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 135,
+      "status": "PASS",
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.172325134277344e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 5.662441253662109e-07,
+      "problems": []
+    },
+    {
+      "name": "cross30to77_kimodo-soma-rp_04_ee_constraint",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 95,
+      "status": "PASS",
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.682209014892578e-07,
+      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
+      "problems": []
+    },
+    {
+      "name": "cross30to77_kimodo-soma-rp_05_root_path",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 300,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "cross30to77_kimodo-soma-rp_06_root_waypoints",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 181,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "cross30to77_kimodo-soma-rp_07_mixed_constraints",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 152,
+      "status": "PASS",
+      "raw_max_abs": 4.76837158203125e-07,
+      "normalized_max_abs": 8.642673492431641e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 4.76837158203125e-07,
+      "cli_vs_oracle_normalized_max_abs": 8.642673492431641e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_all7_smplx22",
+      "skeleton": "smplx22",
+      "joints": 22,
+      "frames": 17,
+      "status": "PASS",
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 3.5762786865234375e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 5.960464477539062e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_all7_somaskel30",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 17,
+      "status": "PASS",
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.172325134277344e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 5.960464477539062e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_all7_somaskel77",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 17,
+      "status": "PASS",
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.76837158203125e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_all7_g1skel34",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 17,
+      "status": "PASS",
+      "raw_max_abs": 2.980232238769531e-07,
+      "normalized_max_abs": 5.960464477539062e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_cross77to30_somaskel30",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 8,
+      "status": "PASS",
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.76837158203125e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_cross30to77_somaskel77",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 7,
+      "status": "PASS",
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.76837158203125e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 3.5762786865234375e-07,
+      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_smooth_root_3comp_quirk_somaskel30",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 6,
+      "status": "PASS",
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 2.980232238769531e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 3.5762786865234375e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_duplicate_frames_somaskel30",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 8,
+      "status": "PASS",
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.172325134277344e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.172325134277344e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_empty_constraints_smplx22",
+      "skeleton": "smplx22",
+      "joints": 22,
+      "frames": 4,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "synthetic_empty_constraints_somaskel30",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 4,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "synthetic_empty_constraints_somaskel77",
+      "skeleton": "somaskel77",
+      "joints": 77,
+      "frames": 4,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "synthetic_empty_constraints_g1skel34",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 4,
+      "status": "PASS",
+      "raw_max_abs": 0.0,
+      "normalized_max_abs": 0.0,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 0.0,
+      "cli_vs_oracle_normalized_max_abs": 0.0,
+      "problems": []
+    },
+    {
+      "name": "synthetic_batch_shared_somaskel30",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 9,
+      "status": "PASS",
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 2.980232238769531e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_custom_stats_somaskel30",
+      "skeleton": "somaskel30",
+      "joints": 30,
+      "frames": 6,
+      "status": "PASS",
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.980232238769531e-07,
+      "cli_vs_oracle_normalized_max_abs": 3.5762786865234375e-07,
+      "problems": []
+    },
+    {
+      "name": "synthetic_custom_stats_g1skel34",
+      "skeleton": "g1skel34",
+      "joints": 34,
+      "frames": 5,
+      "status": "PASS",
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 3.5762786865234375e-07,
+      "raw_mask_mismatches": 0,
+      "normalized_mask_mismatches": 0,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
+      "problems": []
+    }
+  ],
+  "crop_move": {
+    "status": "PASS",
+    "reason": null,
+    "probe": {
+      "source": "crop_move_probe.cpp",
+      "source_sha256": "86d0f02acfc8599a3aa8c639e5c8d77a5667dff7a6f0dad4d3146dc5c7c20a17",
+      "binary_sha256": "4b42956e9a7a287979906350417227629e9ac32e35eda0c8180a55f118e717f1"
+    },
+    "summary": {
+      "cases": 30,
+      "rows": 120,
+      "rejections": 4,
+      "windows_per_case_max": 4
+    },
+    "rows": [
+      {
+        "name": "demo_kimodo-soma-rp_03_full_body_keyframes[27:108]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 81,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_03_full_body_keyframes[0:67]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 67,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_03_full_body_keyframes[67:135]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 68,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_03_full_body_keyframes[134:135]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 5.960464477539063e-08,
+        "normalized_max_abs": 1.1920928955078125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_04_ee_constraint[19:76]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 57,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_04_ee_constraint[0:47]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 47,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_04_ee_constraint[47:95]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 48,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_04_ee_constraint[94:95]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_05_root_path[60:240]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 180,
+        "status": "PASS",
+        "selected_frames": 180,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_05_root_path[0:150]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 150,
+        "status": "PASS",
+        "selected_frames": 150,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_05_root_path[150:300]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 150,
+        "status": "PASS",
+        "selected_frames": 150,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_05_root_path[299:300]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_06_root_waypoints[36:145]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 109,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_06_root_waypoints[0:90]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 90,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_06_root_waypoints[90:181]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 91,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_06_root_waypoints[180:181]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_07_mixed_constraints[30:122]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 92,
+        "status": "PASS",
+        "selected_frames": 93,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_07_mixed_constraints[0:76]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 76,
+        "status": "PASS",
+        "selected_frames": 76,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_07_mixed_constraints[76:152]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 76,
+        "status": "PASS",
+        "selected_frames": 77,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-soma-rp_07_mixed_constraints[151:152]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_02_multi_text_ee_constraint[31:125]",
+        "window": "interior",
+        "skeleton": "g1skel34",
+        "frames": 94,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_02_multi_text_ee_constraint[0:78]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 78,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_02_multi_text_ee_constraint[78:156]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 78,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_02_multi_text_ee_constraint[155:156]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_03_full_body_keyframes[29:120]",
+        "window": "interior",
+        "skeleton": "g1skel34",
+        "frames": 91,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.6193599700927734e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_03_full_body_keyframes[0:74]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 74,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.3527612686157227e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_03_full_body_keyframes[74:149]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 75,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.6193599700927734e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_03_full_body_keyframes[148:149]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 5.960464477539063e-08,
+        "normalized_max_abs": 1.1920928955078125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_04_ee_constraint[26:104]",
+        "window": "interior",
+        "skeleton": "g1skel34",
+        "frames": 78,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 2,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_04_ee_constraint[0:65]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 65,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_04_ee_constraint[65:130]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 65,
+        "status": "PASS",
+        "selected_frames": 3,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 2,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_04_ee_constraint[129:130]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 8.940696716308594e-08,
+        "normalized_max_abs": 1.7881393432617188e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 3,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_05_root_path[36:145]",
+        "window": "interior",
+        "skeleton": "g1skel34",
+        "frames": 109,
+        "status": "PASS",
+        "selected_frames": 109,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_05_root_path[0:90]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 90,
+        "status": "PASS",
+        "selected_frames": 90,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_05_root_path[90:181]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 91,
+        "status": "PASS",
+        "selected_frames": 91,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_05_root_path[180:181]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_06_root_waypoints[48:193]",
+        "window": "interior",
+        "skeleton": "g1skel34",
+        "frames": 145,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_06_root_waypoints[0:120]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 120,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_06_root_waypoints[120:241]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 121,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "demo_kimodo-g1-rp_06_root_waypoints[240:241]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_03_full_body_keyframes[27:108]",
+        "window": "interior",
+        "skeleton": "somaskel77",
+        "frames": 81,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_03_full_body_keyframes[0:67]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 67,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_03_full_body_keyframes[67:135]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 68,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_03_full_body_keyframes[134:135]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_04_ee_constraint[19:76]",
+        "window": "interior",
+        "skeleton": "somaskel77",
+        "frames": 57,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_04_ee_constraint[0:47]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 47,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_04_ee_constraint[47:95]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 48,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_04_ee_constraint[94:95]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_05_root_path[60:240]",
+        "window": "interior",
+        "skeleton": "somaskel77",
+        "frames": 180,
+        "status": "PASS",
+        "selected_frames": 180,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_05_root_path[0:150]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 150,
+        "status": "PASS",
+        "selected_frames": 150,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_05_root_path[150:300]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 150,
+        "status": "PASS",
+        "selected_frames": 150,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_05_root_path[299:300]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_06_root_waypoints[36:145]",
+        "window": "interior",
+        "skeleton": "somaskel77",
+        "frames": 109,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_06_root_waypoints[0:90]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 90,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_06_root_waypoints[90:181]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 91,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_06_root_waypoints[180:181]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_07_mixed_constraints[30:122]",
+        "window": "interior",
+        "skeleton": "somaskel77",
+        "frames": 92,
+        "status": "PASS",
+        "selected_frames": 93,
+        "raw_max_abs": 4.76837158203125e-07,
+        "normalized_max_abs": 8.642673492431641e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_07_mixed_constraints[0:76]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 76,
+        "status": "PASS",
+        "selected_frames": 76,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_07_mixed_constraints[76:152]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 76,
+        "status": "PASS",
+        "selected_frames": 77,
+        "raw_max_abs": 4.76837158203125e-07,
+        "normalized_max_abs": 8.642673492431641e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "cross30to77_kimodo-soma-rp_07_mixed_constraints[151:152]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_smplx22[3:14]",
+        "window": "interior",
+        "skeleton": "smplx22",
+        "frames": 11,
+        "status": "PASS",
+        "selected_frames": 7,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_smplx22[0:8]",
+        "window": "head",
+        "skeleton": "smplx22",
+        "frames": 8,
+        "status": "PASS",
+        "selected_frames": 8,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_smplx22[8:17]",
+        "window": "tail",
+        "skeleton": "smplx22",
+        "frames": 9,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 1.4901161193847656e-07,
+        "normalized_max_abs": 2.682209014892578e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 4,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_smplx22[16:17]",
+        "window": "final_frame",
+        "skeleton": "smplx22",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 8,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel30[3:14]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 11,
+        "status": "PASS",
+        "selected_frames": 7,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel30[0:8]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 8,
+        "status": "PASS",
+        "selected_frames": 8,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel30[8:17]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 9,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 4,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel30[16:17]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 8,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel77[3:14]",
+        "window": "interior",
+        "skeleton": "somaskel77",
+        "frames": 11,
+        "status": "PASS",
+        "selected_frames": 7,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel77[0:8]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 8,
+        "status": "PASS",
+        "selected_frames": 8,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel77[8:17]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 9,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 4,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_somaskel77[16:17]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 8,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_g1skel34[3:14]",
+        "window": "interior",
+        "skeleton": "g1skel34",
+        "frames": 11,
+        "status": "PASS",
+        "selected_frames": 7,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_g1skel34[0:8]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 8,
+        "status": "PASS",
+        "selected_frames": 8,
+        "raw_max_abs": 2.980232238769531e-07,
+        "normalized_max_abs": 5.960464477539062e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_g1skel34[8:17]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 9,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 4,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all7_g1skel34[16:17]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 8,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross77to30_somaskel30[1:7]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 6,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross77to30_somaskel30[0:4]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross77to30_somaskel30[4:8]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.5273690223693848e-07,
+        "normalized_max_abs": 2.7567148208618164e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross77to30_somaskel30[7:8]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 3,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross30to77_somaskel77[1:6]",
+        "window": "interior",
+        "skeleton": "somaskel77",
+        "frames": 5,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross30to77_somaskel77[0:3]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 3,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross30to77_somaskel77[3:7]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross30to77_somaskel77[6:7]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 3,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_smooth_root_3comp_quirk_somaskel30[1:5]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 3,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_smooth_root_3comp_quirk_somaskel30[0:3]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 3,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_smooth_root_3comp_quirk_somaskel30[3:6]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 3,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 2,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_smooth_root_3comp_quirk_somaskel30[5:6]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 3,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_duplicate_frames_somaskel30[1:7]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 6,
+        "status": "PASS",
+        "selected_frames": 6,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_duplicate_frames_somaskel30[0:4]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 4,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_duplicate_frames_somaskel30[4:8]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 4,
+        "raw_max_abs": 2.086162567138672e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 2,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_duplicate_frames_somaskel30[7:8]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 6,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_smplx22[0:4]",
+        "window": "whole",
+        "skeleton": "smplx22",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_smplx22[0:2]",
+        "window": "head",
+        "skeleton": "smplx22",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_smplx22[2:4]",
+        "window": "tail",
+        "skeleton": "smplx22",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_smplx22[3:4]",
+        "window": "final_frame",
+        "skeleton": "smplx22",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel30[0:4]",
+        "window": "whole",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel30[0:2]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel30[2:4]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel30[3:4]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel77[0:4]",
+        "window": "whole",
+        "skeleton": "somaskel77",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel77[0:2]",
+        "window": "head",
+        "skeleton": "somaskel77",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel77[2:4]",
+        "window": "tail",
+        "skeleton": "somaskel77",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel77[3:4]",
+        "window": "final_frame",
+        "skeleton": "somaskel77",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_g1skel34[0:4]",
+        "window": "whole",
+        "skeleton": "g1skel34",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_g1skel34[0:2]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_g1skel34[2:4]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_g1skel34[3:4]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_batch_shared_somaskel30[1:8]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 7,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_batch_shared_somaskel30[0:4]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_batch_shared_somaskel30[4:9]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 5,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_batch_shared_somaskel30[8:9]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 2,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_somaskel30[1:5]",
+        "window": "interior",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "selected_frames": 3,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_somaskel30[0:3]",
+        "window": "head",
+        "skeleton": "somaskel30",
+        "frames": 3,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 1.1920928955078125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_somaskel30[3:6]",
+        "window": "tail",
+        "skeleton": "somaskel30",
+        "frames": 3,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 2,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_somaskel30[5:6]",
+        "window": "final_frame",
+        "skeleton": "somaskel30",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 3,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_g1skel34[1:4]",
+        "window": "interior",
+        "skeleton": "g1skel34",
+        "frames": 3,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_g1skel34[0:2]",
+        "window": "head",
+        "skeleton": "g1skel34",
+        "frames": 2,
+        "status": "PASS",
+        "selected_frames": 1,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 1,
+        "documented_divergence": true,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_g1skel34[2:5]",
+        "window": "tail",
+        "skeleton": "g1skel34",
+        "frames": 3,
+        "status": "PASS",
+        "selected_frames": 2,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 0,
+        "documented_divergence": false,
+        "problems": []
+      },
+      {
+        "name": "synthetic_custom_stats_g1skel34[4:5]",
+        "window": "final_frame",
+        "skeleton": "g1skel34",
+        "frames": 1,
+        "status": "PASS",
+        "selected_frames": 0,
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "zero_frame_constraints": 2,
+        "documented_divergence": true,
+        "problems": []
+      }
+    ],
+    "rejections": [
+      {
+        "name": "crop_move_cross_skeleton/smplx22_to_somaskel30",
+        "status": "PASS",
+        "probe_exit": 3,
+        "problems": []
+      },
+      {
+        "name": "crop_move_cross_skeleton/somaskel30_to_somaskel77",
+        "status": "PASS",
+        "probe_exit": 3,
+        "problems": []
+      },
+      {
+        "name": "crop_move_cross_skeleton/somaskel77_to_g1skel34",
+        "status": "PASS",
+        "probe_exit": 3,
+        "problems": []
+      },
+      {
+        "name": "crop_move_cross_skeleton/g1skel34_to_smplx22",
+        "status": "PASS",
+        "probe_exit": 3,
+        "problems": []
+      }
+    ]
+  },
+  "t5": {
+    "verification": {
+      "status": "PASS",
+      "pass": true,
+      "manifest_sha256": "39ab5b78767984335d57da1fed463efbf93f820ecc82d3560afef3a62dd07efe",
+      "coverage": {
+        "expected_case_count": 21,
+        "actual_case_count": 21,
+        "missing_cases": [],
+        "unexpected_cases": []
+      },
+      "problems": [],
+      "modules": {
+        "constraints_py": {
+          "recorded": "f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d",
+          "vendored": "f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d",
+          "identical_to_recorded": true,
+          "upstream_fixture": null,
+          "upstream_fixture_sha256": null,
+          "documented_adaptation_ok": null
+        },
+        "kinematics_py": {
+          "recorded": "887ad65341669f6c6ee24031529f2cb86c35020892aba255fa3f4bfd2265101e",
+          "vendored": "887ad65341669f6c6ee24031529f2cb86c35020892aba255fa3f4bfd2265101e",
+          "identical_to_recorded": true,
+          "upstream_fixture": null,
+          "upstream_fixture_sha256": null,
+          "documented_adaptation_ok": null
+        },
+        "transforms_py": {
+          "recorded": "af0662a962d4674ed4723bdcb56592210c698076af6f8069a54a39d1e3ea2bff",
+          "vendored": "af0662a962d4674ed4723bdcb56592210c698076af6f8069a54a39d1e3ea2bff",
+          "identical_to_recorded": true,
+          "upstream_fixture": null,
+          "upstream_fixture_sha256": null,
+          "documented_adaptation_ok": null
+        },
+        "feature_utils_py": {
+          "recorded": "5abbed7aa0cad06cc125ff542c8e22bf16bf7cb4f3543720ccf90763302946b8",
+          "vendored": "5abbed7aa0cad06cc125ff542c8e22bf16bf7cb4f3543720ccf90763302946b8",
+          "identical_to_recorded": true,
+          "upstream_fixture": null,
+          "upstream_fixture_sha256": null,
+          "documented_adaptation_ok": null
+        },
+        "conditioning_py": {
+          "recorded": "3eaaefffa926f9f1925353ff1e9b206f5a735989d9f6f092969e972cb9c27b06",
+          "vendored": "3eaaefffa926f9f1925353ff1e9b206f5a735989d9f6f092969e972cb9c27b06",
+          "identical_to_recorded": true,
+          "upstream_fixture": null,
+          "upstream_fixture_sha256": null,
+          "documented_adaptation_ok": null
+        },
+        "kimodo_motionrep_py": {
+          "recorded": "c6ef8783d349fa0e371c203170d3a2f4e63d2e8964648627b570f88d6673765a",
+          "vendored": "c6ef8783d349fa0e371c203170d3a2f4e63d2e8964648627b570f88d6673765a",
+          "identical_to_recorded": true,
+          "upstream_fixture": null,
+          "upstream_fixture_sha256": null,
+          "documented_adaptation_ok": null
+        },
+        "base_py": {
+          "recorded": "e1e21b5b6d2814eb0ff700270b4d46a472e3740ea61e8f5d973f8c9e4420457e",
+          "vendored": "e1e21b5b6d2814eb0ff700270b4d46a472e3740ea61e8f5d973f8c9e4420457e",
+          "identical_to_recorded": true,
+          "upstream_fixture": null,
+          "upstream_fixture_sha256": null,
+          "documented_adaptation_ok": null
+        },
+        "stats_py": {
+          "recorded": "87e8cf74021779d1a2f6db5c340d6a39207f095b973b1564601ee54dcfbfb796",
+          "vendored": "f22e16ec97cbc982044805de41071ef3cb0fb610a631fa0cedfe147c6cc4a0ca",
+          "identical_to_recorded": false,
+          "upstream_fixture": "tests/parity/fixtures/upstream/kimodo/motion_rep/stats.py",
+          "upstream_fixture_sha256": "87e8cf74021779d1a2f6db5c340d6a39207f095b973b1564601ee54dcfbfb796",
+          "documented_adaptation_ok": true
+        }
+      },
+      "skeleton_data_json": {
+        "recorded": "ae302ce522823e792772bbe56ea97dd1e031a1fb046bf3b826e1e6c9b8e2a272",
+        "actual": "ae302ce522823e792772bbe56ea97dd1e031a1fb046bf3b826e1e6c9b8e2a272",
+        "identical": true
+      },
+      "oracle": {
+        "recorded": "ae155e6b0be1a43e5a741bd0b18a1c9d24ccc494e1ca0c0a15559752ce68cba8",
+        "actual": "ae155e6b0be1a43e5a741bd0b18a1c9d24ccc494e1ca0c0a15559752ce68cba8",
+        "identical": true
+      },
+      "generator": {
+        "path": "tools/gen_conditioning_golden.py",
+        "recorded": "474778d34262e5902c9203c7d609cc19c804c854ccaa861f6a20a552dcecf492",
+        "actual": "474778d34262e5902c9203c7d609cc19c804c854ccaa861f6a20a552dcecf492",
+        "identical": true
+      },
+      "cases": [
+        {
+          "name": "demo_soma-rp_03_full_body_keyframes",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 1.1920928955078125e-07,
+          "oracle_normalized_max_abs": 2.384185791015625e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_soma-rp_04_ee_constraint",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 1.1920928955078125e-07,
+          "oracle_normalized_max_abs": 2.384185791015625e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_soma-rp_05_root_path",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 0.0,
+          "oracle_normalized_max_abs": 0.0,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_soma-rp_06_root_waypoints",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 0.0,
+          "oracle_normalized_max_abs": 0.0,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_soma-rp_07_mixed_constraints",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 1.1920928955078125e-07,
+          "oracle_normalized_max_abs": 2.384185791015625e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_g1-rp_02_multi_text_ee_constraint",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.384185791015625e-07,
+          "oracle_normalized_max_abs": 4.172325134277344e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_g1-rp_03_full_body_keyframes",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.384185791015625e-07,
+          "oracle_normalized_max_abs": 4.6193599700927734e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_g1-rp_04_ee_constraint",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 1.1920928955078125e-07,
+          "oracle_normalized_max_abs": 2.207234501838684e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_g1-rp_05_root_path",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 0.0,
+          "oracle_normalized_max_abs": 0.0,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "demo_g1-rp_06_root_waypoints",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 0.0,
+          "oracle_normalized_max_abs": 0.0,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_all_types_smplx22",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.384185791015625e-07,
+          "oracle_normalized_max_abs": 4.76837158203125e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_all_types_somaskel30",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.980232238769531e-07,
+          "oracle_normalized_max_abs": 5.364418029785156e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_all_types_somaskel77",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.384185791015625e-07,
+          "oracle_normalized_max_abs": 4.76837158203125e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_all_types_g1skel34",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.384185791015625e-07,
+          "oracle_normalized_max_abs": 2.384185791015625e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_3d_smooth_root_quirk_somaskel30",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 1.1920928955078125e-07,
+          "oracle_normalized_max_abs": 2.384185791015625e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_duplicate_frames_last_wins_somaskel30",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.384185791015625e-07,
+          "oracle_normalized_max_abs": 4.76837158203125e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_cross_soma30_json_on_soma77_session",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 8.046627044677734e-07,
+          "oracle_normalized_max_abs": 1.4901161193847656e-06,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_cross_soma77_json_on_soma30_session",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 2.384185791015625e-07,
+          "oracle_normalized_max_abs": 4.76837158203125e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_empty_constraints_somaskel30",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 0.0,
+          "oracle_normalized_max_abs": 0.0,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_zero_frame_condition_somaskel30",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 0.0,
+          "oracle_normalized_max_abs": 0.0,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        },
+        {
+          "name": "synthetic_smooth_root_fallback_somaskel30",
+          "status": "PASS",
+          "raw_max_abs": 0.0,
+          "normalized_max_abs": 0.0,
+          "mask_mismatches": 0,
+          "oracle_raw_max_abs": 1.1920928955078125e-07,
+          "oracle_normalized_max_abs": 2.384185791015625e-07,
+          "oracle_mask_mismatches": 0,
+          "problems": []
+        }
+      ]
+    },
+    "cli_vs_committed": [
+      {
+        "name": "demo_soma-rp_03_full_body_keyframes",
+        "skeleton": "somaskel30",
+        "frames": 135,
+        "status": "PASS",
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.980232238769531e-07,
+        "problems": []
+      },
+      {
+        "name": "demo_soma-rp_04_ee_constraint",
+        "skeleton": "somaskel30",
+        "frames": 95,
+        "status": "PASS",
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 1.7881393432617188e-07,
+        "problems": []
+      },
+      {
+        "name": "demo_soma-rp_05_root_path",
+        "skeleton": "somaskel30",
+        "frames": 300,
+        "status": "PASS",
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 0.0,
+        "problems": []
+      },
+      {
+        "name": "demo_soma-rp_06_root_waypoints",
+        "skeleton": "somaskel30",
+        "frames": 181,
+        "status": "PASS",
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 0.0,
+        "problems": []
+      },
+      {
+        "name": "demo_soma-rp_07_mixed_constraints",
+        "skeleton": "somaskel30",
+        "frames": 152,
+        "status": "PASS",
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 1.341104507446289e-07,
+        "problems": []
+      },
+      {
+        "name": "demo_g1-rp_02_multi_text_ee_constraint",
+        "skeleton": "g1skel34",
+        "frames": 156,
+        "status": "PASS",
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 4.76837158203125e-07,
+        "problems": []
+      },
+      {
+        "name": "demo_g1-rp_03_full_body_keyframes",
+        "skeleton": "g1skel34",
+        "frames": 149,
+        "status": "PASS",
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.6193599700927734e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.980232238769531e-07,
+        "problems": []
+      },
+      {
+        "name": "demo_g1-rp_04_ee_constraint",
+        "skeleton": "g1skel34",
+        "frames": 130,
+        "status": "PASS",
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.384185791015625e-07,
+        "problems": []
+      },
+      {
+        "name": "demo_g1-rp_05_root_path",
+        "skeleton": "g1skel34",
+        "frames": 181,
+        "status": "PASS",
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 0.0,
+        "problems": []
+      },
+      {
+        "name": "demo_g1-rp_06_root_waypoints",
+        "skeleton": "g1skel34",
+        "frames": 241,
+        "status": "PASS",
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 0.0,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all_types_smplx22",
+        "skeleton": "smplx22",
+        "frames": 12,
+        "status": "PASS",
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.384185791015625e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all_types_somaskel30",
+        "skeleton": "somaskel30",
+        "frames": 12,
+        "status": "PASS",
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.384185791015625e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all_types_somaskel77",
+        "skeleton": "somaskel77",
+        "frames": 12,
+        "status": "PASS",
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 3.5762786865234375e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_all_types_g1skel34",
+        "skeleton": "g1skel34",
+        "frames": 12,
+        "status": "PASS",
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.980232238769531e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_3d_smooth_root_quirk_somaskel30",
+        "skeleton": "somaskel30",
+        "frames": 5,
+        "status": "PASS",
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.2351741790771484e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_duplicate_frames_last_wins_somaskel30",
+        "skeleton": "somaskel30",
+        "frames": 4,
+        "status": "PASS",
+        "raw_max_abs": 9.5367431640625e-07,
+        "normalized_max_abs": 1.9073486328125e-06,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.980232238769531e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross_soma30_json_on_soma77_session",
+        "skeleton": "somaskel77",
+        "frames": 12,
+        "status": "PASS",
+        "raw_max_abs": 5.066394805908203e-07,
+        "normalized_max_abs": 8.940696716308594e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 5.662441253662109e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_cross_soma77_json_on_soma30_session",
+        "skeleton": "somaskel30",
+        "frames": 12,
+        "status": "PASS",
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.980232238769531e-07,
+        "problems": []
+      },
+      {
+        "name": "synthetic_empty_constraints_somaskel30",
+        "skeleton": "somaskel30",
+        "frames": 6,
+        "status": "PASS",
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 0.0,
+        "problems": []
+      },
+      {
+        "name": "synthetic_zero_frame_condition_somaskel30",
+        "skeleton": "somaskel30",
+        "frames": 0,
+        "status": "PASS",
+        "raw_max_abs": 0.0,
+        "normalized_max_abs": 0.0,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 0.0,
+        "problems": []
+      },
+      {
+        "name": "synthetic_smooth_root_fallback_somaskel30",
+        "skeleton": "somaskel30",
+        "frames": 6,
+        "status": "PASS",
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_mask_mismatches": 0,
+        "normalized_mask_mismatches": 0,
+        "fk_max_abs": 2.384185791015625e-07,
+        "problems": []
+      }
+    ]
+  },
+  "error_paths": [
+    {
+      "name": "missing_joint_names_base_ee",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "KeyError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "unknown_ee_joint_name",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "ValueError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "joint_count_mismatch_22_on_30",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "ValueError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "root2d_missing_smooth_root",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "KeyError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "fullbody_missing_local_rots",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "KeyError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "fullbody_missing_root_positions",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "KeyError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "smooth_root_length_mismatch",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "AssertionError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "frame_out_of_range",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "IndexError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "negative_frame_documented_divergence",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": false,
+        "type": null
+      },
+      "cli_exit": 1,
+      "documented_divergence": "Upstream Python indexes observed[-1] and silently wraps to the last frame; the C++ port rejects negative frame indices (spec 9.5).",
+      "problems": []
+    },
+    {
+      "name": "json_not_array",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "TypeError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "json_entry_not_object",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "TypeError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "unknown_constraint_type",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "KeyError"
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "empty_constraints_ok",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": false,
+        "type": null
+      },
+      "cli_exit": 0,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "duplicate_frames_last_wins_ok",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": false,
+        "type": null
+      },
+      "cli_exit": 0,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "custom_stats_ok",
+      "kind": "semantic",
+      "status": "PASS",
+      "upstream": {
+        "raised": false,
+        "type": null
+      },
+      "cli_exit": 0,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "help_exits_zero",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 0,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "no_arguments_usage_error",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 2,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "unknown_option",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 2,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "unknown_skeleton",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 2,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "missing_constraints_file",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "stats_size_mismatch",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "invalid_to_normalize",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 2,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "unknown_stats_recipe",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 2,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "empty_batch_lengths",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "batch_frame_out_of_range",
+      "kind": "cli",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": 1,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "skeleton_alias_soma30",
+      "kind": "equivalence",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": null,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "skeleton_alias_g1",
+      "kind": "equivalence",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": null,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "normalize_flag_spellings",
+      "kind": "equivalence",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": null,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "stats_file_vs_builtin_canonical",
+      "kind": "equivalence",
+      "status": "PASS",
+      "upstream": {
+        "raised": null,
+        "type": null
+      },
+      "cli_exit": null,
+      "documented_divergence": null,
+      "problems": []
+    },
+    {
+      "name": "global_positions_without_smooth_root",
+      "kind": "library_guard",
+      "status": "PASS",
+      "upstream": {
+        "raised": true,
+        "type": "ValueError"
+      },
+      "cli_exit": null,
+      "documented_divergence": null,
+      "problems": []
+    }
+  ],
+  "pipeline": {
+    "status": "PASS",
+    "reason": null,
+    "summary": {
+      "passed": 83,
+      "failed": 0,
+      "skipped": 0,
+      "total": 83
+    },
+    "checks": [
+      {
+        "name": "vendored_stack",
+        "status": "PASS",
+        "measured": "2.2.0"
+      },
+      {
+        "name": "motion_correction_extension",
+        "status": "PASS",
+        "measured": "True"
+      },
+      {
+        "name": "demo_inventory",
+        "status": "PASS",
+        "measured": "16 demos: ['kimodo-g1-rp/01_single_text_prompt', 'kimodo-g1-rp/02_multi_text_ee_constraint', 'kimodo-g1-rp/03_full_body_keyframes', 'kimodo-g1-rp/04_ee_constraint', 'kimodo-g1-rp/05_root_path', 'kimodo-g1-rp/06_root_waypoints', 'kimodo-g1-rp/07_text_terrain', 'kimodo-g1-rp/08_text_object', 'kimodo-s"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/01_single_text_prompt]",
+        "status": "PASS",
+        "measured": "J=34 T=150 fk_posed_max_abs=2.384e-07 fk_rot_max_abs=8.941e-07"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/02_multi_text_ee_constraint]",
+        "status": "PASS",
+        "measured": "J=34 T=228 fk_posed_max_abs=2.384e-07 fk_rot_max_abs=9.537e-07"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "J=34 T=150 fk_posed_max_abs=2.384e-07 fk_rot_max_abs=9.537e-07"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/04_ee_constraint]",
+        "status": "PASS",
+        "measured": "J=34 T=149 fk_posed_max_abs=2.384e-07 fk_rot_max_abs=1.192e-06"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/05_root_path]",
+        "status": "PASS",
+        "measured": "J=34 T=181 fk_posed_max_abs=2.384e-07 fk_rot_max_abs=1.192e-06"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/06_root_waypoints]",
+        "status": "PASS",
+        "measured": "J=34 T=241 fk_posed_max_abs=4.768e-07 fk_rot_max_abs=1.192e-06"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/07_text_terrain]",
+        "status": "PASS",
+        "measured": "J=34 T=105 fk_posed_max_abs=2.384e-07 fk_rot_max_abs=9.537e-07"
+      },
+      {
+        "name": "demo_load[kimodo-g1-rp/08_text_object]",
+        "status": "PASS",
+        "measured": "J=34 T=151 fk_posed_max_abs=2.384e-07 fk_rot_max_abs=1.073e-06"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/01_single_text_prompt]",
+        "status": "PASS",
+        "measured": "J=30 T=150 fk_posed_max_abs=9.537e-07 fk_rot_max_abs=2.384e-06"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/02_multi_text_prompt]",
+        "status": "PASS",
+        "measured": "J=30 T=227 fk_posed_max_abs=1.907e-06 fk_rot_max_abs=3.099e-06"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "J=30 T=150 fk_posed_max_abs=1.013e-06 fk_rot_max_abs=2.742e-06"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/04_ee_constraint]",
+        "status": "PASS",
+        "measured": "J=30 T=151 fk_posed_max_abs=1.073e-06 fk_rot_max_abs=2.742e-06"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/05_root_path]",
+        "status": "PASS",
+        "measured": "J=30 T=300 fk_posed_max_abs=9.537e-07 fk_rot_max_abs=8.941e-07"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/06_root_waypoints]",
+        "status": "PASS",
+        "measured": "J=30 T=181 fk_posed_max_abs=7.749e-07 fk_rot_max_abs=2.980e-06"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/07_mixed_constraints]",
+        "status": "PASS",
+        "measured": "J=30 T=152 fk_posed_max_abs=1.013e-06 fk_rot_max_abs=2.384e-06"
+      },
+      {
+        "name": "demo_load[kimodo-soma-rp/08_stylized_text]",
+        "status": "PASS",
+        "measured": "J=30 T=121 fk_posed_max_abs=9.537e-07 fk_rot_max_abs=2.682e-06"
+      },
+      {
+        "name": "demo_fk_consistency",
+        "status": "PASS",
+        "measured": "max posed 1.907e-06 (tol 0.0002), max rotation 3.099e-06 (tol 1e-05)"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/01_single_text_prompt]",
+        "status": "PASS",
+        "measured": "D=417 local=4.768e-07 global=4.470e-07 root=1.863e-09 posed=4.172e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/02_multi_text_ee_constraint]",
+        "status": "PASS",
+        "measured": "D=417 local=5.364e-07 global=4.470e-07 root=3.725e-09 posed=4.172e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "D=417 local=5.066e-07 global=4.172e-07 root=3.725e-09 posed=6.557e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/04_ee_constraint]",
+        "status": "PASS",
+        "measured": "D=417 local=6.072e-07 global=3.576e-07 root=1.863e-09 posed=5.364e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/05_root_path]",
+        "status": "PASS",
+        "measured": "D=417 local=4.768e-07 global=4.768e-07 root=0.000e+00 posed=4.172e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/06_root_waypoints]",
+        "status": "PASS",
+        "measured": "D=417 local=5.364e-07 global=4.768e-07 root=1.863e-09 posed=4.768e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/07_text_terrain]",
+        "status": "PASS",
+        "measured": "D=417 local=5.364e-07 global=5.364e-07 root=1.863e-09 posed=4.768e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-g1-rp/08_text_object]",
+        "status": "PASS",
+        "measured": "D=417 local=4.768e-07 global=4.172e-07 root=3.725e-09 posed=5.364e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/01_single_text_prompt]",
+        "status": "PASS",
+        "measured": "D=369 local=2.056e-06 global=1.803e-06 root=1.863e-09 posed=9.537e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/02_multi_text_prompt]",
+        "status": "PASS",
+        "measured": "D=369 local=2.444e-06 global=1.982e-06 root=1.863e-09 posed=9.537e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "D=369 local=3.248e-06 global=1.907e-06 root=3.725e-09 posed=5.960e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/04_ee_constraint]",
+        "status": "PASS",
+        "measured": "D=369 local=2.801e-06 global=1.818e-06 root=3.725e-09 posed=7.153e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/05_root_path]",
+        "status": "PASS",
+        "measured": "D=369 local=6.557e-07 global=4.768e-07 root=1.863e-09 posed=9.537e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/06_root_waypoints]",
+        "status": "PASS",
+        "measured": "D=369 local=2.056e-06 global=2.041e-06 root=1.863e-09 posed=4.768e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/07_mixed_constraints]",
+        "status": "PASS",
+        "measured": "D=369 local=1.818e-06 global=1.848e-06 root=1.863e-09 posed=5.960e-07"
+      },
+      {
+        "name": "encode_inverse[kimodo-soma-rp/08_stylized_text]",
+        "status": "PASS",
+        "measured": "D=369 local=2.714e-06 global=1.973e-06 root=1.863e-09 posed=7.153e-07"
+      },
+      {
+        "name": "encode_inverse_aggregate",
+        "status": "PASS",
+        "measured": "local=3.248e-06 global=2.041e-06 root=3.725e-09 posed=9.537e-07"
+      },
+      {
+        "name": "normalized_roundtrip[kimodo-soma-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "unnormalize=4.768e-07 local_rot_mats=2.384e-07 global_rot_mats=1.788e-07 root_positions=2.384e-07 posed_joints=2.384e-07"
+      },
+      {
+        "name": "normalized_roundtrip[kimodo-g1-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "unnormalize=2.384e-07 local_rot_mats=3.576e-07 global_rot_mats=1.788e-07 root_positions=2.384e-07 posed_joints=4.768e-07"
+      },
+      {
+        "name": "postprocess[kimodo-g1-rp/02_multi_text_ee_constraint]",
+        "status": "PASS",
+        "measured": "constraints=2 frames=228 ortho=4.768e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-g1-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "constraints=1 frames=150 ortho=3.576e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-g1-rp/04_ee_constraint]",
+        "status": "PASS",
+        "measured": "constraints=4 frames=149 ortho=2.384e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-g1-rp/05_root_path]",
+        "status": "PASS",
+        "measured": "constraints=1 frames=181 ortho=4.172e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-g1-rp/06_root_waypoints]",
+        "status": "PASS",
+        "measured": "constraints=1 frames=241 ortho=4.768e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-soma-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "constraints=1 frames=150 ortho=3.576e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-soma-rp/04_ee_constraint]",
+        "status": "PASS",
+        "measured": "constraints=4 frames=151 ortho=3.576e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-soma-rp/05_root_path]",
+        "status": "PASS",
+        "measured": "constraints=1 frames=300 ortho=2.384e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-soma-rp/06_root_waypoints]",
+        "status": "PASS",
+        "measured": "constraints=1 frames=181 ortho=3.576e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess[kimodo-soma-rp/07_mixed_constraints]",
+        "status": "PASS",
+        "measured": "constraints=2 frames=152 ortho=2.384e-07 fk_posed=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "postprocess_root2d_dense_improves",
+        "status": "PASS",
+        "measured": "root2d[0]: 1.056e-01->3.168e-02"
+      },
+      {
+        "name": "postprocess_cases",
+        "status": "PASS",
+        "measured": "10 cases"
+      },
+      {
+        "name": "postprocess_without_constraints",
+        "status": "PASS",
+        "measured": "posed=(1, 150, 30, 3)"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/01_single_text_prompt]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/02_multi_text_prompt]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/03_full_body_keyframes]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/04_ee_constraint]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/05_root_path]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/06_root_waypoints]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/07_mixed_constraints]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion[kimodo-soma-rp/08_stylized_text]",
+        "status": "PASS",
+        "measured": "shapes_ok=True fk_posed=0.000e+00 foot_contacts_equal=True"
+      },
+      {
+        "name": "soma_expansion_cases",
+        "status": "PASS",
+        "measured": "8 cases"
+      },
+      {
+        "name": "export_kimodo_npz",
+        "status": "PASS",
+        "measured": "J=30 local=0.000e+00 root=0.000e+00"
+      },
+      {
+        "name": "export_soma_bvh",
+        "status": "PASS",
+        "measured": "fps=30.0000 J=77 local=2.818e-06 root=2.384e-07"
+      },
+      {
+        "name": "export_convert_hub_soma",
+        "status": "PASS",
+        "measured": "J=77 local=3.049e-05 root=2.384e-07"
+      },
+      {
+        "name": "export_g1_csv",
+        "status": "PASS",
+        "measured": "qpos_shape=(150, 36) root_csv=0.000e+00 root_qpos=0.000e+00"
+      },
+      {
+        "name": "export_convert_hub_g1",
+        "status": "PASS",
+        "measured": "J=34 root=0.000e+00"
+      },
+      {
+        "name": "export_g1_real_robot_projection",
+        "status": "PASS",
+        "measured": "rot_shape=(150, 34, 3, 3)"
+      },
+      {
+        "name": "export_amass_npz",
+        "status": "PASS",
+        "measured": "local=1.550e-06 root=5.960e-08"
+      },
+      {
+        "name": "kimodo_plus_import",
+        "status": "PASS",
+        "measured": "backend, motion, errors, skeleton imported"
+      },
+      {
+        "name": "bridge_inverse[somaskel30]",
+        "status": "PASS",
+        "measured": "local_rot_mats=0.000e+00 global_rot_mats=0.000e+00 posed_joints=0.000e+00 root_positions=0.000e+00"
+      },
+      {
+        "name": "bridge_postprocess[somaskel30]",
+        "status": "PASS",
+        "measured": "local_rot_mats=0.000e+00 global_rot_mats=0.000e+00 posed_joints=0.000e+00 root_positions=0.000e+00"
+      },
+      {
+        "name": "bridge_features_loader[somaskel30]",
+        "status": "PASS",
+        "measured": "samples=1 loader_posed_diff=0.000e+00"
+      },
+      {
+        "name": "bridge_save_outputs[somaskel30]",
+        "status": "PASS",
+        "measured": "files=['somaskel30_out.npz', 'somaskel30_out.bvh'] kimodo_local=0.000e+00 kimodo_root=0.000e+00 bvh_local=7.542e-06"
+      },
+      {
+        "name": "bridge_inverse[g1skel34]",
+        "status": "PASS",
+        "measured": "local_rot_mats=0.000e+00 global_rot_mats=0.000e+00 posed_joints=0.000e+00 root_positions=0.000e+00"
+      },
+      {
+        "name": "bridge_postprocess[g1skel34]",
+        "status": "PASS",
+        "measured": "local_rot_mats=0.000e+00 global_rot_mats=0.000e+00 posed_joints=0.000e+00 root_positions=0.000e+00"
+      },
+      {
+        "name": "bridge_features_loader[g1skel34]",
+        "status": "PASS",
+        "measured": "samples=1 loader_posed_diff=0.000e+00"
+      },
+      {
+        "name": "bridge_save_outputs[g1skel34]",
+        "status": "PASS",
+        "measured": "files=['g1skel34_out.npz', 'g1skel34_out.csv'] kimodo_local=0.000e+00 kimodo_root=0.000e+00 csv_root=0.000e+00"
+      },
+      {
+        "name": "bridge_reject_bad_motion_dim",
+        "status": "PASS",
+        "measured": "FeatureFormatError: features: meta says motion_dim=370 but the feature array has 369 columns"
+      },
+      {
+        "name": "bridge_reject_normalized_without_stats",
+        "status": "PASS",
+        "measured": "FeatureFormatError: meta says features are normalized (is_normalized=true) but contains no usable 'stats' block; the C++ features contract requires unnormalized features (is_normalized=false) or self-"
+      },
+      {
+        "name": "bridge_reject_non_finite_features",
+        "status": "PASS",
+        "measured": "FeatureFormatError: features: contains 1 non-finite value(s)"
+      },
+      {
+        "name": "bridge_generate_cli_features",
+        "status": "PASS",
+        "measured": "exit=0 output=True stderr_tail=Disabling PyTorch because PyTorch >= 2.4 is required but found 2.2.0"
+      },
+      {
+        "name": "bridge_generate_cli_help",
+        "status": "PASS",
+        "measured": "exit=0 help_lines=141"
+      },
+      {
+        "name": "required_checks_present",
+        "status": "PASS",
+        "measured": "missing=[]"
+      }
+    ]
+  },
+  "phase2_static": {
+    "status": "PASS",
+    "reason": null,
+    "skip_kind": null,
+    "summary": {
+      "passed": 31,
+      "failed": 0,
+      "skipped": 0,
+      "total": 31
+    },
+    "binary_sha256": null,
+    "model_artifacts": [],
+    "provenance": {
+      "upstream_source_fixtures": {
+        "kimodo/model/backbone.py": {
+          "path": "tests/parity/fixtures/upstream/kimodo/model/backbone.py",
+          "sha256": "8c3cb09b52706bab140873c5453ed5a0a182688c1659a3ba0596db07ea2867a5",
+          "matches_pin": true
+        },
+        "kimodo/model/cfg.py": {
+          "path": "tests/parity/fixtures/upstream/kimodo/model/cfg.py",
+          "sha256": "e8713de29f4c1534ce1e7be4ecc3c60b2d44ae739dbd80448d19a72584236ae7",
+          "matches_pin": true
+        },
+        "kimodo/model/diffusion.py": {
+          "path": "tests/parity/fixtures/upstream/kimodo/model/diffusion.py",
+          "sha256": "52acbdc3f5f2b95511aa01bda5c8b579490b203f743735c3db3394def635b273",
+          "matches_pin": true
+        },
+        "kimodo/motion_rep/stats.py": {
+          "path": "tests/parity/fixtures/upstream/kimodo/motion_rep/stats.py",
+          "sha256": "87e8cf74021779d1a2f6db5c340d6a39207f095b973b1564601ee54dcfbfb796",
+          "matches_pin": true
+        },
+        "kimodo/scripts/generate.py": {
+          "path": "tests/parity/fixtures/upstream/kimodo/scripts/generate.py",
+          "sha256": "b9e3395a495dff1af91d7ffd516c0a842b2145bf16a2f281c33a20960cd1be5e",
+          "matches_pin": true
+        }
+      },
+      "upstream_pin_revision": "e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "transcription_note": "formula transcriptions verified against the pinned upstream source fixture hashes"
+    },
+    "checks": [
+      {
+        "name": "upstream_source_fixtures",
+        "status": "PASS",
+        "measured": "5 files verified; diffusion.py=52acbdc3f5f2b955 cfg.py=e8713de29f4c1534"
+      },
+      {
+        "name": "formula_probe_compile",
+        "status": "PASS",
+        "measured": "exit=0 command=g++ -std=c++23 -O2 -Isrc tests/parity/phase2_formula_probe.cpp src/diffusion.cpp -o tests/parity/out/static/formula/phase2_formula_probe"
+      },
+      {
+        "name": "formula_probe_run",
+        "status": "PASS",
+        "measured": "exit=0 stdout=formula probe OK"
+      },
+      {
+        "name": "schedule[100->100]",
+        "status": "PASS",
+        "measured": "timesteps_exact=True alpha_max_abs=0.000e+00 alpha_prev_max_abs=0.000e+00"
+      },
+      {
+        "name": "schedule[100->50]",
+        "status": "PASS",
+        "measured": "timesteps_exact=True alpha_max_abs=0.000e+00 alpha_prev_max_abs=0.000e+00"
+      },
+      {
+        "name": "schedule[1000->100]",
+        "status": "PASS",
+        "measured": "timesteps_exact=True alpha_max_abs=0.000e+00 alpha_prev_max_abs=0.000e+00"
+      },
+      {
+        "name": "schedule[1000->10]",
+        "status": "PASS",
+        "measured": "timesteps_exact=True alpha_max_abs=0.000e+00 alpha_prev_max_abs=0.000e+00"
+      },
+      {
+        "name": "schedule[1000->1000]",
+        "status": "PASS",
+        "measured": "timesteps_exact=True alpha_max_abs=0.000e+00 alpha_prev_max_abs=0.000e+00"
+      },
+      {
+        "name": "ddim_step[0]",
+        "status": "PASS",
+        "measured": "max_abs=1.490e-08"
+      },
+      {
+        "name": "ddim_step[1]",
+        "status": "PASS",
+        "measured": "max_abs=1.490e-08"
+      },
+      {
+        "name": "ddim_step[7]",
+        "status": "PASS",
+        "measured": "max_abs=1.490e-08"
+      },
+      {
+        "name": "ddim_step[50]",
+        "status": "PASS",
+        "measured": "max_abs=7.451e-09"
+      },
+      {
+        "name": "ddim_step[99]",
+        "status": "PASS",
+        "measured": "max_abs=7.451e-09"
+      },
+      {
+        "name": "cfg_batch[nocfg]",
+        "status": "PASS",
+        "measured": "motion_and_mask=0.000e+00 text=0.000e+00 headings=0.000e+00 pad_mask=0.000e+00"
+      },
+      {
+        "name": "cfg_batch[regular]",
+        "status": "PASS",
+        "measured": "motion_and_mask=0.000e+00 text=0.000e+00 headings=0.000e+00 pad_mask=0.000e+00"
+      },
+      {
+        "name": "cfg_batch[separated]",
+        "status": "PASS",
+        "measured": "motion_and_mask=0.000e+00 text=0.000e+00 headings=0.000e+00 pad_mask=0.000e+00"
+      },
+      {
+        "name": "cfg_reduce[nocfg]",
+        "status": "PASS",
+        "measured": "max_abs=0.000e+00"
+      },
+      {
+        "name": "cfg_reduce[regular]",
+        "status": "PASS",
+        "measured": "max_abs=1.192e-07"
+      },
+      {
+        "name": "cfg_reduce[separated]",
+        "status": "PASS",
+        "measured": "max_abs=2.384e-07"
+      },
+      {
+        "name": "pad_validation[valid_prefix]",
+        "status": "PASS",
+        "measured": "result=['OK', '4', '3']"
+      },
+      {
+        "name": "pad_validation[all_padding]",
+        "status": "PASS",
+        "measured": "result=['OK', '0']"
+      },
+      {
+        "name": "pad_validation[full]",
+        "status": "PASS",
+        "measured": "result=['OK', '3', '3']"
+      },
+      {
+        "name": "pad_validation[hole]",
+        "status": "PASS",
+        "measured": "result=['ERR', 'attention padding mask must be a contiguous prefix (sample 0)']"
+      },
+      {
+        "name": "pad_validation[non_finite]",
+        "status": "PASS",
+        "measured": "result=['ERR', 'attention padding mask contains a non-finite value']"
+      },
+      {
+        "name": "length_to_mask_semantics",
+        "status": "PASS",
+        "measured": "mask=[[1, 1, 1, 1], [1, 1, 1, 0]]"
+      },
+      {
+        "name": "attention_padding_bias",
+        "status": "PASS",
+        "measured": "finite_pattern_equal=True finite_max_abs=0.000e+00"
+      },
+      {
+        "name": "attention_padding_key_bias",
+        "status": "PASS",
+        "measured": "finite_pattern_equal=True finite_max_abs=0.000e+00 broadcast_pattern_equal=True broadcast_finite_max_abs=0.000e+00"
+      },
+      {
+        "name": "upstream_generate_py",
+        "status": "PASS",
+        "measured": "16 arguments"
+      },
+      {
+        "name": "plus_generate_parser",
+        "status": "PASS",
+        "measured": "36 options"
+      },
+      {
+        "name": "cli_flag_surface[upstream->plus]",
+        "status": "PASS",
+        "measured": "missing=0 mismatches=0 unverifiable=4"
+      },
+      {
+        "name": "cli_flag_surface[cpp]",
+        "status": "PASS",
+        "measured": "binary=tests/parity/out/ggml-build/kmd-generate exit=0 missing=[]"
+      }
+    ]
+  },
+  "phase2_cpp": {
+    "status": "PASS",
+    "reason": null,
+    "skip_kind": null,
+    "summary": {
+      "passed": 85,
+      "failed": 0,
+      "skipped": 0,
+      "total": 85
+    },
+    "binary_sha256": "0e3e8b15b7e623c94c5a7db14eef4137abdfd6a92f2bb40416c62b2bc9f02921",
+    "model_artifacts": [
+      {
+        "name": "kimodo-soma-rp-v1.1-f32.gguf",
+        "sha256": "3bf1229f4c1eff1d28f5196a854113da2df9a11a5e21c60694630903bf948ee4",
+        "skeleton_guess": "somaskel30"
+      },
+      {
+        "name": "kimodo-smplx-rp-v1-f32.gguf",
+        "sha256": "a3c87c7b595024d4e711c23551a43d7eb03d3ae869518a45d33c5b78fac8c743",
+        "skeleton_guess": "smplx22"
+      },
+      {
+        "name": "kimodo-g1-rp-v1-f32.gguf",
+        "sha256": "720c0c5fc33c76d6e7a39bc667af7b57c170d4c78ba509ae4df86e383c8985cb",
+        "skeleton_guess": "g1skel34"
+      }
+    ],
+    "provenance": null,
+    "checks": [
+      {
+        "name": "kmd_generate_binary",
+        "status": "PASS",
+        "measured": "tests/parity/out/ggml-build/kmd-generate sha256=0e3e8b15b7e623c9"
+      },
+      {
+        "name": "kmd_constraint_dump",
+        "status": "PASS",
+        "measured": "tests/parity/out/build/src/constraint/kmd-constraint-dump"
+      },
+      {
+        "name": "motion_gguf_models",
+        "status": "PASS",
+        "measured": "['kimodo-soma-rp-v1.1-f32.gguf', 'kimodo-smplx-rp-v1-f32.gguf', 'kimodo-g1-rp-v1-f32.gguf']"
+      },
+      {
+        "name": "motion_gguf_coverage",
+        "status": "PASS",
+        "measured": "present=['g1skel34', 'smplx22', 'somaskel30'] missing=[]"
+      },
+      {
+        "name": "condition_out[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "skeleton=somaskel30 exit=0 elapsed=0.0s"
+      },
+      {
+        "name": "condition_out_stats_from_gguf[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "tensors=6 mismatches=0"
+      },
+      {
+        "name": "condition_out_meta[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "J=30 D=369 mask_true=125"
+      },
+      {
+        "name": "condition_out_vs_dump[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_vs_upstream[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=7.153e-07 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_vs_oracle[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=1.371e-06 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_batch[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "batch=2 frames=8 observed_max_abs=0.000e+00 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_external_raw[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=0.000e+00"
+      },
+      {
+        "name": "condition_out_external_normalized[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "exit=0"
+      },
+      {
+        "name": "features_run[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "exit=0 elapsed=6.7s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
+      },
+      {
+        "name": "features_meta[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "frames=8 motion_dim=369 skeleton=somaskel30 is_normalized=False"
+      },
+      {
+        "name": "features_stats_from_gguf[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "tensors=6 mismatches=0"
+      },
+      {
+        "name": "features_determinism[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "features_sha256=876c14adffa96aa8 exit=0"
+      },
+      {
+        "name": "features_finite[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "count=2952 expected=2952"
+      },
+      {
+        "name": "features_inverse[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "local=(8, 30, 3, 3) posed=(8, 30, 3)"
+      },
+      {
+        "name": "features_postprocess[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "ortho=1.192e-07 fk=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "features_export_kimodo_npz[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "J=30 local=0.000e+00 root=0.000e+00"
+      },
+      {
+        "name": "features_export_soma_bvh[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "fps=30.0000 J=77 local=4.768e-07 root=5.960e-08"
+      },
+      {
+        "name": "features_legacy_decode[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "root=7.451e-09 local_rotation=2.384e-07"
+      },
+      {
+        "name": "features_bridge[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "local_rot_mats=0.000e+00 global_rot_mats=0.000e+00 posed_joints=0.000e+00 root_positions=0.000e+00"
+      },
+      {
+        "name": "features_bridge_save_outputs[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "files=['bridge_out.npz', 'bridge_out.bvh'] npz_local=0.000e+00 bvh_local=6.676e-07"
+      },
+      {
+        "name": "cfg_resolution[kimodo-soma-rp-v1.1-f32.gguf][default]",
+        "status": "PASS",
+        "measured": "meta_cfg={'type': 'separated', 'text_weight': 2.0, 'constraint_weight': 2.0} expected={}"
+      },
+      {
+        "name": "cfg_resolution[kimodo-soma-rp-v1.1-f32.gguf][regular]",
+        "status": "PASS",
+        "measured": "meta_cfg={'type': 'regular', 'text_weight': 3.5, 'constraint_weight': 3.5} expected={'cfg_type': 'regular', 'cfg_weight': 3.5}"
+      },
+      {
+        "name": "cfg_resolution[kimodo-soma-rp-v1.1-f32.gguf][separated]",
+        "status": "PASS",
+        "measured": "meta_cfg={'type': 'separated', 'text_weight': 1.5, 'constraint_weight': 4.0} expected={'cfg_type': 'separated', 'cfg_weight': [1.5, 4.0]}"
+      },
+      {
+        "name": "cfg_resolution[kimodo-soma-rp-v1.1-f32.gguf][nocfg]",
+        "status": "PASS",
+        "measured": "meta_cfg={'type': 'nocfg', 'text_weight': 2.0, 'constraint_weight': 2.0} expected={'cfg_type': 'nocfg'}"
+      },
+      {
+        "name": "cfg_effect[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "separated_sha=5dbdee15841edb74 nocfg_sha=0b3ba310d4bd5c62"
+      },
+      {
+        "name": "cfg_error[kimodo-soma-rp-v1.1-f32.gguf][empty_weight]",
+        "status": "PASS",
+        "measured": "upstream_rejected=True exit=1 message=--cfg-weight requires one value (regular) or two values (separated)"
+      },
+      {
+        "name": "cfg_error[kimodo-soma-rp-v1.1-f32.gguf][three_weights]",
+        "status": "PASS",
+        "measured": "upstream_rejected=True exit=1 message=--cfg-weight accepts at most two values (regular: one, separated: two)"
+      },
+      {
+        "name": "cfg_error[kimodo-soma-rp-v1.1-f32.gguf][regular_no_weight]",
+        "status": "PASS",
+        "measured": "upstream_rejected=True exit=1 message=--cfg-type regular requires --cfg-weight with one value"
+      },
+      {
+        "name": "cfg_error[kimodo-soma-rp-v1.1-f32.gguf][separated_no_weight]",
+        "status": "PASS",
+        "measured": "upstream_rejected=True exit=1 message=--cfg-type separated requires --cfg-weight with two values"
+      },
+      {
+        "name": "cfg_error[kimodo-soma-rp-v1.1-f32.gguf][regular_two_weights]",
+        "status": "PASS",
+        "measured": "upstream_rejected=True exit=1 message=--cfg-type regular requires exactly one --cfg-weight value"
+      },
+      {
+        "name": "var_length_batch[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "shapes=[(6, 2214), (4, 1476)] exit=0 finite=True"
+      },
+      {
+        "name": "cli_error[kimodo-soma-rp-v1.1-f32.gguf][missing_prompt]",
+        "status": "PASS",
+        "measured": "exit=1 message=exactly one of --prompt/--text/--embedding is required (or use --condition-out)"
+      },
+      {
+        "name": "cli_error[kimodo-soma-rp-v1.1-f32.gguf][bad_noise_size]",
+        "status": "PASS",
+        "measured": "exit=1 message=initial noise dimensions do not match the generation batch"
+      },
+      {
+        "name": "cli_error[kimodo-soma-rp-v1.1-f32.gguf][frame_out_of_range]",
+        "status": "PASS",
+        "measured": "exit=1 message=constraint[0] (root2d): frame index 9 is out of range for T=4 frames"
+      },
+      {
+        "name": "cli_error[kimodo-soma-rp-v1.1-f32.gguf][nocfg_with_weight]",
+        "status": "PASS",
+        "measured": "exit=1 message=nocfg forbids --cfg-weight/--text-cfg/--constraint-cfg"
+      },
+      {
+        "name": "cli_error[kimodo-soma-rp-v1.1-f32.gguf][separated_single_weight]",
+        "status": "PASS",
+        "measured": "exit=1 message=--cfg-type separated requires exactly two --cfg-weight values"
+      },
+      {
+        "name": "cli_error[kimodo-soma-rp-v1.1-f32.gguf][cfg_weight_with_text_cfg]",
+        "status": "PASS",
+        "measured": "exit=1 message=--cfg-weight cannot be combined with --text-cfg/--constraint-cfg"
+      },
+      {
+        "name": "condition_out[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "skeleton=smplx22 exit=0 elapsed=0.0s"
+      },
+      {
+        "name": "condition_out_stats_from_gguf[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "tensors=6 mismatches=0"
+      },
+      {
+        "name": "condition_out_meta[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "J=22 D=273 mask_true=98"
+      },
+      {
+        "name": "condition_out_vs_dump[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_vs_upstream[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=3.576e-07 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_vs_oracle[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=1.341e-06 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_batch[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "batch=2 frames=8 observed_max_abs=0.000e+00 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_external_raw[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=0.000e+00"
+      },
+      {
+        "name": "condition_out_external_normalized[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "exit=0"
+      },
+      {
+        "name": "features_run[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "exit=0 elapsed=6.1s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
+      },
+      {
+        "name": "features_meta[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "frames=8 motion_dim=273 skeleton=smplx22 is_normalized=False"
+      },
+      {
+        "name": "features_stats_from_gguf[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "tensors=6 mismatches=0"
+      },
+      {
+        "name": "features_determinism[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "features_sha256=35a4414bb95f648c exit=0"
+      },
+      {
+        "name": "features_finite[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "count=2184 expected=2184"
+      },
+      {
+        "name": "features_inverse[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "local=(8, 22, 3, 3) posed=(8, 22, 3)"
+      },
+      {
+        "name": "features_postprocess[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "ortho=1.192e-07 fk=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "features_export_kimodo_npz[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "J=22 local=0.000e+00 root=0.000e+00"
+      },
+      {
+        "name": "features_export_amass_npz[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "local=1.371e-06 root=5.960e-08"
+      },
+      {
+        "name": "features_legacy_decode[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "root=7.451e-09 local_rotation=2.384e-07"
+      },
+      {
+        "name": "features_bridge[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "local_rot_mats=0.000e+00 global_rot_mats=0.000e+00 posed_joints=0.000e+00 root_positions=0.000e+00"
+      },
+      {
+        "name": "features_bridge_save_outputs[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "files=['bridge_out.npz'] npz_local=0.000e+00"
+      },
+      {
+        "name": "condition_out[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "skeleton=g1skel34 exit=0 elapsed=0.0s"
+      },
+      {
+        "name": "condition_out_stats_from_gguf[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "tensors=6 mismatches=0"
+      },
+      {
+        "name": "condition_out_meta[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "J=34 D=417 mask_true=137"
+      },
+      {
+        "name": "condition_out_vs_dump[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_vs_upstream[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=7.153e-07 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_vs_oracle[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=9.537e-07 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_batch[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "batch=2 frames=8 observed_max_abs=0.000e+00 mask_mismatch=0"
+      },
+      {
+        "name": "condition_out_external_raw[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "observed_max_abs=0.000e+00"
+      },
+      {
+        "name": "condition_out_external_normalized[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "exit=0"
+      },
+      {
+        "name": "features_run[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "exit=0 elapsed=6.4s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
+      },
+      {
+        "name": "features_meta[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "frames=8 motion_dim=417 skeleton=g1skel34 is_normalized=False"
+      },
+      {
+        "name": "features_stats_from_gguf[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "tensors=6 mismatches=0"
+      },
+      {
+        "name": "features_determinism[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "features_sha256=ad32be9d30d3a453 exit=0"
+      },
+      {
+        "name": "features_finite[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "count=3336 expected=3336"
+      },
+      {
+        "name": "features_inverse[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "local=(8, 34, 3, 3) posed=(8, 34, 3)"
+      },
+      {
+        "name": "features_postprocess[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "ortho=1.788e-07 fk=0.000e+00 constraints_ok"
+      },
+      {
+        "name": "features_export_kimodo_npz[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "J=34 local=0.000e+00 root=0.000e+00"
+      },
+      {
+        "name": "features_export_g1_csv[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "qpos_shape=(8, 36) root=0.000e+00"
+      },
+      {
+        "name": "features_legacy_decode[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "root=2.980e-08 local_rotation=3.055e-07"
+      },
+      {
+        "name": "features_bridge[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "local_rot_mats=0.000e+00 global_rot_mats=0.000e+00 posed_joints=0.000e+00 root_positions=0.000e+00"
+      },
+      {
+        "name": "features_bridge_save_outputs[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "files=['bridge_out.npz', 'bridge_out.csv'] npz_local=0.000e+00"
+      },
+      {
+        "name": "required_checks_present",
+        "status": "PASS",
+        "measured": "missing=[]"
+      }
+    ]
+  }
+}
