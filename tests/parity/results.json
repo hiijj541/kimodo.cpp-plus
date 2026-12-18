@@ -1,7 +1,7 @@
 {
   "format": "kimodo-parity-results-public-v1",
-  "generated_utc": "2026-12-18T02:47:25.501296+00:00",
-  "elapsed_seconds": 685.092287,
+  "generated_utc": "2026-12-18T23:54:45.649801+00:00",
+  "elapsed_seconds": 243.488178,
   "environment": {
     "host": {
       "kernel": "5.15.197-android13-8-g49765e7a6eea-dirty",
@@ -24,9 +24,9 @@
       "motion_correction": "python/MotionCorrection/python/motion_correction/__init__.py"
     },
     "git": {
-      "commit": "ddaaa047cdb66f8b88dd407ad86cb4a760554acc",
+      "commit": "77fdb15c2ffdecf2025e0c1bc80f9a855cbf2cd1",
       "branch": "main",
-      "describe": "ddaaa04",
+      "describe": "77fdb15",
       "working_tree": "clean",
       "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
@@ -4005,7 +4005,7 @@
       {
         "name": "features_run[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=171.3s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
+        "measured": "exit=0 elapsed=7.0s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
       },
       {
         "name": "features_meta[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4195,7 +4195,7 @@
       {
         "name": "features_run[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=5.4s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
+        "measured": "exit=0 elapsed=6.1s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
       },
       {
         "name": "features_meta[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4300,7 +4300,7 @@
       {
         "name": "features_run[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=5.7s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
+        "measured": "exit=0 elapsed=6.0s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
       },
       {
         "name": "features_meta[kimodo-g1-rp-v1-f32.gguf]",
