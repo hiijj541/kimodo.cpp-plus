@@ -188,3 +188,12 @@ global install is undesirable (see `MotionCorrection/AARCH64.md`).
   root trajectory round-trips. `KimodoMotionRep`/`ArdyMotionRep` are exact to float32.
 - BVH tests are skipped automatically when `bvhio` is not installed; all other formats need
   no optional dependency.
+
+## Update 2026-12-19 — multi-constraint post-processing merge fix
+
+Re-run of the full suite after the documented `kimodo/postprocess.py` fix
+(`../docs/PARITY_VENDOR_LOG.md` §3.10): `python -m pytest python/tests -q` ->
+**262 passed, 5 skipped in 83.15 s** (nine new regressions in
+`test_11_postprocess_constraints.py`; the five skips are unchanged). A full
+weight-enabled bridge generation with the two-constraint hand JSON produced
+both arms swinging and matched the fixed feature-replay output bit-identically.

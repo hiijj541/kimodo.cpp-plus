@@ -1824,6 +1824,22 @@ Constraints JSON for postprocess must be loaded with the SESSION skeleton
 (MotionCorrection C++ extension). G1 postprocess should be disabled by default
 to match the upstream CLI.
 
+Post-processing target merge rule (vendored fix, PARITY_VENDOR_LOG §3.10):
+`extract_input_motion_from_constraints()` does not rely on JSON list order for
+the target buffers. Each end-effector constraint writes local rotations only for
+its constrained joints (`rot_indices`/`pos_indices`) plus their skeleton
+ancestors needed by `JointLocalToGlobal`, and writes only its root/position
+targets; `fullbody` writes all joints. Constraints are applied in deterministic
+order `end-effector` < `root2d` < `fullbody` with a name/joint-names/SHA-256
+payload tie-break, so the result is independent of the order in the JSON array.
+`root2d` writes only root x/z (root y from an end-effector constraint is kept),
+while `fullbody` has final say on all joints and root x/y/z. Because the C++
+conditioning path still follows the upstream last-write-wins order (7.3), a
+multi-constraint file with overlapping conflicting targets can legitimately be
+order-sensitive for conditioning and order-independent for post-processing; use
+non-conflicting targets or a single merged constraint when both paths must match
+exactly. Single-constraint, empty and non-overlapping inputs are unchanged.
+
 Note on multiprompt: upstream always calls multi_prompt=True in the CLI; a
 single prompt is one segment and therefore a plain single-shot generation with
 user constraints. For multiple prompts + constraints the segment transition
@@ -1961,7 +1977,7 @@ Legend: C++ target files are relative to repo/. "ref" is docs/ref_conditioning.p
 | meta.load_prompts_from_meta/parse_prompts_from_meta (13/32) | meta.json -> prompts/frames | Python vendor | demo meta tests |
 | model.registry resolve/load_model/loading (registry.py:369, load_model.py:108) | model name -> ckpt | Python bridge own registry | CLI model-name tests |
 | postprocess.post_process_motion (postprocess.py:186) | foot skate + constraints | Python vendor + MotionCorrection | synthetic motion tests |
-| postprocess.extract_input_motion_from_constraints (27) | masks/targets | Python vendor | - |
+| postprocess.extract_input_motion_from_constraints (27) | masks/targets | Python vendor (scoped multi-constraint merge fix, §9.4) | python/tests/test_11_postprocess_constraints.py |
 | postprocess.create_working_rig_from_skeleton (117) | rig + offsets | Python vendor | - |
 | MotionCorrection correct_motion (motion_postprocess.py:13) | C++ IK/trajectory correction | build upstream extension | run_test.py / synthetic |
 | exports.motion_io.* (motion_io.py) | Kimodo/AMASS/G1 dicts, fps resample | Python vendor | round-trip tests |

@@ -20,11 +20,13 @@ which files were repaired, and how the vendored tree was verified.
 | Additional third-party file | `MotionCorrection/src/cpp/Math/sse2neon.h` — MIT, DLTcollab/sse2neon v1.9.1 (license header retained) |
 | Host verified on | Ubuntu 24.04 aarch64, Python 3.12.3, torch 2.2.0 CPU, numpy 1.26.4, scipy 1.14.1, einops 0.8.2, pybind11 3.1.0, g++ 13.3.0, CMake 4.5.1, Eigen 3.4.0 (`libeigen3-dev`) |
 
-Design rule followed: **no upstream logic was rewritten**. The only changes are
+Design rule followed: **no upstream math was rewritten**. The only changes are
 (a) import/asset-path adaptations required by the repository layout,
 (b) two one-line compatibility/portability shims,
 (c) a build-portability shim for the C++ extension on aarch64,
-(d) two corrupt-file repairs (files were damaged in the fetched upstream snapshot).
+(d) two corrupt-file repairs (files were damaged in the fetched upstream snapshot),
+(e) one post-processing correctness fix in `kimodo/postprocess.py` that merges
+multi-constraint targets by joint scope and deterministic priority (§3.10).
 
 ## 2. Inventory
 
@@ -32,7 +34,8 @@ Design rule followed: **no upstream logic was rewritten**. The only changes are
 
 | Group | Files | State |
 |---|---|---|
-| Core | `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py`, `postprocess.py` | byte-identical upstream |
+| Core | `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | byte-identical upstream |
+| Post-processing | `postprocess.py` | adapted: multi-constraint target merge by joint scope and deterministic priority (§3.10); lazy `motion_correction` import unchanged |
 | `skeleton/` | `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted for strict skeleton asset loading (M-21); others byte-identical upstream |
 | `motion_rep/` | `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `stats.py`, `__init__.py` | identical except `stats.py` (one-line torch-2.2 compat shim) |
 | `motion_rep/reps/` | `base.py`, `kimodo_motionrep.py`, `ardy_motionrep.py`, `tmr_motionrep.py`, `__init__.py` | byte-identical upstream |
@@ -200,6 +203,37 @@ Every change is listed here. Files not listed are byte-identical to upstream
 - Reason: public post-processing may receive zero- or single-frame outputs; the upstream
   code has undefined behaviour there. For `N >= 2` the arithmetic is unchanged.
 
+### 3.10 `kimodo/postprocess.py` — multi-constraint target merge in post-processing
+
+- Upstream: `extract_input_motion_from_constraints()` writes the complete joint pose of
+  every `FullBodyConstraintSet` and `EndEffectorConstraintSet` into
+  `rotations_input[frame_indices]`, writes the complete root row into
+  `hip_translations_input[frame_indices]`, and only sorts `FullBodyConstraintSet` to the
+  end. Every end-effector JSON object carries a full 77-joint pose, so when two
+  end-effector constraints share keyframes, the later object overwrites the earlier
+  object's modified limb with its own unmodified pose for that limb. With
+  `left-hand` followed by `right-hand`, the left arm target is replaced by the
+  unmodified left arm pose and only the right arm follows its constraint; swapping the
+  list order swaps the failed limb. The C++ `MotionCorrection` stage evaluates the
+  target end-effector transform with `JointLocalToGlobal()` over the target local
+  rotations, so every ancestor joint of the constrained joints must keep the target
+  chain's values.
+- Vendored: each end-effector constraint writes rotations only for the constrained
+  joints and their skeleton ancestors (plus the constrained positions), while
+  `fullbody` keeps all joints. Constraints are processed in a deterministic total order
+  independent of the JSON list order: rank end-effector `<` `root2d` `<` `fullbody`,
+  with a stable name/joint-names/SHA-256 payload tie-break. `root2d` still writes only
+  root x/z, end-effector/full-body constraints write the root row, and `fullbody`
+  retains the final say on all joints and root coordinates. Single-constraint,
+  no-constraint and non-conflicting runs produce bit-identical post-processing output;
+  the change only affects overlapping multi-constraint target extraction.
+- Reason: the upstream overwrite is a correctness defect for multi-end-effector and
+  mixed constraints; keeping the merge scoped and order-independent fixes left/right
+  hand and foot pairs without changing the C++ extension or the conditioning path.
+- Tests: `python/tests/test_11_postprocess_constraints.py` (both-hand and both-foot
+  targets preserved, order-swap equality, generic `end-effector`, root2d/fullbody
+  precedence, single/empty constraint regressions) and `python/tests/test_09_postprocess.py`.
+
 ## 4. Corruption repairs in the fetched upstream snapshot
 
 The upstream reference snapshot (kept outside this repository) contains files that were replaced by a
@@ -232,12 +266,14 @@ Every vendored upstream file was compared by SHA-256 against the authoritative G
 content (`https://cdn.jsdelivr.net/gh/nv-tlabs/kimodo@main/...`, with raw.githubusercontent.com
 used when the CDN rate-limited):
 
-- `python/kimodo/**`: 31 of the 35 vendored upstream Python files are byte-identical
+- `python/kimodo/**`: 30 of the 35 vendored upstream Python files are byte-identical
   to upstream commit `e1c219c` (32 at initial vendoring; `skeleton/base.py` was later
-  adapted for the M-21 strict asset helper).  The package has 36 Python files total
-  (35 from the upstream subset + the new `optional_deps.py`).  Intentional differences:
-  `assets.py` (§3.2), `stats.py` (§3.3, including the L-090 `torch._dynamo` fallback),
-  `__init__.py` rewritten (§3.1), `skeleton/base.py` (M-21), `optional_deps.py` new (§3.4).
+  adapted for the M-21 strict asset helper and `postprocess.py` now carries the
+  documented multi-constraint merge fix in §3.10).  The package has 36 Python files
+  total (35 from the upstream subset + the new `optional_deps.py`).  Intentional
+  differences: `assets.py` (§3.2), `stats.py` (§3.3, including the L-090 `torch._dynamo`
+  fallback), `__init__.py` rewritten (§3.1), `skeleton/base.py` (M-21),
+  `postprocess.py` (§3.10), `optional_deps.py` new (§3.4).
 - `python/MotionCorrection/**`: 36 tracked files = 34 upstream files (32 source files +
   `CMakeLists.txt` + `README.md`) + 2 added (`AARCH64.md`, `sse2neon.h`).  Of the 34
   upstream files, 31 are byte-identical to upstream commit `e1c219c` after the two
@@ -289,11 +325,12 @@ then the build failed with `c++: error: unrecognized command-line option '-msse4
 python -m pytest python/tests -q      # or: python python/tests/run_all.py
 ```
 
-Final result on the verified host (2026-12-17, torch 2.2.0 CPU, aarch64, Python
-3.12 with dependencies): **253 passed, 5 skipped**.  The skips are: the
-extension-installed degradation branch (`test_09_postprocess.py`), three
-real-binary tests needing `KIMODO_PLUS_CPP` and the real-weights text-embedding
-E2E (`test_10_real_binary.py`).  Full command list + per-area results are in
+Final result on the verified host (2026-12-19, torch 2.2.0 CPU, aarch64, Python
+3.12 with dependencies): **262 passed, 5 skipped** (83.15 s), including the nine
+multi-constraint merge regressions in `test_11_postprocess_constraints.py`.  The
+skips are: the extension-installed degradation branch (`test_09_postprocess.py`),
+three real-binary tests needing `KIMODO_PLUS_CPP` and the real-weights
+text-embedding E2E (`test_10_real_binary.py`).  Full command list + per-area results are in
 `repo/python/SMOKE_TEST.md`. The suite covers: all 34 imports; asset integrity
 (every skeleton/demo data file loadable); geometry/misc/sanitize/meta/tools/Stats; all four
 skeletons + FK + SOMA 30↔77 expansion + BVH parser; **all 7 constraint types through
@@ -332,6 +369,10 @@ These are upstream semantics (not vendoring changes), confirmed by the smoke sui
 8. `post_process_motion` raises `RuntimeError` when `motion_correction` is missing (upstream
    behaviour); with the extension installed it runs with or without constraints (no
    constraints still applies the foot-skate corrector).
+9. Upstream `extract_input_motion_from_constraints` overwrites the complete joint pose per
+   end-effector constraint, so multi-constraint files in upstream condition order can lose
+   an earlier limb target; this repository intentionally diverges with the scoped,
+   order-independent merge documented in §3.10.
 
 ## 7. How to re-verify this vendoring
 

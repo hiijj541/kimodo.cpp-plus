@@ -4,6 +4,7 @@
 
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
+import hashlib
 
 import numpy as np
 import torch
@@ -22,6 +23,103 @@ from .skeleton import (
     SOMASkeleton77,
     fk,
 )
+
+
+def _constraint_priority_rank(constraint) -> int:
+    """Return the deterministic merge priority rank for one constraint.
+
+    Higher ranks overwrite lower ranks when two constraints address the same
+    frame and channel.  Full-body constraints keep their upstream "last say"
+    precedence, explicit root2d path constraints take precedence over the
+    root position carried by end-effector constraints, and end-effector
+    constraints share the lowest rank.  Processing constraints in ascending
+    rank order makes the merged target independent of the input list order.
+    """
+    if isinstance(constraint, FullBodyConstraintSet):
+        return 2
+    if isinstance(constraint, Root2DConstraintSet):
+        return 1
+    if isinstance(constraint, EndEffectorConstraintSet):
+        return 0
+    raise NotImplementedError(f"Constraint {constraint.name} is not supported")
+
+
+def _tensor_content_bytes(value) -> bytes:
+    """Return a stable byte representation for ordering constraint content."""
+    if isinstance(value, torch.Tensor):
+        array = value.detach().to("cpu").contiguous().numpy()
+    else:
+        array = np.ascontiguousarray(np.asarray(value))
+    return str((array.shape, array.dtype)).encode("ascii") + array.tobytes()
+
+
+def _constraint_content_digest(constraint) -> str:
+    """Hash the constraint payload so equal ranks have a deterministic order."""
+    hasher = hashlib.sha256()
+    hasher.update(str(getattr(constraint, "name", "")).encode("utf-8"))
+    joint_names = getattr(constraint, "joint_names", None)
+    if joint_names is not None:
+        hasher.update(",".join(str(name) for name in joint_names).encode("utf-8"))
+    for attribute in (
+        "frame_indices",
+        "global_joints_rots",
+        "global_joints_positions",
+        "smooth_root_2d",
+        "root_y_pos",
+    ):
+        value = getattr(constraint, attribute, None)
+        if value is None:
+            continue
+        hasher.update(attribute.encode("ascii"))
+        hasher.update(_tensor_content_bytes(value))
+    return hasher.hexdigest()
+
+
+def _constraint_order_key(constraint) -> tuple:
+    """Build a total order key independent of the input constraint list order."""
+    joint_names = tuple(str(name) for name in getattr(constraint, "joint_names", ()) or ())
+    return (
+        _constraint_priority_rank(constraint),
+        str(getattr(constraint, "name", "")),
+        joint_names,
+        _constraint_content_digest(constraint),
+    )
+
+
+def _collect_ancestor_joints(skeleton: SkeletonBase, seed_indices) -> List[int]:
+    """Return the seed joints plus every ancestor required for forward kinematics."""
+    joint_parents = [int(parent) for parent in skeleton.joint_parents.tolist()]
+    scope_joints = set()
+    for seed_index in seed_indices:
+        current_index = int(seed_index)
+        while current_index >= 0 and current_index not in scope_joints:
+            scope_joints.add(current_index)
+            current_index = joint_parents[current_index]
+    return sorted(scope_joints)
+
+
+def _constraint_rotation_scope(constraint, skeleton: SkeletonBase, num_joints: int) -> List[int]:
+    """Return the joints an end-effector constraint may write.
+
+    The C++ MotionCorrection stage evaluates the target end-effector global
+    transform with forward kinematics over the local target rotations, so every
+    ancestor of the constrained joints must be included.  Unrelated limbs must
+    stay untouched because another constraint at the same frame owns them.
+    """
+    if not isinstance(constraint, EndEffectorConstraintSet):
+        return list(range(num_joints))
+    seed_indices = []
+    for attribute in ("rot_indices", "pos_indices"):
+        value = getattr(constraint, attribute, None)
+        if value is None:
+            continue
+        if isinstance(value, torch.Tensor):
+            seed_indices.extend(int(index) for index in value.detach().to("cpu").flatten().tolist())
+        else:
+            seed_indices.extend(int(index) for index in value)
+    if not seed_indices:
+        seed_indices = [int(skeleton.root_idx)]
+    return _collect_ancestor_joints(skeleton, seed_indices)
 
 
 def extract_input_motion_from_constraints(
@@ -57,9 +155,13 @@ def extract_input_motion_from_constraints(
     if not constraint_lst:
         return hip_translations_input, rotations_input
 
-    # Sort constraints to ensure FullBodyConstraintSet is processed last
-    #   This ensures it will get the last say on whether hip translations need to be exact root or smoothed root
-    sorted_constraints = sorted(constraint_lst, key=lambda c: isinstance(c, FullBodyConstraintSet))
+    # Process constraints in a deterministic priority order.  The upstream code
+    # only sorted FullBodyConstraintSet to the end and otherwise relied on the
+    # JSON list order; every constraint wrote the complete joint set, so a later
+    # end-effector constraint erased the other side's limb target.  The total
+    # order below keeps the same precedence while making mixed constraints
+    # independent of their order in the input list.
+    sorted_constraints = sorted(constraint_lst, key=_constraint_order_key)
     for constraint in sorted_constraints:
         frame_indices = constraint.frame_indices
         if isinstance(frame_indices, torch.Tensor):
@@ -73,6 +175,10 @@ def extract_input_motion_from_constraints(
                 continue
             frame_indices = [frame_indices[i] for i in valid_positions]
 
+        frame_index_tensor = torch.as_tensor(frame_indices, dtype=torch.long).to(
+            device=hip_translations_input.device
+        )
+
         # Handle Root2DConstraintSet separately - only assign smooth_root_2d at xz dimensions
         if isinstance(constraint, Root2DConstraintSet):
             smooth_root_2d = constraint.smooth_root_2d  # (K, 2) where K = len(frame_indices)
@@ -81,8 +187,8 @@ def extract_input_motion_from_constraints(
             else:
                 smooth_root_2d = smooth_root_2d[valid_positions]
             smooth_root_2d = _match_hip_dtype(smooth_root_2d)
-            hip_translations_input[frame_indices, 0] = smooth_root_2d[:, 0]  # x
-            hip_translations_input[frame_indices, 2] = smooth_root_2d[:, 1]  # z
+            hip_translations_input[frame_index_tensor, 0] = smooth_root_2d[:, 0]  # x
+            hip_translations_input[frame_index_tensor, 2] = smooth_root_2d[:, 1]  # z
             continue
         elif isinstance(constraint, FullBodyConstraintSet) or isinstance(constraint, EndEffectorConstraintSet):
             global_rots = constraint.global_joints_rots  # (K, J, 3, 3) where K = len(frame_indices)
@@ -103,13 +209,19 @@ def extract_input_motion_from_constraints(
                 root_positions[:, 0] = smooth_root_2d[:, 0]  # x
                 root_positions[:, 2] = smooth_root_2d[:, 1]  # z
 
+            hip_translations_input[frame_index_tensor] = _match_hip_dtype(root_positions)
+
             local_rot_mats = skeleton.global_rots_to_local_rots(global_rots)  # (K, J, 3, 3)
             local_rot_quats = matrix_to_quaternion(local_rot_mats)  # (K, J, 4)
-
-            hip_translations_input[frame_indices] = _match_hip_dtype(root_positions)
-            rotations_input[frame_indices] = _match_rot_dtype(local_rot_quats)
+            scope_joints = _constraint_rotation_scope(constraint, skeleton, num_joints)
+            source_scope = torch.as_tensor(scope_joints, dtype=torch.long).to(device=local_rot_quats.device)
+            target_scope = torch.as_tensor(scope_joints, dtype=torch.long).to(device=rotations_input.device)
+            rotation_frames = frame_index_tensor.to(device=rotations_input.device)
+            rotations_input[rotation_frames[:, None], target_scope[None, :]] = _match_rot_dtype(
+                local_rot_quats[:, source_scope]
+            )
         else:
-            NotImplementedError(f"Constraint {constraint.name} is not supported")
+            raise NotImplementedError(f"Constraint {constraint.name} is not supported")
 
     return hip_translations_input, rotations_input
 

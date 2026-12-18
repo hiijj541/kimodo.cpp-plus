@@ -43,7 +43,7 @@ post-processing numerically identical to NVIDIA's reference implementation.
 | `first_heading_angle` input | internal graph only | C++ API, C API, CLI, Python CLI |
 | Raw-feature output contract | raw quat/root f32 only | `features.f32` + `meta.json` (unnormalized `[T, 9+12J]`) |
 | Motion-representation inverse | partial decode only | vendored upstream Python (`KimodoMotionRep.inverse`) |
-| Post-processing (foot skate, root2d/EE/fullbody correction) | — | vendored upstream `postprocess.py` + `MotionCorrection` extension |
+| Post-processing (foot skate, root2d/EE/fullbody correction) | — | vendored upstream `postprocess.py` (with documented multi-constraint merge fix) + `MotionCorrection` extension |
 | SOMA 30→77 output expansion + 4→6 foot contacts | — | vendored upstream Python |
 | Exports | raw f32 + skeleton-only GLB | Kimodo NPZ, AMASS NPZ, SOMA BVH, G1 MuJoCo CSV, motion conversion CLI |
 | Prompt sanitization / meta.json handling / model registry | — | vendored upstream helpers + `kimodo_plus` bridge |
@@ -285,7 +285,7 @@ The Python pipeline delegates every numeric step to vendored upstream code:
 | Stage | Upstream code used | Notes |
 |---|---|---|
 | Feature inverse | `KimodoMotionRep.inverse(is_normalized=False)` | full motion dict: local/global rotations, posed joints, root positions, smooth root, foot contacts, heading |
-| Post-processing | `kimodo.postprocess.post_process_motion` + `MotionCorrection` extension | foot-skate cleanup, root2d trajectory correction, fullbody/EE constraint correction; `root_margin=0.04`, `contact_threshold=0.5`; disabled by default for G1 (upstream CLI rule) |
+| Post-processing | `kimodo.postprocess.post_process_motion` + `MotionCorrection` extension | foot-skate cleanup, root2d trajectory correction, fullbody/EE constraint correction; scoped order-independent multi-constraint target merge (PARITY_VENDOR_LOG §3.10); `root_margin=0.04`, `contact_threshold=0.5`; disabled by default for G1 (upstream CLI rule) |
 | SOMA expansion | `SOMASkeleton30.output_to_SOMASkeleton77` | 30→77 local rotations + FK, foot contacts 4→6 |
 | Kimodo NPZ | `kimodo.exports.motion_io` | 8 canonical upstream keys (`local_rot_mats`, `global_rot_mats`, `posed_joints`, `posed_joints_norootpos`, `root_positions`, `smooth_root_pos`, `foot_contacts`, `global_root_heading`), 30 fps resampling |
 | AMASS / SMPL-X NPZ | `kimodo.exports.smplx` | `trans`, `root_orient`, `pose_body`, `pose_hand`, `betas`, fps, Y-up/Z-up handling |
@@ -379,6 +379,14 @@ weights are **not** redistributed by this repository.
 | **RAM** | The 8B text encoder (Q8_0 monolith) is ~8.1 GB of weights; the library/CLI default streams it in bounded 8-layer GGML graphs (~2–4 GB resident) and `KIMODO_TEXT_LAYER_CHUNK=1..32` tunes that on small hosts. Motion models need ~1–2 GB. Constraint conditioning, parity fixtures and the Python post-processing stack need no text model at all. |
 
 ## Status and limitations
+
+**Post-processing follow-up (2026-12-19).** The Python post-processing target merge
+was fixed so overlapping end-effector constraints no longer overwrite each other's
+limb targets (`docs/PARITY_VENDOR_LOG.md` §3.10). Current Python suite on the same
+aarch64 CPU host: **262 passed / 5 skipped** (nine new regressions in
+`python/tests/test_11_postprocess_constraints.py`); parity harness re-run on the clean
+evidence tree recorded in `tests/parity/REPORT.md` (**86/86 top-level checks PASS,
+0 failed, 0 skipped**; 1410 individual assertions) and `check_report.py` PASS.
 
 **Release status.** The functional snapshot of kimodo.cpp-plus is on `main`
 (commit `006da64`, on top of kimodo.cpp `75ed52d`), followed by the

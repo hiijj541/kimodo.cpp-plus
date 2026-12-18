@@ -462,8 +462,9 @@ explicitly unverified items are recorded here so the acceptance claim is honest.
    verified (no-ggml ctest: 18/18 PASS).
 8. **Python vendoring**: byte-identical apart from the documented `assets.py` /
    `stats.py` shim / `__init__` / `optional_deps` changes, plus the MotionCorrection
-   corruption repairs and the aarch64 shim; the x86 path is untouched; the
-   minimal-change policy holds.
+   corruption repairs, the aarch64 shim and the scoped multi-constraint
+   post-processing merge fix in `kimodo/postprocess.py` (PARITY_VENDOR_LOG §3.10);
+   the x86 path is untouched; the minimal-change policy holds.
 9. **Baseline refactor evidence**: no-GGML configure+build OK (clean build, exit 0); `ctest` **18/18 PASS in 8.4 s** on the release tree (the shared `include/kimodo/cfg_type.h` alias works without the ggml submodule / public-include path).
 
 ### 11.2 Could not be verified by the reviewer (covered elsewhere or residual)
@@ -593,3 +594,65 @@ fixture directory made these seven tests fail.
 Not re-run on the audit-fix tree, and therefore **not claimed** for it: the Debug
 assert-build sweep of §3.2 and the real-model end-to-end runs of §6–§7, which
 remain measurements of the frozen tree `006da64`.
+
+### 13.2 Multi-constraint post-processing target merge fix (2026-12-19)
+
+A follow-up investigation reproduced a Python-bridge-only arm failure: with a
+two-constraint JSON (`left-hand` and `right-hand` on the same 18 keyframes, generated from
+an arm-swing walk), `--constraints` + default Python post-processing produced a nearly
+motionless left arm while the right arm swung normally. C++ direct generation plus
+feature replay without Python post-processing showed both arms swinging, isolating the
+defect to the vendored Python post-processing layer.
+
+- **Root cause:** `kimodo.postprocess.extract_input_motion_from_constraints()` wrote
+  the complete joint pose of each end-effector constraint into
+  `rotations_input[frame_indices]` and only sorted `FullBodyConstraintSet` to the end.
+  Each end-effector JSON object carries a full 77-joint pose, so `right-hand` (later in
+  the list) overwrote the `left-hand` constraint's modified left arm with its own
+  unmodified left arm; the right arm kept its target. Swapping the JSON list order
+  swapped the failed arm. The C++ `MotionCorrection` stage evaluates the target
+  end-effector transform with `JointLocalToGlobal()` over the target local rotations,
+  so every ancestor of the constrained joints must keep the target chain values.
+- **Fix:** `python/kimodo/postprocess.py` now writes end-effector rotations only for the
+  constrained joints and their skeleton ancestor closure (`rot_indices`/`pos_indices`
+  plus ancestor chain), keeps `fullbody` writing all joints, and processes constraints
+  in a deterministic order independent of the input list: rank end-effector < root2d <
+  fullbody with a stable name/joint-names/SHA-256 payload tie-break. `root2d` writes
+  only root x/z (root y from an end-effector target is preserved), `fullbody` retains
+  final say on all joints and root x/y/z. Single-constraint, empty and non-conflicting
+  outputs are bit-identical to the previous implementation. `python/VENDOR_MANIFEST.sha256`
+  was regenerated (88 entries; only the `kimodo/postprocess.py` digest changed), and
+  the divergence is recorded in `docs/PARITY_VENDOR_LOG.md` §3.10 and `docs/PARITY.md`
+  §5.1/§6.
+- **Replay verification** (weight-free; same C++ direct features, `--features` replay
+  with `--constraints` and default post-processing; SOMA-77 projection along forward
+  direction, keyframes 8/25/42/59/76/93/110/127):
+
+  | replay inputs | left hand values | right hand values |
+  |---|---|---|
+  | before fix: `left-hand` + `right-hand` | `0.043, 0.069, 0.034, 0.045, 0.050, 0.059, -0.050, 0.040` | `-0.349, 0.558, -0.467, 0.561, -0.409, 0.585, -0.427, 0.569` |
+  | after fix: `left-hand` + `right-hand` | `0.599, -0.395, 0.547, -0.406, 0.606, -0.377, 0.569, -0.390` | `-0.349, 0.558, -0.467, 0.561, -0.409, 0.585, -0.427, 0.569` |
+  | after fix: reversed order `right-hand` + `left-hand` | bit-identical to the row above | bit-identical to the row above |
+
+  Single `left-hand`, single `right-hand`, no-constraint post-processing and
+  `--no-postprocess` replays were compared against pre-fix artifacts: all output arrays
+  had maximum absolute difference 0.0 (bit-identical).
+- **Real-weight bridge end-to-end:** one full `python -m kimodo_plus.generate` run
+  (SOMA-RP v1.1 f32 + Q4_K text bundle, prompt with the 10-second arm-swing constraints
+  JSON, seed 42, 10 diffusion steps, default post-processing; C++ sampler 150.57 s)
+  produced the 300-frame SOMA-77 motion with the same hand metrics as the replay row
+  above (`L = 0.599, -0.395, 0.547, ...`; `R = -0.349, 0.558, -0.467, ...`), and all
+  eight output arrays are bit-identical (maximum absolute difference 0.0) to the
+  fixed weight-free replay.
+- **Tests:** `python/tests/test_11_postprocess_constraints.py` adds 9 fast weight-free
+  regressions (both hands, both feet, order-swap equality, generic `end-effector`,
+  root2d/end-effector and fullbody precedence, single/empty constraint behavior).
+  Full Python suite: `python -m pytest python/tests -q` -> **262 passed, 5 skipped in
+  83.15 s**; `python -m pytest tests/parity/test_evidence_guards.py -q` -> **19 passed
+  in 13.83 s**. No C++ source or CMake change was needed (`ctest` unchanged).
+- **Independent parity harness:** re-run on the clean code/docs tree with
+  `PYTHON=/usr/bin/python3 PARITY_REQUIRE_MODELS=1 tests/parity/run_parity.sh` ->
+  **Overall PASS**, **86 passed, 0 failed, 0 skipped** top-level checks (1410
+  individual assertions, 7 sections, including the real-GGUF feature pipeline);
+  committed evidence is `tests/parity/REPORT.md` and `tests/parity/results.json`,
+  and `/usr/bin/python3 tests/parity/check_report.py` reports **PASS**.

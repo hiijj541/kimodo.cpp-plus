@@ -1,10 +1,13 @@
 # `python/` — vendored upstream Kimodo Python post-processing / export stack
 
-This directory contains a **verbatim copy (minimal import-path adaptations only)** of the
-upstream Python modules from `nv-tlabs/kimodo` that are needed *after* the diffusion model
-produces motion-representation features: motion-representation encode/inverse, constraint
+This directory contains a **vendored copy** of the upstream Python modules from
+`nv-tlabs/kimodo` that are needed *after* the diffusion model produces
+motion-representation features: motion-representation encode/inverse, constraint
 conditioning, skeleton definitions + FK, SOMA 30↔77 expansion, foot-skate/constraint
-post-processing (`MotionCorrection` C++ extension), and all motion export formats.
+post-processing (`MotionCorrection` C++ extension), and all motion export formats. The
+copy stays verbatim apart from the minimal import/path adaptations, the documented
+`stats.py` torch 2.2 shim and the documented scoped multi-constraint merge fix in
+`kimodo/postprocess.py` (`../docs/PARITY_VENDOR_LOG.md` §3.10).
 
 Every file keeps its upstream SPDX/Apache-2.0 header. The complete list of changes is in
 [`../docs/PARITY_VENDOR_LOG.md`](../docs/PARITY_VENDOR_LOG.md).

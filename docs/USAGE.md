@@ -57,11 +57,16 @@ foot_contacts(4)`.
 
 ## 2. constraints.json schema
 
-The file is a **JSON array of constraint objects**. Object order matters when
-two constraints address the same frame/joint: the later write wins (upstream
-`torch.unique` + scatter semantics; see
-[docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md) §7.3). An empty array
-is valid and means "no constraints".
+The file is a **JSON array of constraint objects**. Object order matters for the
+C++ conditioning path when two constraints address the same frame/joint: the
+later write wins (upstream `torch.unique` + scatter semantics; see
+[docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md) §7.3). The Python
+post-processing target merge (used when `post_process_motion` runs) is
+**order-independent** instead: each end-effector constraint writes only its own
+limb ancestor chain, `root2d` writes root x/z, and deterministic precedence is
+`fullbody` > `root2d` > end-effector (see CONSTRAINT_INPUT_SPEC §9.4 and
+[docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §3.10). An empty array is
+valid and means "no constraints".
 
 ### 2.1 Fields
 
@@ -512,7 +517,9 @@ print(result.kimodo_npz, result.bvh, result.example_dirs)
 
 The pipeline is: `KimodoMotionRep.inverse(is_normalized=False)` →
 `post_process_motion` (optional) → `output_to_SOMASkeleton77` (SOMA only) →
-export writers. All numeric work is vendored upstream code; `kimodo_plus` only
+export writers. All numeric work is vendored upstream code (with the documented
+multi-constraint post-processing merge fix in
+[docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §3.10); `kimodo_plus` only
 orchestrates and selects formats. See
 [python/README_BRIDGE.md](../python/README_BRIDGE.md) for the module map.
 

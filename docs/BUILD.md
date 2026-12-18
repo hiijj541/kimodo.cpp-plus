@@ -265,6 +265,9 @@ pip install bvhio
 - Without the `MotionCorrection` extension, `post_process_motion()` raises the
   upstream `RuntimeError`; pass `--no-postprocess` (or use the library check
   `kimodo_plus.motion.postprocess_available()`) to run inverse+exports only.
+  The pure target-extraction regression tests in
+  `python/tests/test_11_postprocess_constraints.py` run without the extension;
+  the post-processed end-to-end cases in that file skip when it is missing.
 - Without `bvhio`, BVH export is unavailable; NPZ/AMASS/CSV still work.
 
 ## 6. Running tests
@@ -350,6 +353,8 @@ in `tests/parity/out/results.json`. See `tests/parity/README.md`.
 ```sh
 python -m pytest python/tests -q          # vendored stack + bridge tests
 python python/tests/run_all.py            # same without pytest
+# focused multi-constraint post-processing regressions (fast, no weights):
+python -m pytest python/tests/test_11_postprocess_constraints.py -q
 python python/tests/evidence.py           # numeric evidence report
 ```
 

@@ -86,7 +86,7 @@ repo/python/
     sanitize.py            COPY
     tools.py               COPY
     meta.py                COPY
-    postprocess.py         COPY (lazy MotionCorrection import)
+    postprocess.py         ADAPTED (scope merge fix §3.10; lazy MotionCorrection import)
     optional_deps.py       NEW helper (extension availability probe)
     skeleton/              COPY (base, definitions, kinematics, transforms, registry, bvh)
     motion_rep/            COPY (conditioning, feature_utils, feet, stats[+shim], smooth_root, reps/**)
@@ -127,7 +127,8 @@ semantics is `kimodo/constraints.py` SHA-256
 
 | Group / file | Upstream state | Change | Reason | Evidence |
 |---|---|---|---|---|
-| Core: `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py`, `postprocess.py` | byte-identical upstream | COPY | — | SHA-256 vs upstream; python/tests/test_02–06 |
+| Core: `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | byte-identical upstream | COPY | — | SHA-256 vs upstream; python/tests/test_02–06 |
+| `postprocess.py` | upstream output-table merge | FIX | scoped, order-independent multi-constraint target merge: end-effector writes only its limb ancestor chain; deterministic priority `fullbody` > `root2d` > end-effector; root x/z from `root2d` and root y preserved from end-effector; single/empty runs bit-identical (PARITY_VENDOR_LOG §3.10) | python/tests/test_11_postprocess_constraints.py; test_09_postprocess.py; parity §4 pipeline |
 | `skeleton/`: `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted, others byte-identical upstream | PATH | strict asset helper in `base.py` (M-21) | SHA-256; test_05_skeleton.py |
 | `motion_rep/`: `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `__init__.py`, `reps/**` | byte-identical upstream | COPY | — | SHA-256; test_06/07 |
 | `motion_rep/stats.py` | byte-identical + one line | SHIM | torch<2.3 fallback for `torch.compiler.is_compiling()` using `torch._dynamo.is_compiling()` on torch 2.2 (host torch 2.2; L-090) | test_04_misc.py Stats normalize/unnormalize + compile guard; PARITY_VENDOR_LOG §3.3 |
@@ -175,6 +176,7 @@ SHA-256 audit trail, repair evidence and build logs are in
 | 7 | scipy dependency for `smooth_root.py` | declared (`scipy>=1.14`); ADMM smoother unchanged |
 | 8 | numpy<2 pin for torch 2.2 | declared in pyproject; documented in README/BUILD; verified in test env |
 | 9 | aarch64 MotionCorrection (sse2neon + flags) | implemented; builds, imports, upstream run_test.py passes; x86 path unchanged |
+| 10 | FIX `kimodo/postprocess.py` multi-constraint target merge | implemented; single/empty/non-conflicting output bit-identical, overlapping end-effector pairs keep both limbs, list order independent; evidence `test_11_postprocess_constraints.py`, PARITY_VENDOR_LOG §3.10 |
 
 ## 7. Vendoring procedure (repeatable)
 
@@ -192,14 +194,17 @@ SHA-256 audit trail, repair evidence and build logs are in
    - the demo `constraints.json` files load with the vendored loader;
    - `python -m pytest python/tests -q` passes.
 6. Record the test output in [python/SMOKE_TEST.md](../python/SMOKE_TEST.md).
-7. Do not add local fixes to vendored files to make the bridge work; adjust the
-   bridge instead.
+7. Do not add undocumented local fixes to vendored files to make the bridge work;
+   adjust the bridge instead. The one approved correctness fix is recorded in §6
+   row 10 and PARITY_VENDOR_LOG §3.10; any further vendored fix needs the same
+   change-log row and parity evidence.
 
 ## 8. Review checklist (final)
 
 - [x] Every vendored file has the SPDX header intact (SHA-256 manifest checked).
-- [x] No vendored math/default/order changed (diff review; the only behaviour
-  shim is the torch<2.3 guard, which is inert outside `torch.compile`).
+- [x] No vendored math or default values changed (diff review; the torch<2.3
+  guard is inert outside `torch.compile`, and the only behavioural fix is the
+  documented multi-constraint merge in §6 row 10).
 - [x] Every deviation has a change-log entry + test evidence.
 - [x] Provenance manifest complete and reproducible
   (`cd python && sha256sum -c VENDOR_MANIFEST.sha256`; regenerate with

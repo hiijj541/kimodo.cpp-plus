@@ -154,7 +154,10 @@ constraint type writes the smooth root with the positions).
 `motion.npz` -> derived local rotations / root -> `KimodoMotionRep`
 encode -> inverse round-trip (local/global/root/posed), normalized round-trip
 with upstream split stats, `post_process_motion` on the demo constraints
-(finite, orthonormal, FK-consistent, constraint error before/after),
+(finite, orthonormal, FK-consistent, constraint error before/after; the
+vendored `postprocess.py` carries the documented scoped, order-independent
+multi-constraint target merge fix in `docs/PARITY_VENDOR_LOG.md` §3.10, with
+dedicated Python regressions in `python/tests/test_11_postprocess_constraints.py`),
 `output_to_SOMASkeleton77` (shapes, FK, 4->6 foot contacts), export
 round-trips (Kimodo NPZ, SOMA BVH, G1 MuJoCo CSV, AMASS NPZ, G1 real-robot
 projection, `convert_motion_files` hub), and the `kimodo_plus` bridge
