@@ -577,7 +577,7 @@ committed artifact.
 | Constraint + integration tests (Release, GGML build) | `ctest --test-dir "$BUILD" -R 'constraint\|integration'` | **38 passed, 1 skipped** of 39 registered (the skip is the weight-gated `kimodo-integration-multiprompt-e2e`) |
 | No-GGML build | configure with `-DKIMODO_GGML_SOURCE_DIR=<empty dir> -DKIMODO_BUILD_TESTS=ON`, build, `ctest` | **20 passed, 1 skipped** of 21 registered (SKIP 77 for `kimodo-capi-test`); configure and build exit 0 |
 | Python suite | `python -m pytest python/tests -q` | **253 passed, 5 skipped** in 91.3 s |
-| Evidence-chain unit tests | `python -m pytest tests/parity/test_evidence_guards.py -q` | **17 passed** |
+| Evidence-chain unit tests | `python -m pytest tests/parity/test_evidence_guards.py -q` | **19 passed** |
 
 Not re-run on the audit-fix tree, and therefore **not claimed** for it: the full
 weight-fixture Release matrix of §3.1 (the `smplx-zero-embedding` fixture directory

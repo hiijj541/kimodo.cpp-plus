@@ -159,6 +159,33 @@ class VerifierFreshnessTests(unittest.TestCase):
         self.assertIn("exit 1", section["reason"])
         self.assertFalse(result_path.exists())
 
+    def test_nonzero_exit_names_the_skipped_sub_checks(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            result_path = Path(temporary_root) / "result.json"
+
+            def fake_run(command, timeout=0.0):
+                result_path.write_text(
+                    json.dumps(
+                        {
+                            "status": "PASS",
+                            "summary": {"passed": 2, "skipped": 1},
+                            "checks": [
+                                {"name": "schedule[100->100]", "status": "PASS"},
+                                {"name": "cli_flag_surface[cpp]", "status": "SKIPPED"},
+                            ],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                return subprocess.CompletedProcess(command, 1, stdout="", stderr="")
+
+            with mock.patch.object(compare.pc, "run_command", side_effect=fake_run):
+                section = compare.run_script_section(
+                    "verify_static_parity.py", result_path, "synthetic", False, False
+                )
+        self.assertEqual(section["status"], "FAIL")
+        self.assertIn("skipped sub-checks: cli_flag_surface[cpp]", section["reason"])
+
     def test_nonzero_exit_rejects_pass_json(self):
         with tempfile.TemporaryDirectory() as temporary_root:
             result_path = Path(temporary_root) / "result.json"
@@ -277,6 +304,19 @@ class CropMoveProbeTests(unittest.TestCase):
             section = compare.run_crop_move_section("unused", [case], Path(temporary_root))
         self.assertEqual(section["status"], "FAIL")
         self.assertTrue(any("no non-empty reference case for skeleton" in problem for problem in section["problems"]))
+
+    def test_filtered_run_reports_partial_coverage_without_failing(self):
+        case = {"name": "synthetic_case", "skeleton": "somaskel30", "dir": "cases/synthetic_case", "frames": 4}
+        with tempfile.TemporaryDirectory() as temporary_root, mock.patch.object(
+            compare, "compile_crop_move_probe", return_value={"returncode": 0, "binary": "/dev/null"}
+        ), mock.patch.object(compare, "measure_crop_move", return_value={"status": "PASS", "problems": []}), mock.patch.object(
+            compare, "measure_crop_move_rejection", return_value={"status": "PASS", "problems": []}
+        ):
+            section = compare.run_crop_move_section(
+                "unused", [case], Path(temporary_root), is_filtered=True
+            )
+        self.assertTrue(section["is_filtered"])
+        self.assertEqual(section["status"], "PASS", section["problems"])
 
 
 class CppPipelineCoverageTests(unittest.TestCase):

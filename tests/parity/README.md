@@ -274,12 +274,18 @@ changes.
   harness fails under the strict skip policy (pass `PARITY_ALLOW_SKIPS=1` only
   for an explicitly partial run).
 * cmake + ninja + a C++23 compiler for the CLI (or pass a prebuilt binary).
-* No GGUF model weights are needed for sections 1-5. Section 6 needs the
-  three released motion GGUF files (`kimodo-soma-rp-v1.1-f32.gguf`,
+* No GGUF model weights are needed for sections 1-5. A GGML build of
+  `kmd-generate` (the `ggml` submodule must be initialized:
+  `git submodule update --init`) is needed for the C++ flag-surface sub-check
+  of section 5 and for section 6. Section 6 additionally needs the three
+  released motion GGUF files (`kimodo-soma-rp-v1.1-f32.gguf`,
   `kimodo-smplx-rp-v1-f32.gguf`, `kimodo-g1-rp-v1-f32.gguf`); they are
   looked up in `PARITY_MOTION_GGUF`, `PARITY_MOTION_MODEL_DIR`, `models/` and
   the sibling `kimodo-data/models` directory of the checkout, and are never
-  committed.
+  committed. Without all three models section 6 reports SKIPPED and the run
+  still passes; without the GGML build the flag-surface sub-check is SKIPPED
+  and the strict skip policy fails the run (use `PARITY_ALLOW_SKIPS=1` for an
+  explicitly partial run on a checkout without GGML).
 * `g++` (or the compiler used for the CLI) also compiles the two small C++
   probes against the built `kimodo_constraint` library.
 * `git` is used to record the tested revision and the working-tree state in

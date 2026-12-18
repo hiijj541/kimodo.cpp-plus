@@ -1361,8 +1361,20 @@ def measure_crop_move_rejection(
     return row
 
 
-def run_crop_move_section(cli: str, cases: Sequence[Mapping[str, Any]], work_root: Path) -> dict[str, Any]:
-    """Run section 1b and aggregate it into one top-level result (L-102)."""
+def run_crop_move_section(
+    cli: str,
+    cases: Sequence[Mapping[str, Any]],
+    work_root: Path,
+    *,
+    is_filtered: bool = False,
+) -> dict[str, Any]:
+    """Run section 1b and aggregate it into one top-level result (L-102).
+
+    ``is_filtered`` marks a debugging run started with ``--only``: the whole
+    matrix is then intentionally incomplete, so the skeleton coverage of the
+    cross-skeleton rejections is not asserted (the per-row comparisons still
+    are).  A full run always asserts the complete coverage.
+    """
     work_dir = work_root / "crop_move"
     if work_dir.exists():
         shutil.rmtree(work_dir)
@@ -1373,6 +1385,7 @@ def run_crop_move_section(cli: str, cases: Sequence[Mapping[str, Any]], work_roo
         "rows": [],
         "rejections": [],
         "problems": [],
+        "is_filtered": bool(is_filtered),
     }
     if not cases:
         section["status"] = "FAIL"
@@ -1403,7 +1416,8 @@ def run_crop_move_section(cli: str, cases: Sequence[Mapping[str, Any]], work_roo
             covered_skeletons.setdefault(case["skeleton"], case)
     missing_skeletons = [key for key in CROP_MOVE_SKELETON_ROTATION if key not in covered_skeletons]
     for key in missing_skeletons:
-        section["problems"].append(f"no non-empty reference case for skeleton {key}; rejection unchecked")
+        if not is_filtered:
+            section["problems"].append(f"no non-empty reference case for skeleton {key}; rejection unchecked")
     for position, resolved_key in enumerate(CROP_MOVE_SKELETON_ROTATION):
         case = covered_skeletons.get(resolved_key)
         if case is None:
@@ -1418,7 +1432,7 @@ def run_crop_move_section(cli: str, cases: Sequence[Mapping[str, Any]], work_roo
     # empty section can never report PASS.
     if expected_rows < 2 * len(cases) or len(section["rows"]) != expected_rows:
         section["problems"].append(f"crop_move row coverage {len(section['rows'])} < {2 * len(cases)}")
-    if len(section["rejections"]) != len(CROP_MOVE_SKELETON_ROTATION):
+    if len(section["rejections"]) != len(CROP_MOVE_SKELETON_ROTATION) and not is_filtered:
         section["problems"].append(
             f"crop_move rejection coverage {len(section['rejections'])} != {len(CROP_MOVE_SKELETON_ROTATION)}"
         )
@@ -1530,9 +1544,22 @@ def run_script_section(
         payload_status = payload.get("status", "UNKNOWN")
         if run.returncode != 0:
             section["status"] = "FAIL"
+            # Name the sub-checks that did not pass so the failure line in the
+            # report points at the missing evidence (H-07), not only at the exit code.
+            skipped_names = [
+                str(check.get("name")) for check in section["checks"] if check.get("status") == "SKIPPED"
+            ]
+            failed_names = [
+                str(check.get("name")) for check in section["checks"] if check.get("status") == "FAIL"
+            ]
+            missing_description = ""
+            if skipped_names:
+                missing_description += "; skipped sub-checks: " + ", ".join(skipped_names[:20])
+            if failed_names:
+                missing_description += "; failed sub-checks: " + ", ".join(failed_names[:20])
             section["reason"] = (
                 f"{script_name} exited with code {run.returncode}; its result JSON reported "
-                f"{payload_status} and is not accepted as PASS"
+                f"{payload_status} and is not accepted as PASS{missing_description}"
             )
         else:
             section["status"] = payload_status
@@ -2308,7 +2335,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"          ! {problem}", flush=True)
 
     print("[compare] running crop_move parity (library probe vs upstream Python)", flush=True)
-    crop_move = run_crop_move_section(cli, cases, work_root)
+    crop_move = run_crop_move_section(cli, cases, work_root, is_filtered=bool(filters))
     print(
         f"[compare] crop_move {crop_move['status']}: {len(crop_move['rows'])} cropped segments, "
         f"{len(crop_move['rejections'])} cross-skeleton rejections",
