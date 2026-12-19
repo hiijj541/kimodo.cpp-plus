@@ -193,7 +193,7 @@ global install is undesirable (see `MotionCorrection/AARCH64.md`).
 
 Re-run of the full suite after the documented `kimodo/postprocess.py` fix
 (`../docs/PARITY_VENDOR_LOG.md` §3.10): `python -m pytest python/tests -q` ->
-**262 passed, 5 skipped in 83.15 s** (nine new regressions in
+**263 passed, 5 skipped in 84.57 s** (ten new regressions in
 `test_11_postprocess_constraints.py`; the five skips are unchanged). A full
 weight-enabled bridge generation with the two-constraint hand JSON produced
 both arms swinging and matched the fixed feature-replay output bit-identically.

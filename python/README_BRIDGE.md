@@ -578,8 +578,8 @@ Observed on this host (aarch64 CPU, no GPU; last run 2026-12-06):
   NPZ/BVH/AMASS/CSV outputs reload and are finite; G1 prints `Post-processing: disabled`).
 
 Current suite after the multi-constraint post-processing merge fix (2026-12-19, same
-aarch64 CPU host): `python -m pytest python/tests -q` -> **262 passed, 5 skipped**
-(83.15 s); the nine new cases live in `test_11_postprocess_constraints.py`.
+aarch64 CPU host): `python -m pytest python/tests -q` -> **263 passed, 5 skipped**
+(84.57 s); the ten new cases live in `test_11_postprocess_constraints.py`.
 
 Bridge tests (this task):
 
@@ -587,7 +587,7 @@ Bridge tests (this task):
 |---|---|
 | `python/tests/test_10_backend.py` | features/meta IO + validation, binary discovery (explicit/env/dir/PATH), `--help` capability probing (incl. the real T8 hybrid help), fake C++ binaries end-to-end (flag style, hybrid positional+flags incl. embedding/`-` sentinel and multi-sample, command template), legacy positional rejection, failure/no-output/missing-flag paths, MockBackend, request validation |
 | `python/tests/test_10_pipeline.py` | encode->inverse round-trip on real demo motions (unnormalized + normalized), stats loading, SOMA EE/fullbody post-processing, G1 post-processing, 30->77 expansion (incl. 4->6 foot contacts), NPZ reload equality, BVH parse-back, G1 CSV round-trip, AMASS round-trip, format/naming rules, MockBackend end-to-end |
-| `python/tests/test_11_postprocess_constraints.py` | multi-constraint post-processing merge: both hands and both feet targets preserved, order-swap equality, generic `end-effector` scope, root2d/end-effector and fullbody precedence, single-constraint and empty-list regressions (9 tests) |
+| `python/tests/test_11_postprocess_constraints.py` | multi-constraint post-processing merge: both hands and both feet targets preserved, order-swap equality, conflicting shared ancestor and same-side duplicate determinism, generic `end-effector` scope, root2d/end-effector and fullbody precedence, single-constraint and empty-list regressions (10 tests) |
 | `python/tests/test_10_generate_cli.py` | upstream parameter surface/defaults (C1-C15), CFG resolution matrix, postprocess default rule, meta/input_folder handling, full CLI runs via `--features` (SOMA/G1/multi-prompt/multi-sample), dry-run, error paths |
 | `python/tests/test_10_convert_cli.py` | argparse surface identical to upstream `motion_convert`, delegation kwargs, NPZ->BVH->NPZ end-to-end, error return code |
 | `python/tests/test_10_models.py` | upstream model-name registry (versioned keys/aliases, display names, repo ids), skeleton inference, local GGUF artifact discovery (explicit/env/search dirs, scoring, error messages) |

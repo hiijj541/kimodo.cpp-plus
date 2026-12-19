@@ -1833,12 +1833,25 @@ targets; `fullbody` writes all joints. Constraints are applied in deterministic
 order `end-effector` < `root2d` < `fullbody` with a name/joint-names/SHA-256
 payload tie-break, so the result is independent of the order in the JSON array.
 `root2d` writes only root x/z (root y from an end-effector constraint is kept),
-while `fullbody` has final say on all joints and root x/y/z. Because the C++
-conditioning path still follows the upstream last-write-wins order (7.3), a
-multi-constraint file with overlapping conflicting targets can legitimately be
-order-sensitive for conditioning and order-independent for post-processing; use
-non-conflicting targets or a single merged constraint when both paths must match
-exactly. Single-constraint, empty and non-overlapping inputs are unchanged.
+while `fullbody` has final say on all joints and root x/y/z.
+
+When two overlapping end-effector constraints share ancestor joints (for example
+SOMA `Hips`/`Spine1`/`Spine2`/`Chest`, G1 pelvis/waist chain, SMPL-X pelvis/spine
+chain) and the root row, the constraint that sorts last by `name` -> `joint_names`
+-> payload SHA-256 digest supplies those shared values; with `left-hand` plus
+`right-hand`, `right-hand` supplies shared ancestors and root while each side
+keeps its own limb joints. Same-side duplicate constraints with the same name and
+joint names are ordered by payload digest. Constraints with conflicting targets
+for shared ancestors/root from different source motions are not solved
+simultaneously; deterministic priority picks one. Because the C++ conditioning
+path still follows the upstream last-write-wins order (7.3), a multi-constraint
+file with overlapping conflicting targets can legitimately be order-sensitive for
+conditioning and order-independent for post-processing; use non-conflicting
+targets or a single merged constraint when both paths must match exactly. Final
+post-processing output is bit-identical for single-constraint, empty and
+non-overlapping inputs; for a single end-effector constraint, non-scope joints in
+the intermediate `rotations_input` remain identity quaternions instead of copying
+the full constraint pose (those joints are unused by the C++ target path).
 
 Note on multiprompt: upstream always calls multi_prompt=True in the CLI; a
 single prompt is one segment and therefore a plain single-shot generation with

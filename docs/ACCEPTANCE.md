@@ -620,10 +620,18 @@ defect to the vendored Python post-processing layer.
   fullbody with a stable name/joint-names/SHA-256 payload tie-break. `root2d` writes
   only root x/z (root y from an end-effector target is preserved), `fullbody` retains
   final say on all joints and root x/y/z. Single-constraint, empty and non-conflicting
-  outputs are bit-identical to the previous implementation. `python/VENDOR_MANIFEST.sha256`
-  was regenerated (88 entries; only the `kimodo/postprocess.py` digest changed), and
-  the divergence is recorded in `docs/PARITY_VENDOR_LOG.md` §3.10 and `docs/PARITY.md`
-  §5.1/§6.
+  outputs are bit-identical to the previous implementation (for a single end-effector
+  constraint, non-scope joints in the intermediate `rotations_input` remain identity
+  quaternions instead of copying the full constraint pose; final output is unchanged).
+  For overlapping constraints, shared ancestor joints and the root row resolve to the
+  constraint that sorts last by name/joint-names/payload SHA-256 (so `right-hand`
+  supplies shared ancestors/root when paired with `left-hand`), and same-side
+  duplicates resolve by payload digest; conflicting source poses for shared ancestors
+  are not solved simultaneously. `python/VENDOR_MANIFEST.sha256` was regenerated
+  (88 entries; the `kimodo/postprocess.py`, `python/README.md` and
+  `python/SMOKE_TEST.md` digests changed relative to the previous manifest), and the
+  divergence is recorded in `docs/PARITY_VENDOR_LOG.md` §3.10 and
+  `docs/PARITY.md` §5.1/§6.
 - **Replay verification** (weight-free; same C++ direct features, `--features` replay
   with `--constraints` and default post-processing; SOMA-77 projection along forward
   direction, keyframes 8/25/42/59/76/93/110/127):
@@ -644,12 +652,13 @@ defect to the vendored Python post-processing layer.
   above (`L = 0.599, -0.395, 0.547, ...`; `R = -0.349, 0.558, -0.467, ...`), and all
   eight output arrays are bit-identical (maximum absolute difference 0.0) to the
   fixed weight-free replay.
-- **Tests:** `python/tests/test_11_postprocess_constraints.py` adds 9 fast weight-free
-  regressions (both hands, both feet, order-swap equality, generic `end-effector`,
+- **Tests:** `python/tests/test_11_postprocess_constraints.py` adds 10 fast weight-free
+  regressions (both hands, both feet, order-swap equality, conflicting shared
+  ancestor and same-side duplicate determinism, generic `end-effector`,
   root2d/end-effector and fullbody precedence, single/empty constraint behavior).
-  Full Python suite: `python -m pytest python/tests -q` -> **262 passed, 5 skipped in
-  83.15 s**; `python -m pytest tests/parity/test_evidence_guards.py -q` -> **19 passed
-  in 13.83 s**. No C++ source or CMake change was needed (`ctest` unchanged).
+  Full Python suite: `python -m pytest python/tests -q` -> **263 passed, 5 skipped in
+  84.57 s**; `python -m pytest tests/parity/test_evidence_guards.py -q` -> **19 passed
+  in 12.05 s**. No C++ source or CMake change was needed (`ctest` unchanged).
 - **Independent parity harness:** re-run on the clean code/docs tree with
   `PYTHON=/usr/bin/python3 PARITY_REQUIRE_MODELS=1 tests/parity/run_parity.sh` ->
   **Overall PASS**, **86 passed, 0 failed, 0 skipped** top-level checks (1410

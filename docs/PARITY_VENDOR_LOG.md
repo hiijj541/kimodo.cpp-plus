@@ -224,15 +224,33 @@ Every change is listed here. Files not listed are byte-identical to upstream
   independent of the JSON list order: rank end-effector `<` `root2d` `<` `fullbody`,
   with a stable name/joint-names/SHA-256 payload tie-break. `root2d` still writes only
   root x/z, end-effector/full-body constraints write the root row, and `fullbody`
-  retains the final say on all joints and root coordinates. Single-constraint,
-  no-constraint and non-conflicting runs produce bit-identical post-processing output;
-  the change only affects overlapping multi-constraint target extraction.
+  retains the final say on all joints and root coordinates.
+- Shared ancestors and duplicate same-side constraints: when two end-effector
+  constraints overlap, their shared ancestor joints (for example SOMA
+  `Hips`/`Spine1`/`Spine2`/`Chest`, G1 pelvis/waist chain, SMPL-X pelvis/spine chain)
+  and the root translation row are written by both constraints and therefore resolve
+  to whichever constraint sorts last in the deterministic key `name`, `joint_names`,
+  payload SHA-256 digest. For `left-hand` plus `right-hand`, `left-hand` sorts before
+  `right-hand`, so the right-hand constraint supplies the shared ancestor and root
+  values while each side keeps its own limb joints (the reverse order in the JSON list
+  produces the same result). Two same-side constraints with the same name and joint
+  names resolve by payload digest. Overlapping constraints that carry different
+  source-motion targets for shared ancestors or the root are not solved
+  simultaneously: deterministic priority selects one target.
+- Output scope: final `post_process_motion` output is bit-identical for
+  single-constraint, empty and non-conflicting inputs. For a single end-effector
+  constraint the intermediate `rotations_input` leaves non-scope joints at the initial
+  identity quaternion instead of copying the constraint's full pose (the C++ target
+  path does not read those joints), so final post-processing output changes only when
+  multiple constraints overlap on the same frames and channels.
 - Reason: the upstream overwrite is a correctness defect for multi-end-effector and
   mixed constraints; keeping the merge scoped and order-independent fixes left/right
   hand and foot pairs without changing the C++ extension or the conditioning path.
 - Tests: `python/tests/test_11_postprocess_constraints.py` (both-hand and both-foot
-  targets preserved, order-swap equality, generic `end-effector`, root2d/fullbody
-  precedence, single/empty constraint regressions) and `python/tests/test_09_postprocess.py`.
+  targets preserved, order-swap equality, conflicting shared ancestor and same-side
+  duplicate determinism, generic `end-effector`, root2d/fullbody precedence,
+  single/empty constraint regressions; 10 tests) and
+  `python/tests/test_09_postprocess.py`.
 
 ## 4. Corruption repairs in the fetched upstream snapshot
 
@@ -326,7 +344,7 @@ python -m pytest python/tests -q      # or: python python/tests/run_all.py
 ```
 
 Final result on the verified host (2026-12-19, torch 2.2.0 CPU, aarch64, Python
-3.12 with dependencies): **262 passed, 5 skipped** (83.15 s), including the nine
+3.12 with dependencies): **263 passed, 5 skipped** (84.57 s), including the ten
 multi-constraint merge regressions in `test_11_postprocess_constraints.py`.  The
 skips are: the extension-installed degradation branch (`test_09_postprocess.py`),
 three real-binary tests needing `KIMODO_PLUS_CPP` and the real-weights

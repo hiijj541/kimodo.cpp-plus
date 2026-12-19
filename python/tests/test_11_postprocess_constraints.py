@@ -26,7 +26,11 @@ from kimodo.constraints import (
 )
 from kimodo.geometry import axis_angle_to_matrix, matrix_to_quaternion
 from kimodo.optional_deps import motion_correction_available
-from kimodo.postprocess import extract_input_motion_from_constraints, post_process_motion
+from kimodo.postprocess import (
+    _constraint_order_key,
+    extract_input_motion_from_constraints,
+    post_process_motion,
+)
 from kimodo.skeleton import build_skeleton
 
 NUM_FRAMES = 64
@@ -371,3 +375,80 @@ def test_full_body_and_end_effector_merge_with_explicit_precedence(base_soma_mot
     assert torch.equal(hip_a[frames], posed_joints[frames, skeleton.root_idx])
     assert torch.allclose(rotations_a[frames], full_body_quaternions, atol=1e-6)
     assert not torch.allclose(rotations_a[frames, 12], _local_quaternions(skeleton, left_constraint)[:, 12], atol=1e-4)
+
+
+def test_conflicting_shared_ancestors_and_same_side_duplicates_resolve_deterministically(
+    base_soma_motion,
+):
+    skeleton = base_soma_motion["skeleton"]
+    local_rotations = base_soma_motion["local_rot_mats"]
+    root_positions = base_soma_motion["root_positions"]
+    smooth_root_2d = root_positions[:, [0, 2]]
+    frames = torch.tensor(KEY_FRAMES, dtype=torch.long)
+
+    left_local = _modify_local_rotations(
+        local_rotations, KEY_FRAMES, [12, 13], [0.9] * len(KEY_FRAMES)
+    )
+    left_local = _modify_local_rotations(
+        left_local, KEY_FRAMES, [1], [0.35] * len(KEY_FRAMES)
+    )
+    right_local = _modify_local_rotations(
+        local_rotations, KEY_FRAMES, [40, 41], [-0.9] * len(KEY_FRAMES)
+    )
+    right_local = _modify_local_rotations(
+        right_local, KEY_FRAMES, [1], [-0.35] * len(KEY_FRAMES)
+    )
+    left_constraint = _build_end_effector_constraint(
+        LeftHandConstraintSet, skeleton, KEY_FRAMES, left_local, root_positions, smooth_root_2d
+    )
+    right_constraint = _build_end_effector_constraint(
+        RightHandConstraintSet, skeleton, KEY_FRAMES, right_local, root_positions, smooth_root_2d
+    )
+    hip_forward, rotations_forward = extract_input_motion_from_constraints(
+        [left_constraint, right_constraint], skeleton, NUM_FRAMES, skeleton.nbjoints
+    )
+    hip_reverse, rotations_reverse = extract_input_motion_from_constraints(
+        [right_constraint, left_constraint], skeleton, NUM_FRAMES, skeleton.nbjoints
+    )
+    assert torch.equal(hip_forward, hip_reverse)
+    assert torch.equal(rotations_forward, rotations_reverse)
+    left_quaternions = _local_quaternions(skeleton, left_constraint)
+    right_quaternions = _local_quaternions(skeleton, right_constraint)
+    assert not torch.allclose(left_quaternions[:, 1], right_quaternions[:, 1], atol=1e-4)
+    # right-hand sorts after left-hand, so it supplies the shared ancestor values.
+    assert torch.allclose(rotations_forward[frames, 1], right_quaternions[:, 1], atol=1e-6)
+    assert torch.allclose(rotations_forward[frames, 12], left_quaternions[:, 12], atol=1e-6)
+    assert torch.allclose(rotations_forward[frames, 40], right_quaternions[:, 40], atol=1e-6)
+
+    duplicate_a_local = _modify_local_rotations(
+        local_rotations, KEY_FRAMES, [12], [0.4] * len(KEY_FRAMES)
+    )
+    duplicate_b_local = _modify_local_rotations(
+        local_rotations, KEY_FRAMES, [12], [-0.4] * len(KEY_FRAMES)
+    )
+    duplicate_a = _build_end_effector_constraint(
+        LeftHandConstraintSet,
+        skeleton,
+        KEY_FRAMES,
+        duplicate_a_local,
+        root_positions,
+        smooth_root_2d,
+    )
+    duplicate_b = _build_end_effector_constraint(
+        LeftHandConstraintSet,
+        skeleton,
+        KEY_FRAMES,
+        duplicate_b_local,
+        root_positions,
+        smooth_root_2d,
+    )
+    _, duplicates_forward = extract_input_motion_from_constraints(
+        [duplicate_a, duplicate_b], skeleton, NUM_FRAMES, skeleton.nbjoints
+    )
+    _, duplicates_reverse = extract_input_motion_from_constraints(
+        [duplicate_b, duplicate_a], skeleton, NUM_FRAMES, skeleton.nbjoints
+    )
+    assert torch.equal(duplicates_forward, duplicates_reverse)
+    winner = sorted([duplicate_a, duplicate_b], key=_constraint_order_key)[-1]
+    winner_quaternions = _local_quaternions(skeleton, winner)
+    assert torch.allclose(duplicates_forward[frames, 12], winner_quaternions[:, 12], atol=1e-6)

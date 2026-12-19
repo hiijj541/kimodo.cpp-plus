@@ -383,7 +383,7 @@ weights are **not** redistributed by this repository.
 **Post-processing follow-up (2026-12-19).** The Python post-processing target merge
 was fixed so overlapping end-effector constraints no longer overwrite each other's
 limb targets (`docs/PARITY_VENDOR_LOG.md` §3.10). Current Python suite on the same
-aarch64 CPU host: **262 passed / 5 skipped** (nine new regressions in
+aarch64 CPU host: **263 passed / 5 skipped** (ten new regressions in
 `python/tests/test_11_postprocess_constraints.py`); parity harness re-run on the clean
 evidence tree recorded in `tests/parity/REPORT.md` (**86/86 top-level checks PASS,
 0 failed, 0 skipped**; 1410 individual assertions) and `check_report.py` PASS.
