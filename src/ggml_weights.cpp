@@ -99,17 +99,32 @@ std::expected<std::unique_ptr<ggml_motion_weights>, std::string> ggml_motion_wei
     std::ifstream input(std::string(path), std::ios::binary);
     if (!input) return std::unexpected("cannot reopen motion GGUF");
     const size_t data_start = gguf_get_data_offset(result->gguf_);
-    std::vector<char> scratch(8U*1024U*1024U);
+    // On host buffers (the CPU backend and CPU fallbacks) tensor->data is the
+    // destination tensor's host allocation itself, so the file can be read
+    // straight into it.  This avoids the extra scratch copy and per-chunk
+    // backend transfer while preserving the exact same bytes and validation.
+    const bool host_buffer = ggml_backend_buffer_is_host(result->buffer_);
+    std::vector<char> scratch(host_buffer ? 0 : 8U*1024U*1024U);
     for (int64_t i=0;i<gguf_get_n_tensors(result->gguf_);++i) {
         auto *tensor = ggml_get_tensor(result->context_, gguf_get_tensor_name(result->gguf_, i));
         if (!tensor || tensor->type != GGML_TYPE_F32) return std::unexpected("motion GGUF contains an invalid non-F32 tensor");
         const size_t bytes=ggml_nbytes(tensor), offset=gguf_get_tensor_offset(result->gguf_, i);
         input.seekg(static_cast<std::streamoff>(data_start+offset));
-        for(size_t done=0;done<bytes;) {
-            const size_t chunk=std::min(scratch.size(), bytes-done);
-            input.read(scratch.data(), static_cast<std::streamsize>(chunk));
-            if (!input) return std::unexpected("short tensor data in motion GGUF");
-            ggml_backend_tensor_set(tensor, scratch.data(), done, chunk); done+=chunk;
+        if (host_buffer) {
+            for(size_t done=0;done<bytes;) {
+                const size_t chunk=std::min(bytes-done,
+                    static_cast<size_t>(std::numeric_limits<std::streamsize>::max()));
+                input.read(static_cast<char *>(tensor->data)+done, static_cast<std::streamsize>(chunk));
+                if (!input) return std::unexpected("short tensor data in motion GGUF");
+                done+=chunk;
+            }
+        } else {
+            for(size_t done=0;done<bytes;) {
+                const size_t chunk=std::min(scratch.size(), bytes-done);
+                input.read(scratch.data(), static_cast<std::streamsize>(chunk));
+                if (!input) return std::unexpected("short tensor data in motion GGUF");
+                ggml_backend_tensor_set(tensor, scratch.data(), done, chunk); done+=chunk;
+            }
         }
     }
     if (profile_enabled()) {

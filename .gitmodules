@@ -1,4 +1,4 @@
 [submodule "ggml"]
 	path = ggml
-	url = https://github.com/ggml-org/ggml.git
-	branch = master
+	url = https://github.com/hiijj541/ggml.git
+	branch = kimodo-cpu-opt

@@ -9,11 +9,13 @@
 #include <chrono>
 #include <cerrno>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <unordered_map>
 #include <ggml.h>
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
@@ -67,10 +69,15 @@ ggml_tensor *linear(ggml_context *ctx, ggml_tensor *x, ggml_tensor *w, ggml_tens
     // particular, do not let a Vulkan backend lower the accumulation
     // precision for the reference model.
     ggml_mul_mat_set_prec(y, GGML_PREC_F32);
-    return ggml_add(ctx,y,ggml_repeat(ctx,bias,y));
+    // ggml_add supports the [rows] bias broadcast directly (same per-element
+    // y + bias operands as repeat+add), avoiding the materialized repeat node.
+    return ggml_add(ctx,y,bias);
 }
 ggml_tensor *norm(ggml_context *ctx, ggml_tensor *x, ggml_tensor *scale, ggml_tensor *bias) {
-    auto *n=ggml_norm(ctx,x,1.e-5f); return ggml_add(ctx,ggml_mul(ctx,n,ggml_repeat(ctx,scale,n)),ggml_repeat(ctx,bias,n));
+    auto *n=ggml_norm(ctx,x,1.e-5f);
+    // Both elementwise ops broadcast the [width] scale/bias with the same
+    // per-element operand pair as repeat+mul/repeat+add, without extra nodes.
+    return ggml_add(ctx,ggml_mul(ctx,n,scale),bias);
 }
 std::expected<std::vector<float>,std::string> execute(ggml_context *ctx, ggml_tensor *out, size_t values, const ggml_motion_weights &weights) {
     auto started = std::chrono::steady_clock::now();
@@ -233,10 +240,12 @@ ggml_tensor *layer(ggml_context *ctx,ggml_tensor*x,const ggml_motion_weights&w,s
         // padding mask to the attention logits before softmax (all heads,
         // every query).  ggml_soft_max_ext applies the same additive bias and
         // fuses the 1/sqrt(head_width) scale, so the unmasked value is
-        // unchanged.  The bias is [seq_keys, seq_queries, 1, batch].
-        ggml_tensor *probability = attention_bias
-            ? ggml_soft_max_ext(ctx, scores, attention_bias, 1.f/std::sqrt(float(head_width)), 0.f)
-            : ggml_soft_max(ctx, ggml_scale(ctx, scores, 1.f/std::sqrt(float(head_width))));
+        // unchanged.  The bias is [seq_keys, seq_queries, 1, batch].  With no
+        // bias, the fused scale performs the same copy-and-scale F32 multiply
+        // as ggml_scale before max/exp (the extra multiply by 1.0f in the
+        // unfused softmax is exact), so it removes a graph node bit-exactly.
+        ggml_tensor *probability = ggml_soft_max_ext(ctx, scores, attention_bias,
+                                                     1.f/std::sqrt(float(head_width)), 0.f);
         auto *values = ggml_mul_mat(ctx, probability, ggml_cont(ctx, ggml_transpose(ctx, v)));
         ggml_mul_mat_set_prec(values, GGML_PREC_F32);
         values = ggml_cont(ctx, ggml_transpose(ctx, values));
@@ -501,6 +510,119 @@ std::expected<std::vector<float>, std::string> run_two_stage_denoiser(
     return std::unexpected(error.what());
 }
 
+namespace {
+// A batch row feeds the two-stage denoiser through exactly these per-row
+// inputs.  Two rows with byte-identical values produce bit-identical
+// predictions (GGML batch elements are independent), so identical rows can be
+// collapsed before the expensive transformer pass and expanded back
+// afterwards.  Byte comparison preserves signed zero and NaN payloads.
+struct cfg_row_view {
+    std::span<const float> motion_and_mask;
+    std::span<const float> text;
+    float heading;
+    std::span<const float> pad_mask;
+    float timestep;
+};
+
+void cfg_row_hash_bytes(std::uint64_t &state, const void *data,
+                        std::size_t bytes) noexcept {
+    const auto *bytes_ptr = static_cast<const unsigned char *>(data);
+    state = (state ^ static_cast<std::uint64_t>(bytes)) * 0x100000001b3ULL;
+    while (bytes >= sizeof(std::uint64_t)) {
+        std::uint64_t word = 0;
+        std::memcpy(&word, bytes_ptr, sizeof(word));
+        state = (state ^ word) * 0x9e3779b185ebca87ULL;
+        state ^= state >> 29;
+        bytes_ptr += sizeof(word);
+        bytes -= sizeof(word);
+    }
+    if (bytes != 0) {
+        std::uint64_t tail = 0;
+        std::memcpy(&tail, bytes_ptr, bytes);
+        state = (state ^ tail) * 0x9e3779b185ebca87ULL;
+        state ^= state >> 29;
+    }
+}
+
+std::uint64_t cfg_row_hash(const cfg_row_view &row) noexcept {
+    std::uint64_t state = 0xcbf29ce484222325ULL;
+    cfg_row_hash_bytes(state, row.motion_and_mask.data(),
+                       row.motion_and_mask.size() * sizeof(float));
+    cfg_row_hash_bytes(state, row.text.data(), row.text.size() * sizeof(float));
+    cfg_row_hash_bytes(state, &row.heading, sizeof(row.heading));
+    cfg_row_hash_bytes(state, row.pad_mask.data(),
+                       row.pad_mask.size() * sizeof(float));
+    cfg_row_hash_bytes(state, &row.timestep, sizeof(row.timestep));
+    state ^= state >> 30;
+    state *= 0xbf58476d1ce4e5b9ULL;
+    state ^= state >> 27;
+    state *= 0x94d049bb133111ebULL;
+    return state ^ (state >> 31);
+}
+
+bool cfg_rows_identical(const cfg_row_view &a, const cfg_row_view &b) noexcept {
+    return std::memcmp(a.motion_and_mask.data(), b.motion_and_mask.data(),
+                       a.motion_and_mask.size() * sizeof(float)) == 0 &&
+           std::memcmp(a.text.data(), b.text.data(),
+                       a.text.size() * sizeof(float)) == 0 &&
+           std::memcmp(&a.heading, &b.heading, sizeof(float)) == 0 &&
+           std::memcmp(a.pad_mask.data(), b.pad_mask.data(),
+                       a.pad_mask.size() * sizeof(float)) == 0 &&
+           std::memcmp(&a.timestep, &b.timestep, sizeof(float)) == 0;
+}
+
+struct cfg_row_dedup {
+    std::vector<std::size_t> unique_rows;    // first occurrence of each unique row
+    std::vector<std::size_t> row_to_unique;  // original row -> unique row index
+};
+
+cfg_row_dedup deduplicate_cfg_rows(const cfg_batch &prepared,
+                                   std::span<const float> timesteps,
+                                   std::size_t rows, std::size_t frames,
+                                   std::size_t dim) {
+    const std::size_t motion_stride = frames * 2 * dim;
+    constexpr std::size_t text_stride = 4096;
+    const std::size_t pad_stride = frames;
+    const auto row_at = [&](std::size_t row) {
+        return cfg_row_view{
+            std::span<const float>(prepared.motion_and_mask.data() + row * motion_stride,
+                                   motion_stride),
+            std::span<const float>(prepared.text.data() + row * text_stride, text_stride),
+            prepared.headings[row],
+            std::span<const float>(prepared.pad_mask.data() + row * pad_stride, pad_stride),
+            timesteps[row],
+        };
+    };
+    cfg_row_dedup result;
+    result.unique_rows.reserve(rows);
+    result.row_to_unique.resize(rows);
+    if (rows == 1) {
+        result.unique_rows.push_back(0);
+        result.row_to_unique[0] = 0;
+        return result;
+    }
+    std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets;
+    for (std::size_t row = 0; row < rows; ++row) {
+        const cfg_row_view view = row_at(row);
+        auto &bucket = buckets[cfg_row_hash(view)];
+        std::size_t match = result.unique_rows.size();
+        for (const std::size_t candidate : bucket) {
+            if (cfg_rows_identical(view, row_at(result.unique_rows[candidate]))) {
+                match = candidate;
+                break;
+            }
+        }
+        if (match == result.unique_rows.size()) {
+            match = result.unique_rows.size();
+            result.unique_rows.push_back(row);
+            bucket.push_back(match);
+        }
+        result.row_to_unique[row] = match;
+    }
+    return result;
+}
+} // namespace
+
 std::expected<std::vector<float>, std::string> run_cfg_denoiser_conditioned(
     const ggml_motion_weights &weights, cfg_type mode,
     std::span<const float> motion, std::span<const float> embeddings,
@@ -528,11 +650,49 @@ std::expected<std::vector<float>, std::string> run_cfg_denoiser_conditioned(
     const std::size_t rows = prepared->multiplier * batch;
     std::vector<float> per_row_timesteps(rows);
     for (std::size_t row=0;row<rows;++row) per_row_timesteps[row] = timesteps[row % batch];
-    auto prediction = run_two_stage_denoiser(weights, prepared->motion_and_mask, prepared->text,
-                                             per_row_timesteps, prepared->headings,
-                                             prepared->pad_mask, rows, frames);
-    if (!prediction) return std::unexpected(prediction.error());
-    return reduce_cfg(mode, *prediction, text_weight, constraint_weight, batch, frames, dim);
+    const auto dedup = deduplicate_cfg_rows(*prepared, per_row_timesteps, rows, frames, dim);
+    const std::size_t unique_rows = dedup.unique_rows.size();
+    if (unique_rows == rows) {
+        auto prediction = run_two_stage_denoiser(weights, prepared->motion_and_mask, prepared->text,
+                                                 per_row_timesteps, prepared->headings,
+                                                 prepared->pad_mask, rows, frames);
+        if (!prediction) return std::unexpected(prediction.error());
+        return reduce_cfg(mode, *prediction, text_weight, constraint_weight, batch, frames, dim);
+    }
+    // Run only the unique rows (deterministic first-occurrence order), then
+    // copy each unique prediction back to every original row before the
+    // unchanged reduce_cfg arithmetic.
+    const std::size_t motion_row_values = frames * 2 * dim;
+    std::vector<float> compact_motion(unique_rows * motion_row_values);
+    std::vector<float> compact_text(unique_rows * 4096);
+    std::vector<float> compact_headings(unique_rows);
+    std::vector<float> compact_pad_mask(unique_rows * frames);
+    std::vector<float> compact_timesteps(unique_rows);
+    for (std::size_t index = 0; index < unique_rows; ++index) {
+        const std::size_t row = dedup.unique_rows[index];
+        std::memcpy(compact_motion.data() + index * motion_row_values,
+                    prepared->motion_and_mask.data() + row * motion_row_values,
+                    motion_row_values * sizeof(float));
+        std::memcpy(compact_text.data() + index * 4096,
+                    prepared->text.data() + row * 4096, 4096 * sizeof(float));
+        compact_headings[index] = prepared->headings[row];
+        std::memcpy(compact_pad_mask.data() + index * frames,
+                    prepared->pad_mask.data() + row * frames, frames * sizeof(float));
+        compact_timesteps[index] = per_row_timesteps[row];
+    }
+    auto compact_prediction = run_two_stage_denoiser(
+        weights, compact_motion, compact_text, compact_timesteps,
+        compact_headings, compact_pad_mask, unique_rows, frames);
+    if (!compact_prediction) return std::unexpected(compact_prediction.error());
+    const std::size_t prediction_row_values = frames * dim;
+    std::vector<float> prediction(rows * prediction_row_values);
+    for (std::size_t row = 0; row < rows; ++row) {
+        const std::size_t unique_row = dedup.row_to_unique[row];
+        std::memcpy(prediction.data() + row * prediction_row_values,
+                    compact_prediction->data() + unique_row * prediction_row_values,
+                    prediction_row_values * sizeof(float));
+    }
+    return reduce_cfg(mode, prediction, text_weight, constraint_weight, batch, frames, dim);
 } catch (const std::exception &error) {
     return std::unexpected(error.what());
 }

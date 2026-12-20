@@ -18,6 +18,7 @@
 #include <charconv>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -100,6 +101,39 @@ bool valid_weight_type(ggml_type type) {
            type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q4_K;
 }
 
+void read_exact(std::ifstream &in, std::uint64_t offset, void *destination,
+                size_t bytes, const char *error) {
+    in.clear();
+    in.seekg(static_cast<std::streamoff>(offset));
+    if (!in) throw std::runtime_error(error);
+    if (bytes == 0) return;
+    if (bytes > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))
+        throw std::runtime_error(error);
+    in.read(static_cast<char *>(destination), static_cast<std::streamsize>(bytes));
+    if (!in || static_cast<size_t>(in.gcount()) != bytes)
+        throw std::runtime_error(error);
+}
+
+void read_tensor_bytes(std::ifstream &in, std::uint64_t offset, ggml_tensor *tensor,
+                       bool direct, std::vector<char> &scratch, const char *error) {
+    const size_t bytes = ggml_nbytes(tensor);
+    if (direct) {
+        if (!tensor->data) throw std::runtime_error("invalid text tensor storage");
+        read_exact(in, offset, tensor->data, bytes, error);
+        return;
+    }
+    in.clear();
+    in.seekg(static_cast<std::streamoff>(offset));
+    if (!in) throw std::runtime_error(error);
+    for (size_t done = 0; done < bytes;) {
+        const size_t count = std::min(scratch.size(), bytes - done);
+        in.read(scratch.data(), static_cast<std::streamsize>(count));
+        if (!in) throw std::runtime_error(error);
+        ggml_backend_tensor_set(tensor, scratch.data(), done, count);
+        done += count;
+    }
+}
+
 std::unique_ptr<component> open_component(const std::filesystem::path &path, ggml_backend_t backend) {
     const auto started = std::chrono::steady_clock::now();
     auto result = std::make_unique<component>();
@@ -113,8 +147,10 @@ std::unique_ptr<component> open_component(const std::filesystem::path &path, ggm
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot reopen text component " + path.string());
     const auto data_offset = gguf_get_data_offset(result->file);
+    const bool direct = ggml_backend_buffer_is_host(result->weights);
+    std::vector<char> scratch;
+    if (!direct) scratch.resize(8U * 1024U * 1024U);
     size_t total_bytes = 0;
-    std::vector<char> scratch(8U * 1024U * 1024U);
     for (int64_t i = 0; i < gguf_get_n_tensors(result->file); ++i) {
         auto *tensor = ggml_get_tensor(result->ctx, gguf_get_tensor_name(result->file, i));
         if (!tensor || !valid_weight_type(tensor->type))
@@ -122,14 +158,9 @@ std::unique_ptr<component> open_component(const std::filesystem::path &path, ggm
         const size_t bytes = ggml_nbytes(tensor);
         total_bytes += bytes;
         const size_t offset = gguf_get_tensor_offset(result->file, i);
-        in.seekg(static_cast<std::streamoff>(data_offset + offset));
-        for (size_t done = 0; done < bytes;) {
-            const size_t n = std::min(scratch.size(), bytes - done);
-            in.read(scratch.data(), static_cast<std::streamsize>(n));
-            if (!in) throw std::runtime_error("truncated text tensor");
-            ggml_backend_tensor_set(tensor, scratch.data(), done, n);
-            done += n;
-        }
+        const auto file_offset = static_cast<std::uint64_t>(data_offset) +
+                                 static_cast<std::uint64_t>(offset);
+        read_tensor_bytes(in, file_offset, tensor, direct, scratch, "truncated text tensor");
     }
     if (profile_enabled()) {
         std::fprintf(stderr, "profile text.upload component=%s mib=%.2f ms=%.3f\n",
@@ -218,8 +249,10 @@ std::unique_ptr<component> open_component(monolithic_bundle &bundle,
     if (!result->weights) throw std::runtime_error("cannot allocate monolithic text component");
 
     const auto data_offset = gguf_get_data_offset(bundle.file);
+    const bool direct = ggml_backend_buffer_is_host(result->weights);
+    std::vector<char> scratch;
+    if (!direct) scratch.resize(8U*1024U*1024U);
     size_t total_bytes = 0;
-    std::vector<char> scratch(8U*1024U*1024U);
     for (const auto &[full_name, short_name] : selected) {
         auto *tensor = ggml_get_tensor(result->ctx, short_name.c_str());
         const auto found = bundle.indices.find(full_name);
@@ -227,16 +260,11 @@ std::unique_ptr<component> open_component(monolithic_bundle &bundle,
             throw std::runtime_error("invalid selected monolithic tensor");
         const size_t bytes = ggml_nbytes(tensor);
         total_bytes += bytes;
-        bundle.stream.clear();
-        bundle.stream.seekg(static_cast<std::streamoff>(
-            data_offset + gguf_get_tensor_offset(bundle.file, found->second)));
-        for (size_t done = 0; done < bytes;) {
-            const size_t count = std::min(scratch.size(), bytes-done);
-            bundle.stream.read(scratch.data(), static_cast<std::streamsize>(count));
-            if (!bundle.stream) throw std::runtime_error("truncated monolithic text tensor");
-            ggml_backend_tensor_set(tensor, scratch.data(), done, count);
-            done += count;
-        }
+        const auto file_offset = static_cast<std::uint64_t>(data_offset) +
+                                 static_cast<std::uint64_t>(
+                                     gguf_get_tensor_offset(bundle.file, found->second));
+        read_tensor_bytes(bundle.stream, file_offset, tensor, direct, scratch,
+                          "truncated monolithic text tensor");
     }
     if (profile_enabled())
         std::fprintf(stderr, "profile text.upload component=%s%s mib=%.2f ms=%.3f\n",
@@ -245,6 +273,160 @@ std::unique_ptr<component> open_component(monolithic_bundle &bundle,
                      kind == component_kind::layer ? std::to_string(layer).c_str() : "",
                      static_cast<double>(total_bytes)/(1024.0*1024.0),
                      profile_elapsed_ms(started));
+    return result;
+}
+
+struct embedding_selection {
+    std::unique_ptr<component> weights;
+    std::vector<int32_t> row_indices;
+};
+
+bool embedding_row_layout(const ggml_tensor *tensor, size_t &row_size, size_t &total_bytes) {
+    if (!tensor || !valid_weight_type(tensor->type)) return false;
+    if (tensor->ne[0] != hidden || tensor->ne[1] <= 0 ||
+        tensor->ne[2] != 1 || tensor->ne[3] != 1) return false;
+    const int64_t block = ggml_blck_size(tensor->type);
+    if (block <= 0 || tensor->ne[0] % block != 0) return false;
+    row_size = ggml_row_size(tensor->type, tensor->ne[0]);
+    total_bytes = ggml_nbytes(tensor);
+    if (row_size == 0 ||
+        tensor->nb[0] != ggml_type_size(tensor->type) ||
+        tensor->nb[1] != row_size) return false;
+    if (static_cast<uint64_t>(tensor->ne[1]) >
+        std::numeric_limits<size_t>::max() / row_size) return false;
+    return static_cast<size_t>(tensor->ne[1]) * row_size == total_bytes;
+}
+
+std::unique_ptr<component> open_sparse_embedding(
+        gguf_context *file, int64_t tensor_index, const ggml_tensor *source,
+        std::ifstream &in, ggml_backend_t backend, const std::vector<int> &ids,
+        std::vector<int32_t> &row_indices, const std::string &profile_component,
+        const char *truncated_error, const std::string &allocation_error) {
+    size_t row_size = 0, source_bytes = 0;
+    if (!embedding_row_layout(source, row_size, source_bytes)) return nullptr;
+    const int64_t row_count = source->ne[1];
+    std::unordered_map<int64_t, int32_t> compact_index;
+    std::vector<int64_t> unique_rows;
+    std::vector<int32_t> mapped;
+    mapped.reserve(ids.size());
+    for (const int token : ids) {
+        if (token < 0 || static_cast<int64_t>(token) >= row_count) return nullptr;
+        const int64_t row = static_cast<int64_t>(token);
+        auto [it, inserted] = compact_index.emplace(
+            row, static_cast<int32_t>(unique_rows.size()));
+        if (inserted) unique_rows.push_back(row);
+        mapped.push_back(it->second);
+    }
+    for (const int64_t row : unique_rows) {
+        const auto row_offset = static_cast<uint64_t>(row) * row_size;
+        if (row_offset > source_bytes || row_size > source_bytes - row_offset)
+            return nullptr;
+    }
+    const auto data_offset = gguf_get_data_offset(file);
+    const auto tensor_offset = gguf_get_tensor_offset(file, tensor_index);
+    if (tensor_offset > std::numeric_limits<uint64_t>::max() - data_offset)
+        return nullptr;
+    const auto base_offset = static_cast<uint64_t>(data_offset) +
+                             static_cast<uint64_t>(tensor_offset);
+    in.clear();
+    in.seekg(0, std::ios::end);
+    const auto file_end = static_cast<std::streamoff>(in.tellg());
+    in.clear();
+    if (file_end < 0) throw std::runtime_error(truncated_error);
+    const auto file_size = static_cast<uint64_t>(file_end);
+    if (base_offset > file_size || source_bytes > file_size - base_offset)
+        throw std::runtime_error(truncated_error);
+    const auto started = std::chrono::steady_clock::now();
+    auto result = std::make_unique<component>();
+    result->ctx = ggml_init({4ULL * 1024ULL * 1024ULL, nullptr, true});
+    if (!result->ctx) throw std::runtime_error(allocation_error);
+    auto *compact = ggml_new_tensor_2d(result->ctx, source->type, hidden,
+                                       static_cast<int64_t>(unique_rows.size()));
+    if (!compact) throw std::runtime_error(allocation_error);
+    ggml_set_name(compact, "token_embedding.weight");
+    result->weights = ggml_backend_alloc_ctx_tensors(result->ctx, backend);
+    if (!result->weights) throw std::runtime_error(allocation_error);
+    const bool direct = ggml_backend_buffer_is_host(result->weights);
+    std::vector<char> row_buffer;
+    if (!direct) row_buffer.resize(row_size);
+    size_t total_bytes = 0;
+    for (size_t i = 0; i < unique_rows.size(); ++i) {
+        const auto row_offset = static_cast<uint64_t>(unique_rows[i]) * row_size;
+        if (row_offset > source_bytes || row_size > source_bytes - row_offset)
+            throw std::runtime_error("invalid text embedding row");
+        if (base_offset > std::numeric_limits<uint64_t>::max() - row_offset)
+            throw std::runtime_error("invalid text embedding offset");
+        const auto file_offset = base_offset + row_offset;
+        total_bytes += row_size;
+        if (direct) {
+            if (!compact->data) throw std::runtime_error("invalid text tensor storage");
+            read_exact(in, file_offset,
+                       static_cast<char *>(compact->data) + i * row_size,
+                       row_size, truncated_error);
+        } else {
+            read_exact(in, file_offset, row_buffer.data(), row_size, truncated_error);
+            ggml_backend_tensor_set(compact, row_buffer.data(), i * row_size, row_size);
+        }
+    }
+    row_indices = std::move(mapped);
+    if (profile_enabled()) {
+        std::fprintf(stderr, "profile text.upload component=%s mib=%.2f ms=%.3f\n",
+                     profile_component.c_str(),
+                     static_cast<double>(total_bytes) / (1024.0 * 1024.0),
+                     profile_elapsed_ms(started));
+    }
+    return result;
+}
+
+embedding_selection open_embedding_selection(monolithic_bundle &bundle,
+                                             ggml_backend_t backend,
+                                             const std::vector<int> &ids) {
+    embedding_selection result;
+    const auto found = bundle.indices.find("token_embedding.weight");
+    if (found != bundle.indices.end()) {
+        auto *source = ggml_get_tensor(bundle.catalog, "token_embedding.weight");
+        result.weights = open_sparse_embedding(
+            bundle.file, found->second, source, bundle.stream, backend, ids,
+            result.row_indices, "embedding", "truncated monolithic text tensor",
+            "cannot allocate monolithic text component");
+        if (result.weights) return result;
+    }
+    result.weights = open_component(bundle, backend, component_kind::embedding);
+    result.row_indices.reserve(ids.size());
+    for (const int id : ids) result.row_indices.push_back(static_cast<int32_t>(id));
+    return result;
+}
+
+embedding_selection open_embedding_selection(const std::filesystem::path &path,
+                                             ggml_backend_t backend,
+                                             const std::vector<int> &ids) {
+    embedding_selection result;
+    {
+        ggml_context *catalog = nullptr;
+        gguf_init_params params{true, &catalog};
+        gguf_context *file = gguf_init_from_file(path.string().c_str(), params);
+        if (!file || !catalog) {
+            if (file) gguf_free(file);
+            if (catalog) ggml_free(catalog);
+            throw std::runtime_error("cannot load text component " + path.string());
+        }
+        auto catalog_owner = std::unique_ptr<ggml_context, decltype(&ggml_free)>(catalog, ggml_free);
+        auto file_owner = std::unique_ptr<gguf_context, decltype(&gguf_free)>(file, gguf_free);
+        if (gguf_get_n_tensors(file) == 1 &&
+            std::string_view(gguf_get_tensor_name(file, 0)) == "token_embedding.weight") {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) throw std::runtime_error("cannot reopen text component " + path.string());
+            auto *source = ggml_get_tensor(catalog, "token_embedding.weight");
+            result.weights = open_sparse_embedding(
+                file, 0, source, in, backend, ids, result.row_indices,
+                path.filename().string(), "truncated text tensor",
+                "cannot allocate text component " + path.string());
+            if (result.weights) return result;
+        }
+    }
+    result.weights = open_component(path, backend);
+    result.row_indices.reserve(ids.size());
+    for (const int id : ids) result.row_indices.push_back(static_cast<int32_t>(id));
     return result;
 }
 
@@ -419,6 +601,10 @@ struct llm_text_encoder::impl {
             return open_component(*monolithic, backend, component_kind::embedding);
         return open_component(directory / "embedding.gguf", backend);
     }
+    embedding_selection load_embedding_for_tokens(const std::vector<int> &ids) {
+        if (monolithic) return open_embedding_selection(*monolithic, backend, ids);
+        return open_embedding_selection(directory / "embedding.gguf", backend, ids);
+    }
     std::unique_ptr<component> load_layer(int layer) {
         if (monolithic)
             return open_component(*monolithic, backend, component_kind::layer, layer);
@@ -516,12 +702,20 @@ std::expected<std::array<float, 4096>, std::string> llm_text_encoder::encode(std
         const auto started = std::chrono::steady_clock::now();
         std::unique_ptr<component> temporary;
         component *embedding = impl_->embedding.get();
-        if (!embedding) {
-            temporary = impl_->load_embedding();
+        std::vector<int32_t> embedding_indices;
+        if (embedding) {
+            embedding_indices.reserve(ids->size());
+            for (const int id : *ids) embedding_indices.push_back(static_cast<int32_t>(id));
+        } else {
+            auto selection = impl_->load_embedding_for_tokens(*ids);
+            temporary = std::move(selection.weights);
             embedding = temporary.get();
+            embedding_indices = std::move(selection.row_indices);
         }
         auto *weight = embedding->tensor("token_embedding.weight");
         if (!weight) throw std::runtime_error("text bundle missing token_embedding.weight");
+        if (embedding_indices.size() != ids->size())
+            throw std::runtime_error("text embedding index mapping mismatch");
         auto *ctx = ggml_init({2ULL * 1024ULL * 1024ULL, nullptr, true});
         if (!ctx) throw std::runtime_error("embedding graph allocation failed");
         auto cleanup = std::unique_ptr<ggml_context, decltype(&ggml_free)>(ctx, ggml_free);
@@ -532,8 +726,8 @@ std::expected<std::array<float, 4096>, std::string> llm_text_encoder::encode(std
         auto *buffer = ggml_backend_alloc_ctx_tensors(ctx, impl_->backend);
         if (!buffer) throw std::runtime_error("embedding graph backend allocation failed");
         auto release = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>(buffer, ggml_backend_buffer_free);
-        std::vector<int32_t> values(ids->begin(), ids->end());
-        ggml_backend_tensor_set(indices, values.data(), 0, values.size() * sizeof(int32_t));
+        ggml_backend_tensor_set(indices, embedding_indices.data(), 0,
+                                embedding_indices.size() * sizeof(int32_t));
         if (ggml_backend_graph_compute(impl_->backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("embedding graph failed");
         state = read_output(rows);
         embedding_ms = profile_elapsed_ms(started);
