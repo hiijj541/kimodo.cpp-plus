@@ -1,7 +1,7 @@
 {
   "format": "kimodo-parity-results-public-v2",
-  "generated_utc": "2026-12-20T10:56:59.992655+00:00",
-  "elapsed_seconds": 202.975804,
+  "generated_utc": "2026-12-20T13:56:56.389500+00:00",
+  "elapsed_seconds": 282.386933,
   "environment": {
     "host": {
       "kernel": "5.15.197-android13-8-g49765e7a6eea-dirty",
@@ -24,17 +24,17 @@
       "motion_correction": "python/MotionCorrection/python/motion_correction/__init__.py"
     },
     "git": {
-      "commit": "1f0cad3306f3231ddc6ff1aafd2fd1adf2b3b0bb",
+      "commit": "fd69524fa7866eab1393ab98757a2769d9ebf85a",
       "branch": "main",
-      "describe": "1f0cad3",
+      "describe": "fd69524",
       "working_tree": "clean",
       "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "dirty_files": []
     },
     "source_tree": {
       "algorithm": "sha256-sorted-path-nul-content-sha256-lf-v1",
-      "fingerprint": "c9968dc3e2b96e0a363636d425da72d9b898d792485a238c49a803de6b2d84b5",
-      "file_count": 1170,
+      "fingerprint": "94a8b0fc3e820384eeef399ffdc7284b4d845401f9d0a33363fa83ead28008c4",
+      "file_count": 1174,
       "excluded": [
         "tests/parity/REPORT.md",
         "tests/parity/results.json"
@@ -47,7 +47,7 @@
     "generator_sha256": "4b7309b8a3cb23a3de1a33d4d9b0dc67f6c8c69c756877b718501c00f55f118a",
     "oracle_sha256": "99f1af772fefd69539af1a0702599558f9c6dedf6ce6c4ff01b4d76e7055f2cb",
     "case_count": 30,
-    "manifest_sha256": "cbbf40129af92875a6e756e401df6d9f78a4cc65b1c4f62644ca2ec3743e7b95",
+    "manifest_sha256": "f62d7c4e0c3ce75769e4d26f0abdb077e0ebd1ebec44b82b36593846d1cc3f43",
     "tolerances": {
       "cpp_observed_max_abs": 1e-05,
       "cpp_fk_max_abs": 1e-05,
@@ -3933,7 +3933,7 @@
       {
         "name": "cli_flag_surface[cpp]",
         "status": "PASS",
-        "measured": "binary=build/final-verify/kmd-generate exit=0 missing=[]"
+        "measured": "binary=build/agent-progress/kmd-generate exit=0 missing=[]"
       }
     ]
   },
@@ -3947,7 +3947,7 @@
       "skipped": 0,
       "total": 85
     },
-    "binary_sha256": "d71b2aedab13ed345c42b71ed70fd2a74eddd264fd9c4db2294fa18d1b5b2626",
+    "binary_sha256": "f28297e6619627423800bee32d86e14142b3521d05fcbfb70b262187f8fd9f41",
     "model_artifacts": [
       {
         "name": "kimodo-soma-rp-v1.1-f32.gguf",
@@ -3970,7 +3970,7 @@
       {
         "name": "kmd_generate_binary",
         "status": "PASS",
-        "measured": "build/final-verify/kmd-generate sha256=d71b2aedab13ed34"
+        "measured": "build/agent-progress/kmd-generate sha256=f28297e661962742"
       },
       {
         "name": "kmd_constraint_dump",
@@ -4035,7 +4035,7 @@
       {
         "name": "features_run[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=4.4s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
+        "measured": "exit=0 elapsed=10.7s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
       },
       {
         "name": "features_meta[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4180,7 +4180,7 @@
       {
         "name": "condition_out[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "skeleton=smplx22 exit=0 elapsed=0.3s"
+        "measured": "skeleton=smplx22 exit=0 elapsed=0.1s"
       },
       {
         "name": "condition_out_stats_from_gguf[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4225,7 +4225,7 @@
       {
         "name": "features_run[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=4.2s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
+        "measured": "exit=0 elapsed=4.4s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
       },
       {
         "name": "features_meta[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4330,7 +4330,7 @@
       {
         "name": "features_run[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=3.9s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
+        "measured": "exit=0 elapsed=4.3s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
       },
       {
         "name": "features_meta[kimodo-g1-rp-v1-f32.gguf]",
