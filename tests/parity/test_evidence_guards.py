@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """Regression tests for the parity evidence-chain guards.
 
@@ -33,6 +33,8 @@ if str(REPOSITORY_ROOT / "tools") not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT / "tools"))
 
 import compare  # noqa: E402
+import check_report  # noqa: E402
+import evidence_tree  # noqa: E402
 import gen_reference  # noqa: E402
 import gen_vendor_manifest  # noqa: E402
 import parity_common  # noqa: E402
@@ -134,6 +136,65 @@ class T5GuardTests(unittest.TestCase):
             fixture, parity_common.VENDORED_KIMODO_DIR / "motion_rep" / "stats.py"
         )
         self.assertTrue(diff["ok"], diff)
+        kinds = {hunk["kind"] for hunk in diff["hunks"]}
+        self.assertEqual(
+            kinds,
+            {
+                "torch_compile_guard_shim",
+                "security_safe_io_import",
+                "security_safe_io_np_load",
+            },
+        )
+
+    def test_identical_upstream_fixture_is_accepted(self):
+        fixture = gen_reference.UPSTREAM_STATS_FIXTURE
+        diff = gen_reference._documented_adaptation_diff(fixture, fixture)
+        self.assertTrue(diff["ok"], diff)
+        self.assertEqual(diff["hunks"], [])
+
+    def test_legacy_compile_guard_only_adaptation_is_accepted(self):
+        fixture = gen_reference.UPSTREAM_STATS_FIXTURE
+        legacy = fixture.read_text(encoding="utf-8").replace(
+            "if torch.compiler.is_compiling():",
+            'if getattr(torch.compiler, "is_compiling", lambda: False)():',
+        )
+        with tempfile.TemporaryDirectory() as temporary_root:
+            candidate = Path(temporary_root) / "stats.py"
+            candidate.write_text(legacy, encoding="utf-8")
+            diff = gen_reference._documented_adaptation_diff(fixture, candidate)
+        self.assertTrue(diff["ok"], diff)
+        self.assertEqual([hunk["kind"] for hunk in diff["hunks"]], ["torch_compile_guard_shim"])
+
+    def test_partial_safe_io_edit_is_rejected(self):
+        fixture = gen_reference.UPSTREAM_STATS_FIXTURE
+        upstream_text = fixture.read_text(encoding="utf-8")
+        import_only = upstream_text.replace(
+            "import torch\n", "import torch\n\nfrom kimodo.safe_io import load_npy_array\n", 1
+        )
+        loads_only = upstream_text.replace(
+            "mean = torch.from_numpy(np.load(mean_path))",
+            'mean = torch.from_numpy(load_npy_array(mean_path, description="stats mean"))',
+            1,
+        )
+        for label, text in (("import-only", import_only), ("loads-only", loads_only)):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary_root:
+                candidate = Path(temporary_root) / "stats.py"
+                candidate.write_text(text, encoding="utf-8")
+                diff = gen_reference._documented_adaptation_diff(fixture, candidate)
+                self.assertFalse(diff["ok"], diff)
+
+    def test_extra_edit_beyond_documented_adaptations_is_rejected(self):
+        vendored = parity_common.VENDORED_KIMODO_DIR / "motion_rep" / "stats.py"
+        text = vendored.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temporary_root:
+            candidate = Path(temporary_root) / "stats.py"
+            candidate.write_text(text.replace("import logging\n", "import logging  # extra\n", 1),
+                                 encoding="utf-8")
+            diff = gen_reference._documented_adaptation_diff(
+                gen_reference.UPSTREAM_STATS_FIXTURE, candidate
+            )
+        self.assertFalse(diff["ok"], diff)
+        self.assertIn("unexpected diff hunk", diff["reason"])
 
 
 class VerifierFreshnessTests(unittest.TestCase):
@@ -392,6 +453,219 @@ class CppPipelineCoverageTests(unittest.TestCase):
             if check["name"] == "motion_gguf_coverage"
         ]
         self.assertTrue(coverage_checks and coverage_checks[0]["status"] == "FAIL")
+
+
+class EvidenceChainTests(unittest.TestCase):
+    """P0-2: report/results evidence must be bound to the exact current tree."""
+
+    CLI_SHA = "a" * 64
+    MANIFEST_SHA = "b" * 64
+
+    def _git(self, repo: Path, *arguments: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", str(repo), *arguments],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return result.stdout
+
+    def _init_repo(self, repo: Path) -> None:
+        repo.mkdir(parents=True, exist_ok=True)
+        self._git(repo, "init", "-q")
+        self._git(repo, "config", "user.email", "evidence-tests@example.invalid")
+        self._git(repo, "config", "user.name", "Evidence Tests")
+        (repo / "src").mkdir()
+        (repo / "src" / "source.txt").write_text("one\n", encoding="utf-8")
+        (repo / "tests" / "parity").mkdir(parents=True)
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-qm", "initial source")
+
+    def _documents(self, repo: Path) -> tuple[str, dict]:
+        state = evidence_tree.current_evidence_state(repo)
+        git = dict(state)
+        tree = git.pop("source_tree")
+        git.pop("raw_working_tree", None)
+        git.pop("status_lines", None)
+        report_lines = [
+            "# Synthetic parity report",
+            "",
+            "- Overall: **PASS**",
+            "- Checks: 3 passed, 0 failed, 0 skipped (total 3)",
+            f"- Git: {git['commit']} ({git['branch']}, {git['describe']}); "
+            f"working tree {git['working_tree']}",
+            f"- Source tree fingerprint: sha256 {tree['fingerprint']} ({tree['file_count']} files; "
+            f"algorithm {tree['algorithm']}; evidence files excluded)",
+            f"- Tested CLI: tests/parity/out/build/src/constraint/kmd-constraint-dump sha256 {self.CLI_SHA}",
+            f"- Reference manifest sha256: {self.MANIFEST_SHA}",
+            "",
+            "Machine-readable results: `tests/parity/results.json`.",
+        ]
+        results = {
+            "format": check_report.PUBLIC_RESULTS_FORMAT,
+            "environment": {
+                "git": {
+                    "commit": git["commit"],
+                    "branch": git["branch"],
+                    "describe": git["describe"],
+                    "working_tree": git["working_tree"],
+                    "tracked_diff_sha256": git["tracked_diff_sha256"],
+                    "dirty_files": git["dirty_files"],
+                },
+                "source_tree": tree,
+            },
+            "reference": {"manifest_sha256": self.MANIFEST_SHA},
+            "cli": {"sha256": self.CLI_SHA},
+            "summary": {
+                "overall": "PASS",
+                "passed": 3,
+                "failed": 0,
+                "skipped": 0,
+                "total": 3,
+                "failures": [],
+                "top_level_checks": 3,
+            },
+        }
+        return "\n".join(report_lines) + "\n", results
+
+    def _write(self, repo: Path, report_text: str, results: dict) -> tuple[Path, Path]:
+        report_path = repo / "tests" / "parity" / "REPORT.md"
+        results_path = repo / "tests" / "parity" / "results.json"
+        report_path.write_text(report_text, encoding="utf-8")
+        results_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+        return report_path, results_path
+
+    def _generate(self, repo: Path) -> tuple[Path, Path, str, dict]:
+        report_text, results = self._documents(repo)
+        report_path, results_path = self._write(repo, report_text, results)
+        return report_path, results_path, report_text, results
+
+    def test_clean_and_dirty_tree_evidence_passes(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            repo = Path(temporary_root) / "repo"
+            self._init_repo(repo)
+            report_path, results_path, _, results = self._generate(repo)
+            self.assertEqual(check_report.verify_report(repo, report_path, results_path), [])
+            self.assertEqual(results["environment"]["git"]["working_tree"], "clean")
+            # Dirty tracked source + untracked source: evidence regenerated on
+            # that tree must pass and record the dirty state plus a fingerprint.
+            (repo / "src" / "source.txt").write_text("two\n", encoding="utf-8")
+            (repo / "src" / "new_source.txt").write_text("new\n", encoding="utf-8")
+            report_path, results_path, _, results = self._generate(repo)
+            self.assertEqual(results["environment"]["git"]["working_tree"], "dirty")
+            self.assertEqual(len(results["environment"]["git"]["dirty_files"]), 2)
+            self.assertEqual(check_report.verify_report(repo, report_path, results_path), [])
+            # The evidence files themselves are excluded from the dirty state.
+            self.assertNotIn(
+                "tests/parity/REPORT.md",
+                "\n".join(results["environment"]["git"]["dirty_files"]),
+            )
+
+    def test_source_edit_after_evidence_is_stale(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            repo = Path(temporary_root) / "repo"
+            self._init_repo(repo)
+            report_path, results_path, _, _ = self._generate(repo)
+            self.assertEqual(check_report.verify_report(repo, report_path, results_path), [])
+            (repo / "src" / "source.txt").write_text("changed\n", encoding="utf-8")
+            problems = check_report.verify_report(repo, report_path, results_path)
+            self.assertTrue(any("source tree changed" in problem for problem in problems), problems)
+            self.assertEqual(
+                check_report.main(["--repo", str(repo), "--report", str(report_path),
+                                   "--results", str(results_path)]),
+                1,
+            )
+
+    def test_untracked_file_after_evidence_is_stale(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            repo = Path(temporary_root) / "repo"
+            self._init_repo(repo)
+            report_path, results_path, _, _ = self._generate(repo)
+            (repo / "src" / "added_later.txt").write_text("late\n", encoding="utf-8")
+            problems = check_report.verify_report(repo, report_path, results_path)
+            self.assertTrue(any("source tree changed" in problem for problem in problems), problems)
+            self.assertTrue(any("dirty-file list changed" in problem for problem in problems), problems)
+
+    def test_tampered_results_fail(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            repo = Path(temporary_root) / "repo"
+            self._init_repo(repo)
+            report_path, results_path, report_text, results = self._generate(repo)
+            mutations = {
+                "passed_count": lambda r: r["summary"].__setitem__("passed", 4),
+                "failed_count": lambda r: r["summary"].__setitem__("failed", 1),
+                "fingerprint": lambda r: r["environment"]["source_tree"].__setitem__(
+                    "fingerprint", "0" * 64
+                ),
+                "cli_sha": lambda r: r["cli"].__setitem__("sha256", "c" * 64),
+                "manifest_sha": lambda r: r["reference"].__setitem__("manifest_sha256", "d" * 64),
+                "dirty_files": lambda r: r["environment"]["git"]["dirty_files"].append(" M fake.txt"),
+                "format": lambda r: r.__setitem__("format", "kimodo-parity-results-public-v1"),
+                "failures": lambda r: r["summary"].__setitem__("failures", ["x"]),
+            }
+            for label, mutate in mutations.items():
+                with self.subTest(label=label):
+                    import copy
+
+                    tampered = copy.deepcopy(results)
+                    mutate(tampered)
+                    results_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+                    problems = check_report.verify_report(repo, report_path, results_path)
+                    self.assertTrue(problems, f"tampered {label} was accepted")
+            results_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+
+    def test_tampered_report_fails(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            repo = Path(temporary_root) / "repo"
+            self._init_repo(repo)
+            report_path, results_path, report_text, _ = self._generate(repo)
+            # Replace the fingerprint digest with a different digest.
+            tree = evidence_tree.source_tree_fingerprint(repo)
+            mutated = report_text.replace(tree["fingerprint"], "f" * 64)
+            report_path.write_text(mutated, encoding="utf-8")
+            problems = check_report.verify_report(repo, report_path, results_path)
+            self.assertTrue(any("source-tree fingerprint" in problem for problem in problems), problems)
+            mutated = report_text.replace("- Checks: 3 passed", "- Checks: 4 passed")
+            report_path.write_text(mutated, encoding="utf-8")
+            problems = check_report.verify_report(repo, report_path, results_path)
+            self.assertTrue(any("counts" in problem for problem in problems), problems)
+
+    def test_evidence_commit_after_tested_commit_is_allowed(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            repo = Path(temporary_root) / "repo"
+            self._init_repo(repo)
+            report_path, results_path, _, _ = self._generate(repo)
+            self._git(repo, "add", "tests/parity/REPORT.md", "tests/parity/results.json")
+            self._git(repo, "commit", "-qm", "add evidence")
+            self.assertEqual(check_report.verify_report(repo, report_path, results_path), [])
+            # A later commit that changes a non-evidence file invalidates it.
+            (repo / "src" / "source.txt").write_text("three\n", encoding="utf-8")
+            self._git(repo, "add", "src/source.txt")
+            self._git(repo, "commit", "-qm", "change source")
+            problems = check_report.verify_report(repo, report_path, results_path)
+            self.assertTrue(
+                any("commits after the tested revision" in problem for problem in problems),
+                problems,
+            )
+
+    def test_non_ancestor_tested_commit_fails(self):
+        with tempfile.TemporaryDirectory() as temporary_root:
+            repo = Path(temporary_root) / "repo"
+            self._init_repo(repo)
+            report_path, results_path, _, _ = self._generate(repo)
+            head = self._git(repo, "rev-parse", "HEAD").strip()
+            # A dangling object that is not HEAD and not an ancestor.
+            self._git(repo, "checkout", "-qb", "other")
+            (repo / "src" / "source.txt").write_text("other\n", encoding="utf-8")
+            self._git(repo, "commit", "-qam", "other commit")
+            other = self._git(repo, "rev-parse", "HEAD").strip()
+            self._git(repo, "checkout", "-q", "master" if self._git(
+                repo, "branch", "--list", "master"
+            ).strip() else "main")
+            report_text = report_path.read_text(encoding="utf-8").replace(head, other)
+            report_path.write_text(report_text, encoding="utf-8")
+            problems = check_report.verify_report(repo, report_path, results_path)
+            self.assertTrue(any("is not an ancestor" in problem for problem in problems), problems)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """T9 parity reference generator: vendored upstream Python + independent oracle.
 
@@ -729,14 +729,23 @@ def generate_case(case: Mapping[str, Any], out_root: Path) -> dict[str, Any]:
 # T5 golden-fixture independent verification.
 # ===========================================================================
 def _documented_adaptation_diff(upstream_path: Path, vendored_path: Path) -> dict[str, Any]:
-    """Verify a vendored module differs from upstream only by a documented shim.
+    """Verify a vendored module differs from upstream only by documented edits.
 
-    The only accepted adaptation in the constraint-conditioning modules is the
-    torch<2.3 stats.py compile guard documented in docs/PARITY_VENDOR_LOG.md
-    section 3.3 (L-090 tightened it so torch 2.2 also keeps the compile-time
-    cache guard active).  Accept exactly one replace hunk that swaps
-    'if torch.compiler.is_compiling():' for a resolver that falls back to
-    torch._dynamo.is_compiling, optionally with explanatory comment lines.
+    Two documented adaptations are accepted for motion_rep/stats.py:
+
+      * the torch<2.3 compile-guard shim (docs/PARITY_VENDOR_LOG.md section
+        3.3, L-090): one replace hunk swapping
+        ``if torch.compiler.is_compiling():`` for a resolver that falls back to
+        ``torch._dynamo.is_compiling`` (optionally with comment lines);
+      * the security-only safe I/O hardening (docs/PARITY_VENDOR_LOG.md): an
+        import of ``kimodo.safe_io.load_npy_array`` and replacement of the two
+        ``np.load`` calls for ``mean``/``std`` with ``load_npy_array``.  The
+        values, dtypes and shapes loaded are unchanged; this only forbids pickle
+        deserialization of a caller-controlled numeric file.
+
+    The two edits may appear together.  Any other change (including an extra
+    comment or an unrelated hunk) is rejected.  The return value keeps the
+    historical ``ok``/``removed``/``added``/``note`` keys and adds ``hunks``.
     """
     import difflib
 
@@ -744,12 +753,9 @@ def _documented_adaptation_diff(upstream_path: Path, vendored_path: Path) -> dic
     vendored = vendored_path.read_text(encoding="utf-8").splitlines(keepends=True)
     matcher = difflib.SequenceMatcher(a=upstream, b=vendored, autojunk=False)
     opcodes = [opcode for opcode in matcher.get_opcodes() if opcode[0] != "equal"]
-    if len(opcodes) != 1 or opcodes[0][0] != "replace":
-        return {"ok": False, "reason": f"expected exactly one replace hunk, got {opcodes}"}
-    _tag, i1, i2, j1, j2 = opcodes[0]
-    removed = [line.rstrip() for line in upstream[i1:i2]]
-    added = [line.rstrip() for line in vendored[j1:j2]]
-    expected_old = "if torch.compiler.is_compiling():"
+
+    safe_io_import = "from kimodo.safe_io import load_npy_array"
+    expected_old_guard = "if torch.compiler.is_compiling():"
     legacy_shim = 'if getattr(torch.compiler, "is_compiling", lambda: False)():'
     allowed_resolver_lines = {
         'is_compiling = getattr(torch.compiler, "is_compiling", None)',
@@ -757,34 +763,112 @@ def _documented_adaptation_diff(upstream_path: Path, vendored_path: Path) -> dic
         'is_compiling = getattr(getattr(torch, "_dynamo", None), "is_compiling", lambda: False)',
         "if is_compiling():",
     }
-    stripped_added = [line.strip() for line in added]
-    is_legacy_shape = (
-        len(added) >= 1
-        and stripped_added[-1] == legacy_shim
-        and all(line.startswith("#") for line in stripped_added[:-1] if line)
-    )
-    is_resolver_shape = (
-        len(stripped_added) >= 4
-        and stripped_added[-1] == "if is_compiling():"
-        and all(
-            line.startswith("#") or line in allowed_resolver_lines
-            for line in stripped_added
-            if line
-        )
-        and stripped_added.count("if is_compiling():") == 1
-    )
-    ok = (
-        len(removed) == 1
-        and removed[0].strip() == expected_old
-        and (is_legacy_shape or is_resolver_shape)
-    )
-    return {
-        "ok": ok,
-        "removed": removed,
-        "added": added,
-        "note": "documented torch<2.3 stats.py compile-guard shim (docs/PARITY_VENDOR_LOG.md 3.3)",
-    }
+    expected_loads_removed = [
+        "mean = torch.from_numpy(np.load(mean_path))",
+        "std = torch.from_numpy(np.load(std_path))",
+    ]
+    expected_loads_added = [
+        'mean = torch.from_numpy(load_npy_array(mean_path, description="stats mean"))',
+        'std = torch.from_numpy(load_npy_array(std_path, description="stats std"))',
+    ]
 
+    if not opcodes:
+        return {
+            "ok": True,
+            "removed": [],
+            "added": [],
+            "hunks": [],
+            "note": "identical to the pinned upstream fixture",
+        }
+
+    hunks: list[dict[str, Any]] = []
+    kinds: list[str] = []
+    flattened_removed: list[str] = []
+    flattened_added: list[str] = []
+    for tag, i1, i2, j1, j2 in opcodes:
+        removed = [line.rstrip() for line in upstream[i1:i2]]
+        added = [line.rstrip() for line in vendored[j1:j2]]
+        removed_stripped = [line.strip() for line in removed if line.strip()]
+        added_stripped = [line.strip() for line in added if line.strip()]
+        kind: str | None = None
+        if (
+            tag == "insert"
+            and not removed_stripped
+            and added_stripped == [safe_io_import]
+            and len(added) <= 2
+            and all(line == "" or line.strip() == safe_io_import for line in added)
+        ):
+            kind = "security_safe_io_import"
+        elif (
+            tag == "replace"
+            and removed_stripped == expected_loads_removed
+            and added_stripped == expected_loads_added
+            and len(removed) == len(expected_loads_removed)
+            and len(added) == len(expected_loads_added)
+        ):
+            kind = "security_safe_io_np_load"
+        elif tag == "replace" and len(removed) == 1 and removed[0].strip() == expected_old_guard:
+            is_legacy_shape = (
+                len(added_stripped) >= 1
+                and added_stripped[-1] == legacy_shim
+                and all(line.startswith("#") for line in added_stripped[:-1] if line)
+            )
+            is_resolver_shape = (
+                len(added_stripped) >= 4
+                and added_stripped[-1] == "if is_compiling():"
+                and all(
+                    line.startswith("#") or line in allowed_resolver_lines
+                    for line in added_stripped
+                    if line
+                )
+                and added_stripped.count("if is_compiling():") == 1
+            )
+            if is_legacy_shape or is_resolver_shape:
+                kind = "torch_compile_guard_shim"
+        if kind is None:
+            return {
+                "ok": False,
+                "reason": f"unexpected diff hunk {tag} at upstream lines {i1 + 1}..{i2}: "
+                          f"removed={removed} added={added}",
+                "removed": removed,
+                "added": added,
+                "hunks": hunks,
+            }
+        if kind in kinds:
+            return {
+                "ok": False,
+                "reason": f"duplicate documented adaptation hunk: {kind}",
+                "removed": removed,
+                "added": added,
+                "hunks": hunks,
+            }
+        kinds.append(kind)
+        hunks.append({"kind": kind, "removed": removed, "added": added})
+        flattened_removed.extend(removed)
+        flattened_added.extend(added)
+
+    security_kinds = {"security_safe_io_import", "security_safe_io_np_load"}
+    present_security = security_kinds & set(kinds)
+    if present_security and present_security != security_kinds:
+        return {
+            "ok": False,
+            "reason": "safe_io import and np.load replacement hunks must appear together",
+            "removed": flattened_removed,
+            "added": flattened_added,
+            "hunks": hunks,
+        }
+    notes = []
+    if "torch_compile_guard_shim" in kinds:
+        notes.append("documented torch<2.3 compile-guard shim (docs/PARITY_VENDOR_LOG.md 3.3)")
+    if present_security:
+        notes.append("documented security-only safe I/O loaders (docs/PARITY_VENDOR_LOG.md)")
+    return {
+        "ok": True,
+        "removed": flattened_removed,
+        "added": flattened_added,
+        "hunks": hunks,
+        "note": "; ".join(notes),
+    }
 
 def verify_t5_goldens(manifest_override: Path | None = None) -> dict[str, Any]:
     """Recompute every T5 golden case with the vendored stack + oracle.

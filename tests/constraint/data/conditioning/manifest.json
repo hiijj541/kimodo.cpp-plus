@@ -2,7 +2,7 @@
   "format": "kimodo-constraint-conditioning-golden-v1",
   "generated_by": "tools/gen_conditioning_golden.py",
   "generated_utc": "1970-01-01T00:00:00+00:00",
-  "generator_sha256": "474778d34262e5902c9203c7d609cc19c804c854ccaa861f6a20a552dcecf492",
+  "generator_sha256": "4fe607ce9493aaa5cefa2bd91d47642d82a17b71b1b6717cc231be85b9b29eb5",
   "upstream": {
     "kind": "nv-tlabs/kimodo main snapshot (read-only reference)",
     "root": "../upstream-src",
@@ -25,7 +25,7 @@
   },
   "oracle": {
     "path": "docs/ref_conditioning.py",
-    "sha256": "ae155e6b0be1a43e5a741bd0b18a1c9d24ccc494e1ca0c0a15559752ce68cba8",
+    "sha256": "99f1af772fefd69539af1a0702599558f9c6dedf6ce6c4ff01b4d76e7055f2cb",
     "agreement": "upstream is the source of truth; oracle errors recorded per case"
   },
   "python": {

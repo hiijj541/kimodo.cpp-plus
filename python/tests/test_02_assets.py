@@ -18,7 +18,7 @@ def _describe_data_file(path: Path):
             return False, "placeholder/corrupt content"
     try:
         if path.suffix == ".p":
-            obj = torch.load(path, map_location="cpu", weights_only=False)
+            obj = torch.load(path, map_location="cpu", weights_only=True)
             shape = tuple(obj.shape) if hasattr(obj, "shape") else type(obj).__name__
             return True, f"torch tensor {shape} {getattr(obj, 'dtype', '')}"
         if path.suffix == ".npy":
@@ -46,7 +46,7 @@ def test_skeleton_assets_integrity(skeleton_assets_root):
         joints_path = folder / "joints.p"
         ok, detail = _describe_data_file(joints_path)
         assert ok, f"{joints_path}: {detail}"
-        joints = torch.load(joints_path, map_location="cpu", weights_only=False)
+        joints = torch.load(joints_path, map_location="cpu", weights_only=True)
         assert tuple(joints.shape) == (num_joints, 3), (name, joints.shape)
         checked += 1
 
@@ -61,7 +61,7 @@ def test_skeleton_assets_integrity(skeleton_assets_root):
         assert path.is_file(), rel
         ok, detail = _describe_data_file(path)
         assert ok, f"{path}: {detail}"
-        obj = torch.load(path, map_location="cpu", weights_only=False) if path.suffix == ".p" else np.load(path)
+        obj = torch.load(path, map_location="cpu", weights_only=True) if path.suffix == ".p" else np.load(path)
         assert tuple(obj.shape) == shape, (rel, obj.shape)
         checked += 1
 

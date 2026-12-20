@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -38,12 +39,17 @@ struct cached_motion_transformer {
 };
 
 // Motion requests commonly repeat one shape for tens or hundreds of diffusion
-// steps. Retain only that most-recent shape so interactive changes do not grow
-// memory without bound.
+// steps. Retain only that most-recent shape and masking topology so interactive
+// changes do not grow memory without bound.  mask_active selects whether the
+// layer graphs contain the additive key-bias subgraph; mask_fingerprint keys
+// the cached topology to the pad-mask validity pattern, while the key-bias
+// values themselves are uploaded as ordinary graph inputs on every call.
 struct motion_graph_cache {
     std::size_t batch = 0;
     std::size_t frames = 0;
     int layer_chunk = 0;
+    bool mask_active = false;
+    std::uint64_t mask_fingerprint = 0;
     std::vector<std::unique_ptr<cached_motion_transformer>> transformers;
 };
 

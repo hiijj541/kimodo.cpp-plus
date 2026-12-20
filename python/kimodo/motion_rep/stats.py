@@ -8,6 +8,8 @@ import os
 import numpy as np
 import torch
 
+from kimodo.safe_io import load_npy_array
+
 log = logging.getLogger(__name__)
 
 
@@ -52,8 +54,8 @@ class Stats(torch.nn.Module):
                 "If you're using Docker Compose, run it from the repo root so `./:/workspace` mounts the correct directory."
             )
 
-        mean = torch.from_numpy(np.load(mean_path))
-        std = torch.from_numpy(np.load(std_path))
+        mean = torch.from_numpy(load_npy_array(mean_path, description="stats mean"))
+        std = torch.from_numpy(load_npy_array(std_path, description="stats std"))
         self.register_from_tensors(mean, std)
 
     def register_from_tensors(self, mean: torch.Tensor, std: torch.Tensor):

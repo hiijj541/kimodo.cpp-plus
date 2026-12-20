@@ -13,8 +13,8 @@
  "provenance": {
   "upstream_version": "1.0.0",
   "upstream_files": {
-   "kimodo/skeleton/definitions.py": "fafe12b5f82ca24096241932d9773b1d3d8c080da1197e74c77cfce8ce3a19fc",
-   "kimodo/skeleton/base.py": "7801ea870623d52c02b7cf3a38cddc2c76eb0fb7905d997c3cc7d3e5a8efe42b",
+   "kimodo/skeleton/definitions.py": "ae6fab812cdb5856b019ef27f6259a1a03841a119edb66fb8fdb52387b6603e1",
+   "kimodo/skeleton/base.py": "7af522ee0994a2bae923517bdda30844ac218cfe69247e72a453a8017cd615b7",
    "kimodo/skeleton/kinematics.py": "887ad65341669f6c6ee24031529f2cb86c35020892aba255fa3f4bfd2265101e",
    "kimodo/skeleton/transforms.py": "af0662a962d4674ed4723bdcb56592210c698076af6f8069a54a39d1e3ea2bff",
    "kimodo/geometry.py": "9218c72ad39a478f23bdf6b010e4e3b1165f16dbd480168d0e358dee539f3169",
@@ -22,7 +22,7 @@
   },
   "assets_substitutions": [],
   "torch_version": "2.2.0",
-  "reference": "unmodified upstream kimodo python (CPU f32), see REPO/python or upstream-src/kimodo copy"
+  "reference": "vendored upstream kimodo python (CPU f32, security-only I/O hardening; numerically identical to the unmodified upstream snapshot), see python/kimodo"
  },
  "files": {
   "skeleton_smplx22_parents.i32": {

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """kimodo.cpp-plus Python bridge: C++ sampler features -> upstream-equivalent motion.
 
@@ -100,6 +100,40 @@ def _detect_torch_version() -> tuple[int, int] | None:
         return None
 
 
+EINOPS_TORCH_STUB_DISABLE_ENV_VAR = "KIMODO_DISABLE_EINOPS_TORCH_STUB"
+
+
+def _env_flag_enabled(name: str) -> bool:
+    import os
+
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _einops_has_torch_specific() -> bool:
+    """Return True when an installed ``einops`` package ships ``_torch_specific``.
+
+    Inspects the package location on disk instead of importing einops, so
+    importing kimodo_plus stays free of einops/torch import side effects.
+    """
+    try:
+        import importlib.util
+        import os
+
+        spec = importlib.util.find_spec("einops")
+        if spec is None:
+            return False
+        locations = list(spec.submodule_search_locations or [])
+        if not locations and getattr(spec, "origin", None):
+            locations = [os.path.dirname(spec.origin)]
+        for location in locations:
+            base = os.path.join(location, "_torch_specific")
+            if os.path.isfile(base + ".py") or os.path.isfile(os.path.join(base, "__init__.py")):
+                return True
+    except Exception:  # noqa: BLE001 - broken/absent einops must not break import
+        return False
+    return False
+
+
 def _install_einops_torch_stub() -> None:
     """Skip einops' import-time torch._dynamo registration on torch 2.0-2.7.
 
@@ -108,32 +142,66 @@ def _install_einops_torch_stub() -> None:
     ``allow_ops_in_compiled_graph()`` at import time, which for torch >= 2.0
     and < 2.8 imports ``torch._dynamo`` (and through it ``torch.onnx`` and
     optional heavy dependencies).  The bridge only uses eager einops math, so
-    pre-registering a minimal stub for ``einops._torch_specific`` avoids the
-    cold-start cost without changing any tensor computation.  torch >= 2.8 and
-    torch < 2.0 do not perform that registration, and environments without
-    torch or einops are left untouched.
+    pre-registering a lightweight stand-in for ``einops._torch_specific``
+    avoids the cold-start cost without changing any tensor computation.
+
+    The stand-in must not break ``einops.layers.torch``: its
+    ``Rearrange``/``Reduce`` modules import ``apply_for_scriptable_torch`` at
+    import time and call it in ``forward``.  We expose a lazy, behaviour-
+    compatible implementation (``_einops_torch_stub.apply_for_scriptable_torch``)
+    that performs the same pure-tensor transforms and remains TorchScript-
+    scriptable, without importing ``torch._dynamo``.  If that implementation
+    cannot be imported for an unexpected einops version, we fall back to the
+    real einops module rather than returning a broken ``None`` callable.
+
+    ``KIMODO_DISABLE_EINOPS_TORCH_STUB=1`` disables the stand-in entirely (the
+    real einops module is then imported normally).  torch >= 2.8 and torch
+    < 2.0 do not perform that registration, and environments without torch or
+    einops are left untouched.
     """
+    if _env_flag_enabled(EINOPS_TORCH_STUB_DISABLE_ENV_VAR):
+        return
     if "einops._torch_specific" in _sys.modules:
         return
-    if "einops" not in _sys.modules:
-        try:
-            import importlib.util
-
-            if importlib.util.find_spec("einops") is None:
-                return
-        except Exception:  # noqa: BLE001 - broken/absent einops must not break import
-            return
+    if not _einops_has_torch_specific():
+        return
     version = _detect_torch_version()
     if version is None or not (version[0] == 2 and version[1] < 8):
         return
     stub = _types.ModuleType("einops._torch_specific")
     stub.__doc__ = (
-        "Minimal kimodo_plus stub for einops._torch_specific: skips torch._dynamo "
-        "registration while leaving eager torch operations unchanged."
+        "Minimal kimodo_plus stand-in for einops._torch_specific: skips torch._dynamo "
+        "registration while preserving eager AND layer (TorchScript-compatible) "
+        "apply_for_scriptable_torch behaviour."
     )
     stub.allow_ops_in_compiled_graph = lambda: None
-    stub.apply_for_scriptable_torch = None
     stub._ops_were_registered_in_torchdynamo = False
+
+    def _import_real_torch_specific():
+        import importlib
+
+        previous = _sys.modules.pop("einops._torch_specific", None)
+        try:
+            return importlib.import_module("einops._torch_specific")
+        except Exception:
+            if previous is not None:
+                _sys.modules["einops._torch_specific"] = previous
+            raise
+
+    def _module_getattr(name: str):
+        if name != "apply_for_scriptable_torch":
+            raise AttributeError(f"module {stub.__name__!r} has no attribute {name!r}")
+        try:
+            from . import _einops_torch_stub
+
+            value = _einops_torch_stub.apply_for_scriptable_torch
+        except Exception:  # noqa: BLE001 - incompatible einops internals: use the real hook
+            real = _import_real_torch_specific()
+            value = getattr(real, "apply_for_scriptable_torch")
+        setattr(stub, name, value)
+        return value
+
+    stub.__getattr__ = _module_getattr  # type: ignore[attr-defined]
     _sys.modules["einops._torch_specific"] = stub
 
 

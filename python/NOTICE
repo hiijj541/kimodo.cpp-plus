@@ -3,7 +3,7 @@ kimodo.cpp-plus
 This project is derived from kimodo.cpp and adds a port of NVIDIA Kimodo's
 constraint-conditioning stack plus the vendored upstream post-processing stack.
 
-kimodo.cpp copyright the LocalAI authors.
+kimodo.cpp and the kimodo.cpp-plus additions copyright the LocalAI authors.
 https://github.com/localai-org/kimodo.cpp
 
 Portions of this project are derived from NVIDIA Kimodo
@@ -11,11 +11,22 @@ Portions of this project are derived from NVIDIA Kimodo
 AFFILIATES, licensed under the Apache License, Version 2.0. The vendored
 Python post-processing/export subset (python/kimodo, python/MotionCorrection)
 and the vendored skeleton/demo assets (assets/) retain the upstream
-SPDX/Apache-2.0 headers. See docs/PARITY_VENDOR_LOG.md for the complete
-vendoring audit trail and assets/README.md for asset provenance.
+SPDX/Apache-2.0 headers. New source files authored for kimodo.cpp-plus
+(including the C++ constraint-module port in src/constraint/, the Python bridge
+python/kimodo_plus/, tests and tooling) carry the LocalAI authors copyright
+under Apache-2.0; the ported constraint-module files also carry an explicit
+NVIDIA Kimodo derivation notice. See docs/PARITY_VENDOR_LOG.md for the
+complete vendoring audit trail and assets/README.md for asset provenance.
 
-This project uses ggml, Copyright the ggml authors:
-https://github.com/ggml-org/ggml
+This project uses ggml (https://github.com/ggml-org/ggml), Copyright (c)
+2023-2026 The ggml authors, licensed under the MIT License. GGML is included as
+a git submodule pinned to a fork at https://github.com/hiijj541/ggml (branch
+kimodo-cpu-opt, commit 84fc743b6c793e8f2a890fb156dd4706e7a901c3) based on
+upstream ggml v0.20.2 (8c63e70982c95ceb862e3a1073a2c1beef75d60a) with a
+bit-exact ARM64 CPU optimization patch; the fork provenance and changed files
+are recorded in ATTRIBUTIONS.md. The complete MIT license text is retained in
+third_party/ggml/LICENSE.MIT (and the container image copies it next to this
+notice as ggml-LICENSE.MIT).
 
 This project uses nlohmann/json (third_party/nlohmann/json.hpp, version
 3.11.3), Copyright (c) 2013-2023 Niels Lohmann, licensed under the MIT
@@ -28,8 +39,9 @@ this notice as nlohmann-LICENSE.MIT).
 The aarch64 portability header
 python/MotionCorrection/src/cpp/Math/sse2neon.h is sse2neon
 (https://github.com/DLTcollab/sse2neon), Copyright (c) 2015-2026 SSE2NEON
-Contributors, licensed under the MIT License (license text retained in the
-file header).
+Contributors, licensed under the MIT License. The complete MIT license text is
+retained in third_party/sse2neon/LICENSE.MIT (and the container image copies it
+next to this notice as sse2neon-LICENSE.MIT) in addition to the file header.
 
 The demo displays the LocalAI logo from the LocalAI project:
 https://github.com/mudler/LocalAI

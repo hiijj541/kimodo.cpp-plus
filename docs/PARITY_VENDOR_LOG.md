@@ -26,22 +26,24 @@ Design rule followed: **no upstream math was rewritten**. The only changes are
 (c) a build-portability shim for the C++ extension on aarch64,
 (d) two corrupt-file repairs (files were damaged in the fetched upstream snapshot),
 (e) one post-processing correctness fix in `kimodo/postprocess.py` that merges
-multi-constraint targets by joint scope and deterministic priority (§3.10).
+multi-constraint targets by joint scope and deterministic priority (§3.10),
+(f) deserialization security hardening (pickle-free NPZ/NPY loading,
+`torch.load(weights_only=True)`, and SHA-256 pinned skeleton-asset verification; §3.11).
 
 ## 2. Inventory
 
-### 2.1 `python/kimodo/` — 36 Python files (35 from the vendored upstream subset + 1 new helper)
+### 2.1 `python/kimodo/` — 37 Python files (35 from the vendored upstream subset + 2 new helpers)
 
 | Group | Files | State |
 |---|---|---|
 | Core | `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | byte-identical upstream |
 | Post-processing | `postprocess.py` | adapted: multi-constraint target merge by joint scope and deterministic priority (§3.10); lazy `motion_correction` import unchanged |
-| `skeleton/` | `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted for strict skeleton asset loading (M-21); others byte-identical upstream |
-| `motion_rep/` | `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `stats.py`, `__init__.py` | identical except `stats.py` (one-line torch-2.2 compat shim) |
+| `skeleton/` | `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted for strict skeleton asset loading (M-21) and safe verified tensor loading (§3.11); `definitions.py` adapted for verified/safe `.npy` loading (§3.11); others byte-identical upstream |
+| `motion_rep/` | `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `stats.py`, `__init__.py` | identical except `stats.py` (torch-2.2 compat shim + safe `.npy` loading §3.11) |
 | `motion_rep/reps/` | `base.py`, `kimodo_motionrep.py`, `ardy_motionrep.py`, `tmr_motionrep.py`, `__init__.py` | byte-identical upstream |
-| `exports/` | `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `bvh.py`, `mujoco.py`, `smplx.py`, `__init__.py` | byte-identical upstream |
+| `exports/` | `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `bvh.py`, `mujoco.py`, `smplx.py`, `__init__.py` | `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `mujoco.py`, `smplx.py` adapted for safe NPZ/asset loading (§3.11); `bvh.py`, `__init__.py` byte-identical upstream |
 | `scripts/` | `motion_convert.py`, `__init__.py` | byte-identical upstream |
-| Package root | `assets.py` (adapted), `__init__.py` (rewritten minimal), `optional_deps.py` (new helper) | see §3 |
+| Package root | `assets.py` (adapted: path resolution + skeleton asset integrity §3.2/§3.11), `__init__.py` (rewritten minimal), `optional_deps.py` (new helper), `safe_io.py` (new safe-deserialization helper §3.11) | see §3 |
 
 Data assets are **not** duplicated inside the Python package: the verbatim Apache-2.0
 assets live in the shared repository tree `repo/assets/` (copied by the scaffolding task,
@@ -252,6 +254,50 @@ Every change is listed here. Files not listed are byte-identical to upstream
   single/empty constraint regressions; 10 tests) and
   `python/tests/test_09_postprocess.py`.
 
+### 3.11 Python deserialization security and skeleton-asset integrity (audit P1-6)
+
+Threat model: the new `kimodo-plus-convert` / bridge CLIs accept user-supplied
+`.npz` motion files (for example downloaded AMASS archives). Upstream used
+`np.load(..., allow_pickle=True)` in three places, which executes arbitrary
+pickle payloads via `__reduce__`. Separately, `torch.load` was called without
+`weights_only=True` on skeleton `.p` assets, and `KIMODO_ASSETS_DIR` (plus
+`SkeletonBase(folder=...)`) could redirect those loads to an attacker-controlled
+tree. All seven `.p` files are plain tensors and were verified to load cleanly
+under `torch.load(weights_only=True)`.
+
+Vendored changes (no numerical logic changed):
+
+| File | Change | Reason |
+|---|---|---|
+| `kimodo/safe_io.py` (new) | Adds `open_safe_npz()`, `load_npy_array()`, `load_torch_weights()`, `UnsafeDeserializationError(ValueError)`, and `KIMODO_ALLOW_UNSAFE_PICKLE`. `open_safe_npz` inspects `.npy` headers inside the ZIP without unpickling and rejects **any** object-dtype member before returning; `load_npy_array` uses `allow_pickle=False`; `load_torch_weights` always calls `torch.load(..., weights_only=True)` with no unsafe fallback. | Central safe deserialization policy for all Python motion/asset loaders. Default is pickle-free; reading object arrays requires explicit `KIMODO_ALLOW_UNSAFE_PICKLE=1` (warns; documented as unsafe). |
+| `kimodo/assets.py` | Adds pinned `SKELETON_ASSET_SHA256` for all 14 vendored skeleton files, `verify_skeleton_asset()` / `AssetIntegrityError`, explicit `KIMODO_ALLOW_UNVERIFIED_ASSETS` opt-out (default off), and path-component validation rejecting absolute/`..` parts in `skeleton_asset_path()`/`demo_asset_path()`. | Blocks tampered/replaced assets from `KIMODO_ASSETS_DIR` or a custom folder before deserialization; symlinks to the authentic vendored tree still verify. |
+| `kimodo/skeleton/base.py` | All four `torch.load` calls replaced by `_load_skeleton_tensor()`: SHA-256 verification, then `torch.load(weights_only=True)`, then `torch.Tensor` type check. Declared class name is used for the manifest key even when a runtime `name` overrides `self.name`. | Removes pickle RCE from `.p` asset loading (`joints.p`, `bvh_joints.p`, `standard_t_pose_global_offsets_rots.p`, `rest_pose_local_rot.p`). |
+| `kimodo/skeleton/definitions.py` | `relaxed_hands_rest_pose.npy` is hash-verified and loaded through `load_npy_array`. | Integrity + pickle-free `.npy` loading for a lazy skeleton asset. |
+| `kimodo/exports/smplx.py` | `amass_npz_to_kimodo_motion()` uses `open_safe_npz`; `AMASSConverter` verifies+loads `smplx22/beta.npy` and `smplx22/mean_hands.npy` via `verify_skeleton_asset` + `load_npy_array`. | Removes `allow_pickle=True` on AMASS input and unpinned `.npy` asset loads; missing assets still fall back to zeros (existing behavior/test). |
+| `kimodo/exports/motion_io.py` | `load_kimodo_npz()` and `_read_amass_source_fps()` use `open_safe_npz` (the latter previously used `allow_pickle=True`). | Safe Kimodo/AMASS NPZ loading in all conversion paths. |
+| `kimodo/exports/motion_convert_lib.py` | AMASS `mocap_frame_rate` probe uses `open_safe_npz` (previously `allow_pickle=True`). | Closes the third `allow_pickle=True` site; unused `numpy` import removed. |
+| `kimodo/exports/motion_formats.py` | `infer_npz_kind()` uses `open_safe_npz`. | Format inference rejects object-array NPZ before any loader reads it. |
+| `kimodo/exports/mujoco.py` | G1 `g1.xml` is SHA-256 verified before `ElementTree.parse`. | Prevents XML asset substitution via the asset root. |
+| `kimodo/motion_rep/stats.py` | `Stats.load()` reads `mean.npy`/`std.npy` through `load_npy_array`. | Pickle-free stats loading with clear object-array errors. |
+| `tests/test_02_assets.py` | `.p` asset smoke loads use `torch.load(..., weights_only=True)`. | Test suite matches the production safe loader; all vendored `.p` files are tensor-only. |
+
+Behaviour: valid vendored assets and normal numeric Kimodo/AMASS NPZ files are
+unaffected (all existing round-trip tests and the full suite pass). Explicit
+compatibility escape hatches: `KIMODO_ALLOW_UNSAFE_PICKLE=1` for trusted legacy
+NPZ/NPY files containing object arrays, and `KIMODO_ALLOW_UNVERIFIED_ASSETS=1`
+to disable only SHA-256 pinning for trusted custom skeleton trees (the safe
+deserializers stay active in both cases).
+
+Tests: `python/tests/test_12_security.py` (16 tests): malicious object-array
+NPZ/NPY rejected without executing the payload across every loader; malicious
+`.p` rejected by `weights_only=True` even when hash verification is opted out;
+tampered valid skeleton tensor/`.npy` and `KIMODO_ASSETS_DIR` substitution
+rejected by SHA-256; symlinked authentic env override still loads; traversal
+path components rejected; explicit pickle opt-in warns; normal Kimodo/AMASS NPZ
+loading preserved; AST check that production `np.load` never passes
+`allow_pickle=True`, `torch.load` always passes `weights_only=True`, and no
+`pickle.load(s)` calls exist.
+
 ## 4. Corruption repairs in the fetched upstream snapshot
 
 The upstream reference snapshot (kept outside this repository) contains files that were replaced by a
@@ -284,14 +330,17 @@ Every vendored upstream file was compared by SHA-256 against the authoritative G
 content (`https://cdn.jsdelivr.net/gh/nv-tlabs/kimodo@main/...`, with raw.githubusercontent.com
 used when the CDN rate-limited):
 
-- `python/kimodo/**`: 30 of the 35 vendored upstream Python files are byte-identical
-  to upstream commit `e1c219c` (32 at initial vendoring; `skeleton/base.py` was later
-  adapted for the M-21 strict asset helper and `postprocess.py` now carries the
-  documented multi-constraint merge fix in §3.10).  The package has 36 Python files
-  total (35 from the upstream subset + the new `optional_deps.py`).  Intentional
-  differences: `assets.py` (§3.2), `stats.py` (§3.3, including the L-090 `torch._dynamo`
-  fallback), `__init__.py` rewritten (§3.1), `skeleton/base.py` (M-21),
-  `postprocess.py` (§3.10), `optional_deps.py` new (§3.4).
+- `python/kimodo/**`: 24 of the 35 vendored upstream Python files are byte-identical
+  to upstream commit `e1c219c` (32 at initial vendoring; later adaptations are
+  `skeleton/base.py` for the M-21 strict asset helper + §3.11 safe loading,
+  `postprocess.py` §3.10, and the §3.11 deserialization/asset-integrity changes).
+  The package has 37 Python files total (35 from the upstream subset + the new
+  `optional_deps.py` and `safe_io.py`).  Intentional differences: `assets.py`
+  (§3.2/§3.11), `stats.py` (§3.3, including the L-090 `torch._dynamo` fallback,
+  and §3.11), `__init__.py` rewritten (§3.1), `skeleton/base.py` (M-21/§3.11),
+  `skeleton/definitions.py` (§3.11), `exports/{motion_io,motion_formats,
+  motion_convert_lib,mujoco,smplx}.py` (§3.11), `postprocess.py` (§3.10),
+  `optional_deps.py` new (§3.4), `safe_io.py` new (§3.11).
 - `python/MotionCorrection/**`: 36 tracked files = 34 upstream files (32 source files +
   `CMakeLists.txt` + `README.md`) + 2 added (`AARCH64.md`, `sse2neon.h`).  Of the 34
   upstream files, 31 are byte-identical to upstream commit `e1c219c` after the two
@@ -301,7 +350,7 @@ used when the CDN rate-limited):
   new MIT `sse2neon.h` (§3.6).
 - A manifest of the exact vendored state is checked in as `repo/python/VENDOR_MANIFEST.sha256`
   (regenerate with `python tools/gen_vendor_manifest.py`, verify with `--check`)
-  (88 entries: vendored package + extension + tests + packaging).
+  (89 entries: vendored package + extension + tests + packaging).
 
 ### 5.2 Import / packaging verification
 
@@ -343,9 +392,10 @@ then the build failed with `c++: error: unrecognized command-line option '-msse4
 python -m pytest python/tests -q      # or: python python/tests/run_all.py
 ```
 
-Final result on the verified host (2026-12-19, torch 2.2.0 CPU, aarch64, Python
-3.12 with dependencies): **263 passed, 5 skipped** (84.57 s), including the ten
-multi-constraint merge regressions in `test_11_postprocess_constraints.py`.  The
+Final result on the verified host (2026-12-20, torch 2.2.0 CPU, aarch64, Python
+3.12 with dependencies): **279 passed, 5 skipped** (123.61 s), including the ten
+multi-constraint merge regressions in `test_11_postprocess_constraints.py` and
+the 16 security regressions in `test_12_security.py` (§3.11).  The
 skips are: the extension-installed degradation branch (`test_09_postprocess.py`),
 three real-binary tests needing `KIMODO_PLUS_CPP` and the real-weights
 text-embedding E2E (`test_10_real_binary.py`).  Full command list + per-area results are in

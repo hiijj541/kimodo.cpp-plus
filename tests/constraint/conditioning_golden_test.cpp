@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Cross-implementation golden parity test for the C++ constraint conditioning
@@ -135,12 +135,8 @@ case_summary run_case(const std::filesystem::path& case_dir, const json& manifes
     const kimodo::test::float_diff norm_diff = max_abs_diff(normalized->tensors.observed, expected_normalized);
     summary.observed_raw_error = raw_diff.max_abs;
     summary.observed_normalized_error = norm_diff.max_abs;
-    std::size_t mask_mismatches = 0;
-    for (std::size_t index = 0; index < expected_mask.size(); ++index) {
-        if ((raw->tensors.mask[index] != 0.0F) != (expected_mask[index] != 0.0F)) {
-            ++mask_mismatches;
-        }
-    }
+    const std::size_t mask_mismatches = kimodo::test::exact_mask_mismatches(
+        expected_mask, raw->tensors.mask);
     summary.mask_mismatches = mask_mismatches;
     ++summary.checks;
     reporter.check(raw_diff.non_finite == 0 && summary.observed_raw_error <= kObservedTolerance,

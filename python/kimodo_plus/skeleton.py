@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """Skeleton / motion-representation / stats helpers built on the vendored upstream code.
 
@@ -25,6 +25,7 @@ import torch
 
 from kimodo.motion_rep import KimodoMotionRep
 from kimodo.motion_rep.stats import Stats
+from kimodo.safe_io import load_npy_array, open_safe_npz
 from kimodo.skeleton import (
     G1Skeleton34,
     SkeletonBase,
@@ -292,8 +293,8 @@ def load_stats(
         if (path / "global_root" / "mean.npy").is_file():
             mean, std = _load_split_stats_dir(path)
         elif (path / "mean.npy").is_file():
-            mean = np.load(path / "mean.npy").astype(np.float32).reshape(-1)
-            std = np.load(path / "std.npy").astype(np.float32).reshape(-1)
+            mean = load_npy_array(path / "mean.npy", description="stats mean").astype(np.float32).reshape(-1)
+            std = load_npy_array(path / "std.npy", description="stats std").astype(np.float32).reshape(-1)
             mean, std = _maybe_slice_flat_stats(mean, std, skeleton)
         else:
             raise FeatureFormatError(
@@ -313,7 +314,7 @@ def load_stats(
                 )
         return loaded
     elif path.suffix == ".npz":
-        with np.load(path) as data:
+        with open_safe_npz(path, description="stats NPZ") as data:
             if "mean" not in data or "std" not in data:
                 raise FeatureFormatError(f"stats npz {path} must contain 'mean' and 'std'")
             mean = np.asarray(data["mean"], dtype=np.float32).reshape(-1)
@@ -334,14 +335,14 @@ def load_stats(
 
 
 def _load_split_stats_dir(folder: Path) -> tuple[np.ndarray, np.ndarray]:
-    global_root_mean = np.load(folder / "global_root" / "mean.npy").astype(np.float32).reshape(-1)
-    global_root_std = np.load(folder / "global_root" / "std.npy").astype(np.float32).reshape(-1)
-    body_mean = np.load(folder / "body" / "mean.npy").astype(np.float32).reshape(-1)
-    body_std = np.load(folder / "body" / "std.npy").astype(np.float32).reshape(-1)
+    global_root_mean = load_npy_array(folder / "global_root" / "mean.npy", description="stats mean").astype(np.float32).reshape(-1)
+    global_root_std = load_npy_array(folder / "global_root" / "std.npy", description="stats std").astype(np.float32).reshape(-1)
+    body_mean = load_npy_array(folder / "body" / "mean.npy", description="stats mean").astype(np.float32).reshape(-1)
+    body_std = load_npy_array(folder / "body" / "std.npy", description="stats std").astype(np.float32).reshape(-1)
     local_root_path = folder / "local_root" / "mean.npy"
     if local_root_path.is_file():
-        local_root_mean = np.load(local_root_path).astype(np.float32).reshape(-1)
-        local_root_std = np.load(folder / "local_root" / "std.npy").astype(np.float32).reshape(-1)
+        local_root_mean = load_npy_array(local_root_path, description="local root stats mean").astype(np.float32).reshape(-1)
+        local_root_std = load_npy_array(folder / "local_root" / "std.npy", description="local root stats std").astype(np.float32).reshape(-1)
         if local_root_mean.shape != (4,) or local_root_std.shape != (4,):
             raise FeatureFormatError(
                 f"local_root stats must have 4 values, got {local_root_mean.shape} / {local_root_std.shape}"

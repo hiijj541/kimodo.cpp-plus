@@ -15,6 +15,7 @@ from kimodo.geometry import matrix_to_quaternion, quaternion_to_matrix
 from kimodo.motion_rep.feature_utils import compute_heading_angle, compute_vel_xyz
 from kimodo.motion_rep.feet import foot_detect_from_pos_and_vel
 from kimodo.motion_rep.smooth_root import get_smooth_root_pos
+from kimodo.safe_io import open_safe_npz
 from kimodo.skeleton import SkeletonBase
 from kimodo.skeleton.registry import build_skeleton
 from kimodo.tools import to_numpy
@@ -205,8 +206,8 @@ def save_kimodo_npz(path: str, motion_dict: Dict[str, Any]) -> None:
 
 
 def load_kimodo_npz(path: str) -> Dict[str, np.ndarray]:
-    """Load arrays from a Kimodo ``.npz`` file."""
-    with np.load(path, allow_pickle=False) as data:
+    """Load arrays from a Kimodo ``.npz`` file without executing pickle data."""
+    with open_safe_npz(path, description="Kimodo NPZ") as data:
         return {k: np.asarray(data[k]) for k in data.files}
 
 
@@ -364,7 +365,7 @@ def amass_npz_to_bytes(motion_dict: Dict[str, Any], skeleton: SkeletonBase, fps:
 
 def _read_amass_source_fps(path: str) -> float:
     """Read the source frame rate from an AMASS NPZ, defaulting to 30 Hz."""
-    with np.load(path, allow_pickle=True) as z:
+    with open_safe_npz(path, description="AMASS NPZ") as z:
         if "mocap_frame_rate" in z.files:
             return float(z["mocap_frame_rate"])
     return 30.0

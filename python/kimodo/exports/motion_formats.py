@@ -9,6 +9,8 @@ from typing import Literal
 
 import numpy as np
 
+from kimodo.safe_io import open_safe_npz
+
 MotionSourceFormat = Literal["amass", "kimodo", "soma-bvh", "g1-csv"]
 MotionTargetFormat = Literal["amass", "kimodo", "soma-bvh", "g1-csv"]
 NpzMotionKind = Literal["amass", "kimodo"]
@@ -16,7 +18,7 @@ NpzMotionKind = Literal["amass", "kimodo"]
 
 def infer_npz_kind(path: str) -> NpzMotionKind:
     """Classify a ``.npz`` as AMASS SMPL-X or Kimodo from required array keys."""
-    with np.load(path, allow_pickle=False) as z:
+    with open_safe_npz(path, description="motion NPZ") as z:
         keys = set(z.files)
     if "trans" in keys and "pose_body" in keys and "root_orient" in keys:
         return "amass"

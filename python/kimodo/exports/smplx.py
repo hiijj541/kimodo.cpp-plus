@@ -9,8 +9,9 @@ import einops
 import numpy as np
 import torch
 
-from kimodo.assets import skeleton_asset_path
+from kimodo.assets import skeleton_asset_path, verify_skeleton_asset
 from kimodo.geometry import axis_angle_to_matrix, matrix_to_axis_angle
+from kimodo.safe_io import load_npy_array, open_safe_npz
 from kimodo.tools import ensure_batched, to_numpy, to_torch
 
 
@@ -149,7 +150,7 @@ def amass_npz_to_kimodo_motion(npz_path: str, skeleton, source_fps: Optional[flo
             from the file when present, else ``30.0``.
         z_up: Same meaning as :func:`amass_arrays_to_kimodo_motion`.
     """
-    with np.load(npz_path, allow_pickle=True) as data:
+    with open_safe_npz(npz_path, description="AMASS NPZ") as data:
         trans = np.asarray(data["trans"], dtype=np.float32)
         root_orient = np.asarray(data["root_orient"], dtype=np.float32)
         pose_body = np.asarray(data["pose_body"], dtype=np.float32)
@@ -172,13 +173,17 @@ class AMASSConverter:
         # Load betas
         if os.path.exists(beta_path):
             # only use first 16 betas to match AMASS
-            betas = np.load(beta_path)[:16]
+            verified_beta_path = verify_skeleton_asset(beta_path, expected_key="smplx22/beta.npy")
+            betas = load_npy_array(verified_beta_path, description="SMPL-X shape betas")[:16]
         else:
             betas = np.zeros(16)
 
         # Load mean hands
         if os.path.exists(mean_hands_path):
-            mean_hands = np.load(mean_hands_path)
+            verified_mean_hands_path = verify_skeleton_asset(
+                mean_hands_path, expected_key="smplx22/mean_hands.npy"
+            )
+            mean_hands = load_npy_array(verified_mean_hands_path, description="SMPL-X mean hands")
         else:
             mean_hands = np.zeros(90)
 

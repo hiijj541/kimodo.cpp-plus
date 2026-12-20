@@ -197,3 +197,13 @@ Re-run of the full suite after the documented `kimodo/postprocess.py` fix
 `test_11_postprocess_constraints.py`; the five skips are unchanged). A full
 weight-enabled bridge generation with the two-constraint hand JSON produced
 both arms swinging and matched the fixed feature-replay output bit-identically.
+
+## Update 2026-12-20 — P1-6 deserialization security + P1-16 einops stub
+
+Re-run of the full suite after the safe-deserialization / asset-integrity
+hardening (`../docs/PARITY_VENDOR_LOG.md` §3.11) and the einops stub fix
+(`python/kimodo_plus/__init__.py`): `python -m pytest python/tests -q` ->
+**279 passed, 5 skipped, 7 warnings in 123.61 s** (16 new regressions in
+`test_12_security.py`; the five skips are unchanged). Normal Kimodo/AMASS NPZ
+round-trips and all skeleton asset loads remain unchanged; malicious pickle
+NPZ/NPY and tampered `.p`/`.npy` assets are rejected without executing payloads.

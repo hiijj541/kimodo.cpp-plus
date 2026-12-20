@@ -456,6 +456,17 @@ save/reload parity test must use an absolute tolerance >= 1e-5.
 - Recommended parity thresholds: features conditioning atol=1e-5,
   rtol=1e-4 (handover suggestion; validated by the numbers above). Mask must be
   bit-identical. FK-specific test: atol=1e-5.
+- FMA contraction is disabled for the whole constraint module on GCC/Clang
+  (`-ffp-contract=off`) and MSVC (`/fp:precise`) in
+  `src/constraint/CMakeLists.txt`: `kimodo_constraint`, `kmd-constraint-dump`
+  and every constraint test target (which include the inline `math3d.hpp`
+  helpers) compile with the flag. aarch64 GCC otherwise defaults to
+  `-ffp-contract=fast` and fuses `a*b+c` in Rodrigues/FK/cont6d into
+  `fmadd`/`fmla`, changing results by ulps relative to upstream torch separate
+  operations. `tests/constraint/math3d_test.cpp` pins bit-exact results against
+  separately-rounded (volatile) reference computations for
+  `axis_angle_to_matrix`, `mat3_mul`, `mat3_vec3_mul` and `dot`, so removing
+  the flag fails on aarch64.
 
 ---
 
@@ -592,6 +603,14 @@ JSON parsing details (constraints.py:164-179, 303-325, 485-512):
   ("index N is out of bounds for dimension 0 with size T"). The C++ port SHOULD
   reject negative/out-of-range frames with a clear error (documented divergence:
   upstream silently wraps negatives; parity tests will not use them).
+- No finiteness validation upstream: a legal JSON number such as `1e39` (or a
+  JSON value parsed as a float) overflows binary32 to `inf` in
+  `torch.tensor(...)`, FK/conditioning then produce NaN and still write it into
+  `observed` with `mask=1`. The C++ parser resolves arrays to f32 and rejects
+  every non-finite value (including post-conversion overflow) with a structured
+  error naming the constraint index, field and frame index; resolved/FK outputs
+  and conditioning arithmetic are also checked (section 9.5). Strict JSON
+  `NaN`/`Infinity` tokens fail JSON parsing as malformed input.
 
 ## 6.3 from_dict flow per type
 
@@ -877,6 +896,18 @@ To be precise, the implementation is:
 C++ reference implementation: sort the concatenated index list, stable-dedupe
 keeping the last source row per key, and emit in ascending key order. For pair
 indices, sort by (frame, joint) lexicographically.
+
+**Overlap diagnostics (C++).** The upstream last-occurrence-wins numerical
+semantics above are preserved byte-for-byte. When two or more constraints write
+different values to the same feature cell, `create_conditions` additionally
+records structured `constraint_warning` entries on
+`condition_tensors::warnings` / `condition_batch::warnings` (and prints
+`kimodo: warning: overlapping constraint targets: ...` to stderr). Each warning
+carries `code = "overlapping_constraint_targets"`, the feature block, source
+field, frame, conflicting joints, participating constraint indices and the
+conditioning winner (last JSON entry). This is a diagnostic only: observed and
+mask are unchanged. See section 9.4 for how this relates to Python
+post-processing priority and how to author conflicting files.
 
 ## 7.4 write_frames / write_joints (conditioning.py:61-76)
 
@@ -1568,6 +1599,7 @@ vendored nlohmann/json single header (third_party/nlohmann). Proposed layout
 | file | responsibility | owner |
 |---|---|---|
 | src/constraint/math3d.hpp | mat3/quat/axis-angle/cont6d/heading primitives, f32 | T4 (landed) |
+| src/constraint/finite_check.hpp | shared finiteness validation with field/frame/joint error locations | post-audit (landed) |
 | src/constraint/skeleton_data.hpp/.cpp + skeleton_data_gen.inc | 4 skeletons, names/parents/neutral indices/EE chains/SOMA mapping/relaxed hands | T4 (landed) |
 | src/constraint/fk.hpp/.cpp | exact upstream FK, global_rots_to_local_rots, heading helpers | T4 (landed) |
 | src/constraint/constraints_json.hpp/.cpp | parse + validate constraints JSON, from_dict equivalents (FK, conversions, fallbacks, 3D quirk), update_constraints write sets, crop_move | T5 |
@@ -1843,12 +1875,36 @@ chain) and the root row, the constraint that sorts last by `name` -> `joint_name
 keeps its own limb joints. Same-side duplicate constraints with the same name and
 joint names are ordered by payload digest. Constraints with conflicting targets
 for shared ancestors/root from different source motions are not solved
-simultaneously; deterministic priority picks one. Because the C++ conditioning
-path still follows the upstream last-write-wins order (7.3), a multi-constraint
-file with overlapping conflicting targets can legitimately be order-sensitive for
-conditioning and order-independent for post-processing; use non-conflicting
-targets or a single merged constraint when both paths must match exactly. Final
-post-processing output is bit-identical for single-constraint, empty and
+simultaneously; deterministic priority picks one.
+
+Relationship to C++ conditioning and authoring guidance. Changing the C++
+conditioning merge rule would break upstream conditioning parity (7.3), so the
+C++ module keeps last-JSON-entry-wins semantics. Instead, when two or more
+constraints write different values to the same feature cell, `create_conditions`
+records structured `constraint_warning` diagnostics on the returned
+`condition_tensors`/`condition_batch` (`code = "overlapping_constraint_targets"`,
+`feature`, `field`, `frame`, `joints`, `constraint_indices`,
+`winning_constraint`) and prints `kimodo: warning: overlapping constraint
+targets: ...` to stderr. The warning identifies the conditioning winner (last
+JSON entry) and states that Python post-processing uses the deterministic
+priority `end-effector` < `root2d` < `fullbody`; observed and mask remain
+byte-identical to upstream. A multi-constraint file with overlapping
+conflicting targets is therefore still order-sensitive for conditioning and
+order-independent for post-processing. To keep both paths consistent:
+
+- prefer disjoint frame indices or disjoint limb chains;
+- if constraints must overlap on the same frame, make every shared target cell
+  agree: identical `smooth_root_2d`, root y, heading, and overlapping joint
+  positions/rotations are not reported as conflicts;
+- for intentionally different overlap, author a single merged constraint
+  (e.g. one `fullbody`, or one base `end-effector` whose `joint_names` cover the
+  desired limbs) rather than multiple constraints on the same frame;
+- two end-effector constraints on the same frame derived from the same root pose
+  and targeting disjoint chains (e.g. `left-hand` + `right-hand`) do not warn
+  when their shared root/heading/smooth-root values match; different source
+  poses conflict on those shared cells and do warn.
+
+Final post-processing output is bit-identical for single-constraint, empty and
 non-overlapping inputs; for a single end-effector constraint, non-scope joints in
 the intermediate `rotations_input` remain identity quaternions instead of copying
 the full constraint pose (those joints are unused by the C++ target path).
@@ -1891,7 +1947,9 @@ conditions.
 | len(smooth_root_2d) != len(frame_indices) | AssertionError | error |
 | frame < 0 | silently wraps in Python indexing | REJECT (documented divergence) |
 | frame >= T | IndexError during write | error with frame/T |
-| duplicate indices | last occurrence wins (7.3) | same |
+| duplicate indices | last occurrence wins (7.3) | same; conflicting values across constraints add a structured warning without changing observed/mask |
+| non-finite numeric payload (e.g. JSON `1e39` -> f32 `inf`; `NaN`/`Infinity` tokens) | f32 tensor keeps inf/NaN, FK yields NaN, observed written with mask=1; non-standard JSON tokens fail parse | REJECT: structured error `constraint[<i>] (<type>): field '<field>' frame <f> [joint <j>] [component <c>] is not finite (...)` for every raw JSON field and programmatic `constraint_set` payload; NaN/Inf literals are rejected as invalid JSON. Resolved/FK outputs, conditioning writes, local-position subtraction and normalization are also checked so no non-finite value or mask=1 invalid observation can be produced |
+| overlapping constraints with different values for the same feature cell | conditioning last JSON entry wins (7.3); Python post-processing priority `end-effector < root2d < fullbody` (PARITY_VENDOR_LOG §3.10) | conditioning numerical semantics unchanged; structured warning in result `warnings` + stderr (see 9.4 merge note) |
 | global positions without smooth root for those frames | ValueError "For constraining global positions, the smooth root should also be constrained." | same |
 | constraints JSON not an array / entry not object | TypeError | error |
 | empty constraints array | zeros / normalize(0) observed, false mask | same |
@@ -2702,27 +2760,45 @@ changes to §§3–8:
 | Negative frame indices | §9.5: C++ should reject | Implemented and covered by the parity error-path tests (documented divergence from upstream's silent Python wrap). |
 | 3-component `smooth_root_2d` | §6.5 says reproduce + may warn | Implemented exactly (columns [0,1] kept, never "fixed"); `kmd-constraint-dump` prints a stderr warning when the 3-component form is used, and a dedicated parity case pins the quirk. |
 | Duplicate target indices | §7.3 last occurrence wins | Implemented exactly (sort + stable dedupe keeping the last source row, emit ascending); dedicated duplicate-frames parity case. |
+| FMA contraction in the constraint module | §4.6/audit P1-2: aarch64 GCC default `-ffp-contract=fast` diverges by ulps from torch | Implemented: `src/constraint/CMakeLists.txt` compiles `kimodo_constraint`, `kmd-constraint-dump` and every constraint test target with `-ffp-contract=off` (MSVC `/fp:precise`); `kimodo-constraint-math-test` adds bit-exact separately-rounded checks for `axis_angle_to_matrix`, `mat3_mul`, `mat3_vec3_mul` and `dot` (fail under contraction on aarch64). |
+| Non-finite numeric payloads | audit P1-4: legal JSON `1e39` overflows f32 to inf and FK/conditioning writes NaN with mask=1 | Implemented: `finite_check.hpp` validates all raw JSON fields (`local_joints_rot`, `root_positions`, `smooth_root_2d` including the dropped 3rd column, `global_root_heading`), programmatic `constraint_set` fields in `resolve_constraint`/`crop_move`, axis-angle conversion/FK outputs, conditioning resolved payloads, local-position subtraction and normalization. Structured errors include constraint index (when available), field, frame, joint/component; `constraints_json_test`/`conditioning_test` cover 1e39, NaN/Inf literals, corrupted public API fields and legitimate near-FLT_MAX values. |
+| Overlapping conflicting constraint targets | audit P1-3: conditioning last-wins vs post-processing EE<root2d<fullbody; C++ silent | Implemented without changing conditioning numerics: `constraint_warning` diagnostics (`code=overlapping_constraint_targets`) in `condition_tensors`/`condition_batch::warnings` plus stderr `kimodo: warning:` output; `conditioning_test` covers EE+fullbody, root2d+fullbody, swapped order, batched propagation, disjoint non-conflicting EE and identical duplicates. |
 
 ## F.3 Verification snapshot (for this appendix)
 
-- `ctest -R 'constraint|integration'` on the verified aarch64 build tree:
-  **28/28 tests pass** (7 constraint-module tests, model-free
-  sampler/feature/sequence integration tests, and the CLI-rule tests including
-  the T8b multi-prompt argument tests and the post-audit
-  `--constraints`/`--observed` conflict regression).
-- `tests/parity/gen_reference.py`: 30/30 deterministic reference cases generate
-  with the vendored upstream stack and agree with the independent numpy oracle
-  within 8e-7; `tests/parity/compare.py` compares the C++ CLI against both
-  (mask bit-identical, observed/FK within 1e-5). Latest report:
-  `tests/parity/REPORT.md`.
+Latest committed audit-fix tree verification (2026-12-20; see
+`docs/ACCEPTANCE.md` §14 for commands, host and full context):
+
+- `ctest -R 'constraint|integration'` on the full real-weight Release build:
+  **45/45 tests pass** (7 constraint-module tests, 38 integration tests
+  including new cfg-dedup, text-embedding-sparse, backend-environment,
+  masked-cache, CLI-hardening and all-7-type/overlap/finiteness regressions).
+  Constraint-only (no GGML) build: **22 passed, 1 skipped of 23** (skip:
+  `kimodo-capi-test` with no model); default-config build:
+  **50 passed, 0 failed, 18 skipped of 68** (the 18 are designed SKIP-77
+  artifact tests).
+- `tests/parity/run_parity.sh`: 30/30 deterministic conditioning cases agree
+  with the vendored upstream stack and the independent numpy oracle (raw ≤
+  4.77e-07, normalized ≤ 7.75e-07, FK ≤ 4.77e-07, CLI-vs-oracle ≤ 5.96e-07,
+  mask mismatches 0); 120 `crop_move` segments + 4 rejections; 21 T5 fixtures
+  recomputed at 0.0 vs committed; 30 CLI error/edge paths; pipeline 83/83;
+  phase-2 static 31/31; real-GGUF phase-2 85/85 across SOMA/SMPLX/G1. Overall
+  **86/86 top-level checks PASS, 0 failed, 0 skipped, 1410 assertions**;
+  `check_report.py` PASS with the v2 source-tree fingerprint on the
+  committed audit-fix tree. Latest report: `tests/parity/REPORT.md`.
 - A documented `kmd-constraint-dump --skeleton somaskel30 --constraints
   assets/demo/examples/kimodo-soma-rp/04_ee_constraint/constraints.json
   --frames 95 --normalize --fk-dump --out DIR` run reproduces the T9 reference
   (`mask_true=106`, `observed_sha256=27de7532…`).
-- Real-model host evidence: a C++ `--constraints --condition-out` run produced
-  conditioning buffers **bit-identical** to `kmd-constraint-dump` for the same
-  checkpoint statistics; features from a real motion GGUF were decoded,
-  post-processed and exported through the vendored Python stack.
+- Real-model host evidence (all three released F32 checkpoints): a C++
+  `--constraints --condition-out` run produced observed/mask buffers
+  **bit-identical** (`cmp`) to `kmd-constraint-dump` for the same model
+  statistics — SOMA demo `04_ee_constraint` 151 frames, SMPLX root2d 60 frames,
+  G1 demo `04_ee_constraint` 130 frames; parity section 6 additionally runs
+  full features → inverse → post-process → exports for all three models.
+  Overlap warnings and finiteness rejection (`1e39`, `1e400`, NaN/Inf,
+  programmatic non-finite fields) are covered by
+  `kimodo-constraint-json-test` and `kimodo-constraint-conditioning-test`.
 
 ## F.4 Residual risks
 

@@ -1,7 +1,7 @@
 {
-  "format": "kimodo-parity-results-public-v1",
-  "generated_utc": "2026-12-19T00:17:52.909683+00:00",
-  "elapsed_seconds": 214.080592,
+  "format": "kimodo-parity-results-public-v2",
+  "generated_utc": "2026-12-20T10:33:58.446349+00:00",
+  "elapsed_seconds": 98.472743,
   "environment": {
     "host": {
       "kernel": "5.15.197-android13-8-g49765e7a6eea-dirty",
@@ -24,20 +24,107 @@
       "motion_correction": "python/MotionCorrection/python/motion_correction/__init__.py"
     },
     "git": {
-      "commit": "1a8ea6dff6ae25db5b885946ee12eb71e01c87d3",
+      "commit": "74d63db9e477e2e375c3921716e530786292e6d1",
       "branch": "main",
-      "describe": "1a8ea6d",
-      "working_tree": "clean",
-      "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      "describe": "74d63db-dirty",
+      "working_tree": "dirty",
+      "tracked_diff_sha256": "3dedd8895b8c220698dc430c21c6726f357a984ab52ce404410c359a938d2680",
+      "dirty_files": [
+        " M CMakeLists.txt",
+        " M README.md",
+        " M docs/ACCEPTANCE.md",
+        " M docs/BUILD.md",
+        " M docs/CONSTRAINT_INPUT_SPEC.md",
+        " M docs/IMPLEMENTATION.md",
+        " M docs/PARITY.md",
+        " M docs/PARITY_VENDOR_LOG.md",
+        " M docs/PROFILING.md",
+        " M docs/USAGE.md",
+        " M python/README.md",
+        " M python/README_BRIDGE.md",
+        " M python/SMOKE_TEST.md",
+        " M python/VENDOR_MANIFEST.sha256",
+        " M python/kimodo/assets.py",
+        " M python/kimodo/exports/motion_convert_lib.py",
+        " M python/kimodo/exports/motion_formats.py",
+        " M python/kimodo/exports/motion_io.py",
+        " M python/kimodo/exports/mujoco.py",
+        " M python/kimodo/exports/smplx.py",
+        " M python/kimodo/motion_rep/stats.py",
+        " M python/kimodo/skeleton/base.py",
+        " M python/kimodo/skeleton/definitions.py",
+        " M python/kimodo_plus/__init__.py",
+        " M python/kimodo_plus/skeleton.py",
+        " M python/tests/test_02_assets.py",
+        " M src/capi.cpp",
+        " M src/cli_options.hpp",
+        " M src/constraint/CMakeLists.txt",
+        " M src/constraint/conditioning.cpp",
+        " M src/constraint/conditioning.hpp",
+        " M src/constraint/constraints_json.cpp",
+        " M src/constraint/constraints_json.hpp",
+        " M src/denoiser.cpp",
+        " M src/generate.cpp",
+        " M src/ggml_weights.cpp",
+        " M src/ggml_weights.hpp",
+        " M src/model.cpp",
+        " M src/motion_graph_cache.hpp",
+        " M tests/constraint/conditioning_golden_test.cpp",
+        " M tests/constraint/conditioning_test.cpp",
+        " M tests/constraint/constraint_dump_test.cpp",
+        " M tests/constraint/constraints_json_test.cpp",
+        " M tests/constraint/data/README.md",
+        " M tests/constraint/data/manifest.json",
+        " M tests/constraint/golden_io.hpp",
+        " M tests/constraint/math3d_test.cpp",
+        " M tests/denoiser_runtime_test.cpp",
+        " M tests/generate_smoke.cpp",
+        " M tests/ggml_weights_test.cpp",
+        " M tests/integration/CMakeLists.txt",
+        " M tests/integration/capi_features_test.cpp",
+        " M tests/integration/cli_constraint_test.cpp",
+        " M tests/integration/cli_options_test.cpp",
+        " M tests/integration/constraint_features_test.cpp",
+        " M tests/integration/synthetic_model.hpp",
+        " M tests/parity/README.md",
+        " M tests/parity/check_report.py",
+        " M tests/parity/compare.py",
+        " M tests/parity/gen_reference.py",
+        " M tests/parity/parity_common.py",
+        " M tests/parity/test_evidence_guards.py",
+        " M tests/parity/verify_cpp_pipeline.py",
+        " M tools/gen_fk_golden.py",
+        "?? python/kimodo/safe_io.py",
+        "?? python/kimodo_plus/_einops_torch_stub.py",
+        "?? python/tests/test_12_security.py",
+        "?? src/cfg_dedup.hpp",
+        "?? src/constraint/finite_check.hpp",
+        "?? tests/cache_invalidation_test.cpp",
+        "?? tests/integration/backend_environment_test.cpp",
+        "?? tests/integration/cfg_dedup_test.cpp",
+        "?? tests/integration/cli_hardening_test.cpp",
+        "?? tests/integration/motion_cache_parity_test.cpp",
+        "?? tests/integration/text_embedding_sparse_test.cpp",
+        "?? tests/parity/evidence_tree.py"
+      ]
+    },
+    "source_tree": {
+      "algorithm": "sha256-sorted-path-nul-content-sha256-lf-v1",
+      "fingerprint": "f76e472539449945760326f456dceefc0829f55678512806a3082b6f60749a18",
+      "file_count": 1168,
+      "excluded": [
+        "tests/parity/REPORT.md",
+        "tests/parity/results.json"
+      ]
     }
   },
   "reference": {
     "manifest_path": "tests/parity/out/reference/manifest.json",
     "generator": "tests/parity/gen_reference.py",
-    "generator_sha256": "f48d73ad75a114c941dbbb7728c14586fccbfba36ca72fea0b4678eeea305e42",
+    "generator_sha256": "3238bbc2a1c60323e6d56127c20e32ac757f6254a0167109987806a5c81e3689",
     "oracle_sha256": "ae155e6b0be1a43e5a741bd0b18a1c9d24ccc494e1ca0c0a15559752ce68cba8",
     "case_count": 30,
-    "manifest_sha256": "d2fff0aad2b302ffe522dfce20b813aa0ae4543a5dd29c8aace3f08d8749b4a0",
+    "manifest_sha256": "a7381f5b525c19cfe4aad08b727ea5dc3cdeb63a319d2d1f7657af21203180af",
     "tolerances": {
       "cpp_observed_max_abs": 1e-05,
       "cpp_fk_max_abs": 1e-05,
@@ -47,7 +134,7 @@
   },
   "cli": {
     "path": "tests/parity/out/build/src/constraint/kmd-constraint-dump",
-    "sha256": "5395d3bf3f2f247b55a3bc53740825cf39fa272881242c649244c4926bceecca"
+    "sha256": "b721e3d43dec04a49a4ee172b3300d518b3a4144797c71d11b27f9e059fa470f"
   },
   "summary": {
     "overall": "PASS",
@@ -76,12 +163,12 @@
       "joints": 30,
       "frames": 135,
       "status": "PASS",
-      "raw_max_abs": 1.1920928955078125e-07,
-      "normalized_max_abs": 2.384185791015625e-07,
+      "raw_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 4.172325134277344e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.980232238769531e-07,
-      "cli_vs_oracle_normalized_max_abs": 3.5762786865234375e-07,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.172325134277344e-07,
       "problems": []
     },
     {
@@ -91,11 +178,11 @@
       "frames": 95,
       "status": "PASS",
       "raw_max_abs": 1.7881393432617188e-07,
-      "normalized_max_abs": 3.5762786865234375e-07,
+      "normalized_max_abs": 4.76837158203125e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
       "fk_max_abs": 1.7881393432617188e-07,
-      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
       "problems": []
     },
     {
@@ -136,7 +223,7 @@
       "normalized_max_abs": 2.384185791015625e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 1.341104507446289e-07,
+      "fk_max_abs": 1.1920928955078125e-07,
       "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
       "problems": []
     },
@@ -146,11 +233,11 @@
       "joints": 34,
       "frames": 156,
       "status": "PASS",
-      "raw_max_abs": 1.7881393432617188e-07,
-      "normalized_max_abs": 3.5762786865234375e-07,
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 4.76837158203125e-07,
+      "fk_max_abs": 1.7881393432617188e-07,
       "cli_vs_oracle_normalized_max_abs": 4.172325134277344e-07,
       "problems": []
     },
@@ -164,7 +251,7 @@
       "normalized_max_abs": 4.6193599700927734e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.980232238769531e-07,
+      "fk_max_abs": 2.384185791015625e-07,
       "cli_vs_oracle_normalized_max_abs": 4.6193599700927734e-07,
       "problems": []
     },
@@ -217,11 +304,11 @@
       "frames": 135,
       "status": "PASS",
       "raw_max_abs": 2.384185791015625e-07,
-      "normalized_max_abs": 4.172325134277344e-07,
+      "normalized_max_abs": 4.76837158203125e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.980232238769531e-07,
-      "cli_vs_oracle_normalized_max_abs": 5.662441253662109e-07,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
       "problems": []
     },
     {
@@ -231,11 +318,11 @@
       "frames": 95,
       "status": "PASS",
       "raw_max_abs": 1.7881393432617188e-07,
-      "normalized_max_abs": 2.384185791015625e-07,
+      "normalized_max_abs": 3.5762786865234375e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.682209014892578e-07,
-      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
+      "fk_max_abs": 2.3096799850463867e-07,
+      "cli_vs_oracle_normalized_max_abs": 3.5762786865234375e-07,
       "problems": []
     },
     {
@@ -273,11 +360,11 @@
       "frames": 152,
       "status": "PASS",
       "raw_max_abs": 4.76837158203125e-07,
-      "normalized_max_abs": 8.642673492431641e-07,
+      "normalized_max_abs": 7.748603820800781e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
       "fk_max_abs": 4.76837158203125e-07,
-      "cli_vs_oracle_normalized_max_abs": 8.642673492431641e-07,
+      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
       "problems": []
     },
     {
@@ -300,12 +387,12 @@
       "joints": 30,
       "frames": 17,
       "status": "PASS",
-      "raw_max_abs": 2.384185791015625e-07,
-      "normalized_max_abs": 4.172325134277344e-07,
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.980232238769531e-07,
-      "cli_vs_oracle_normalized_max_abs": 5.960464477539062e-07,
+      "fk_max_abs": 2.086162567138672e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
       "problems": []
     },
     {
@@ -315,7 +402,7 @@
       "frames": 17,
       "status": "PASS",
       "raw_max_abs": 2.384185791015625e-07,
-      "normalized_max_abs": 4.76837158203125e-07,
+      "normalized_max_abs": 3.5762786865234375e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
       "fk_max_abs": 2.980232238769531e-07,
@@ -328,12 +415,12 @@
       "joints": 34,
       "frames": 17,
       "status": "PASS",
-      "raw_max_abs": 2.980232238769531e-07,
-      "normalized_max_abs": 5.960464477539062e-07,
+      "raw_max_abs": 1.7881393432617188e-07,
+      "normalized_max_abs": 3.5762786865234375e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.980232238769531e-07,
-      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "fk_max_abs": 2.6499037630856037e-07,
+      "cli_vs_oracle_normalized_max_abs": 5.960464477539062e-07,
       "problems": []
     },
     {
@@ -347,7 +434,7 @@
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
       "fk_max_abs": 2.384185791015625e-07,
-      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
       "problems": []
     },
     {
@@ -360,8 +447,8 @@
       "normalized_max_abs": 4.76837158203125e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 3.5762786865234375e-07,
-      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "fk_max_abs": 2.384185791015625e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
       "problems": []
     },
     {
@@ -370,11 +457,11 @@
       "joints": 30,
       "frames": 6,
       "status": "PASS",
-      "raw_max_abs": 1.7881393432617188e-07,
-      "normalized_max_abs": 2.980232238769531e-07,
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.980232238769531e-07,
+      "fk_max_abs": 2.086162567138672e-07,
       "cli_vs_oracle_normalized_max_abs": 3.5762786865234375e-07,
       "problems": []
     },
@@ -384,12 +471,12 @@
       "joints": 30,
       "frames": 8,
       "status": "PASS",
-      "raw_max_abs": 2.384185791015625e-07,
-      "normalized_max_abs": 4.172325134277344e-07,
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
       "fk_max_abs": 2.980232238769531e-07,
-      "cli_vs_oracle_normalized_max_abs": 4.172325134277344e-07,
+      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
       "problems": []
     },
     {
@@ -454,12 +541,12 @@
       "joints": 30,
       "frames": 9,
       "status": "PASS",
-      "raw_max_abs": 1.7881393432617188e-07,
-      "normalized_max_abs": 2.980232238769531e-07,
+      "raw_max_abs": 1.1920928955078125e-07,
+      "normalized_max_abs": 2.384185791015625e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
       "fk_max_abs": 2.384185791015625e-07,
-      "cli_vs_oracle_normalized_max_abs": 7.152557373046875e-07,
+      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
       "problems": []
     },
     {
@@ -468,11 +555,11 @@
       "joints": 30,
       "frames": 6,
       "status": "PASS",
-      "raw_max_abs": 1.7881393432617188e-07,
+      "raw_max_abs": 1.1920928955078125e-07,
       "normalized_max_abs": 2.384185791015625e-07,
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
-      "fk_max_abs": 2.980232238769531e-07,
+      "fk_max_abs": 2.086162567138672e-07,
       "cli_vs_oracle_normalized_max_abs": 3.5762786865234375e-07,
       "problems": []
     },
@@ -487,7 +574,7 @@
       "raw_mask_mismatches": 0,
       "normalized_mask_mismatches": 0,
       "fk_max_abs": 2.384185791015625e-07,
-      "cli_vs_oracle_normalized_max_abs": 4.76837158203125e-07,
+      "cli_vs_oracle_normalized_max_abs": 2.384185791015625e-07,
       "problems": []
     }
   ],
@@ -497,7 +584,7 @@
     "probe": {
       "source": "crop_move_probe.cpp",
       "source_sha256": "86d0f02acfc8599a3aa8c639e5c8d77a5667dff7a6f0dad4d3146dc5c7c20a17",
-      "binary_sha256": "4b42956e9a7a287979906350417227629e9ac32e35eda0c8180a55f118e717f1"
+      "binary_sha256": "60dc9f61b195f000f1a54a44418dd11b8d1f993e0326413a09a3ede3ea74743f"
     },
     "summary": {
       "cases": 30,
@@ -543,8 +630,8 @@
         "frames": 68,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 1.1920928955078125e-07,
-        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -558,8 +645,8 @@
         "frames": 1,
         "status": "PASS",
         "selected_frames": 1,
-        "raw_max_abs": 5.960464477539063e-08,
-        "normalized_max_abs": 1.1920928955078125e-07,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -574,7 +661,7 @@
         "status": "PASS",
         "selected_frames": 4,
         "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -589,7 +676,7 @@
         "status": "PASS",
         "selected_frames": 4,
         "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -843,8 +930,8 @@
         "frames": 78,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -858,8 +945,8 @@
         "frames": 1,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -888,8 +975,8 @@
         "frames": 74,
         "status": "PASS",
         "selected_frames": 1,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.3527612686157227e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -978,8 +1065,8 @@
         "frames": 1,
         "status": "PASS",
         "selected_frames": 1,
-        "raw_max_abs": 8.940696716308594e-08,
-        "normalized_max_abs": 1.7881393432617188e-07,
+        "raw_max_abs": 5.960464477539063e-08,
+        "normalized_max_abs": 1.1920928955078125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 3,
@@ -1144,7 +1231,7 @@
         "status": "PASS",
         "selected_frames": 2,
         "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1159,7 +1246,7 @@
         "status": "PASS",
         "selected_frames": 1,
         "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1174,7 +1261,7 @@
         "status": "PASS",
         "selected_frames": 4,
         "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1189,7 +1276,7 @@
         "status": "PASS",
         "selected_frames": 4,
         "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1354,7 +1441,7 @@
         "status": "PASS",
         "selected_frames": 93,
         "raw_max_abs": 4.76837158203125e-07,
-        "normalized_max_abs": 8.642673492431641e-07,
+        "normalized_max_abs": 7.748603820800781e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1384,7 +1471,7 @@
         "status": "PASS",
         "selected_frames": 77,
         "raw_max_abs": 4.76837158203125e-07,
-        "normalized_max_abs": 8.642673492431641e-07,
+        "normalized_max_abs": 7.748603820800781e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1443,8 +1530,8 @@
         "frames": 9,
         "status": "PASS",
         "selected_frames": 4,
-        "raw_max_abs": 1.4901161193847656e-07,
-        "normalized_max_abs": 2.682209014892578e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 4,
@@ -1473,8 +1560,8 @@
         "frames": 11,
         "status": "PASS",
         "selected_frames": 7,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1488,8 +1575,8 @@
         "frames": 8,
         "status": "PASS",
         "selected_frames": 8,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1503,8 +1590,8 @@
         "frames": 9,
         "status": "PASS",
         "selected_frames": 4,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 4,
@@ -1533,8 +1620,8 @@
         "frames": 11,
         "status": "PASS",
         "selected_frames": 7,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1564,7 +1651,7 @@
         "status": "PASS",
         "selected_frames": 4,
         "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.76837158203125e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 4,
@@ -1593,8 +1680,8 @@
         "frames": 11,
         "status": "PASS",
         "selected_frames": 7,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1608,8 +1695,8 @@
         "frames": 8,
         "status": "PASS",
         "selected_frames": 8,
-        "raw_max_abs": 2.980232238769531e-07,
-        "normalized_max_abs": 5.960464477539062e-07,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1623,8 +1710,8 @@
         "frames": 9,
         "status": "PASS",
         "selected_frames": 4,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_max_abs": 1.7881393432617188e-07,
+        "normalized_max_abs": 3.501772880554199e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 4,
@@ -1668,8 +1755,8 @@
         "frames": 4,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1683,8 +1770,8 @@
         "frames": 4,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 1.5273690223693848e-07,
-        "normalized_max_abs": 2.7567148208618164e-07,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1728,8 +1815,8 @@
         "frames": 3,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.76837158203125e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1743,8 +1830,8 @@
         "frames": 4,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1773,8 +1860,8 @@
         "frames": 4,
         "status": "PASS",
         "selected_frames": 3,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1788,8 +1875,8 @@
         "frames": 3,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -1803,8 +1890,8 @@
         "frames": 3,
         "status": "PASS",
         "selected_frames": 1,
-        "raw_max_abs": 1.1920928955078125e-07,
-        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_max_abs": 5.960464477539063e-08,
+        "normalized_max_abs": 1.1920928955078125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 2,
@@ -1833,8 +1920,8 @@
         "frames": 6,
         "status": "PASS",
         "selected_frames": 6,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 0,
@@ -1848,8 +1935,8 @@
         "frames": 4,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 4,
@@ -1863,8 +1950,8 @@
         "frames": 4,
         "status": "PASS",
         "selected_frames": 4,
-        "raw_max_abs": 2.086162567138672e-07,
-        "normalized_max_abs": 4.172325134277344e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 2,
@@ -2163,8 +2250,8 @@
         "frames": 5,
         "status": "PASS",
         "selected_frames": 2,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 1.7881393432617188e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 1,
@@ -2178,8 +2265,8 @@
         "frames": 1,
         "status": "PASS",
         "selected_frames": 1,
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 2.980232238769531e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 1.7881393432617188e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "zero_frame_constraints": 2,
@@ -2193,7 +2280,7 @@
         "frames": 4,
         "status": "PASS",
         "selected_frames": 3,
-        "raw_max_abs": 1.7881393432617188e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
         "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
@@ -2223,7 +2310,7 @@
         "frames": 3,
         "status": "PASS",
         "selected_frames": 1,
-        "raw_max_abs": 1.7881393432617188e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
         "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
@@ -2353,7 +2440,9 @@
           "identical_to_recorded": true,
           "upstream_fixture": null,
           "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null
+          "documented_adaptation_ok": null,
+          "documented_adaptation_kinds": [],
+          "documented_adaptation_note": null
         },
         "kinematics_py": {
           "recorded": "887ad65341669f6c6ee24031529f2cb86c35020892aba255fa3f4bfd2265101e",
@@ -2361,7 +2450,9 @@
           "identical_to_recorded": true,
           "upstream_fixture": null,
           "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null
+          "documented_adaptation_ok": null,
+          "documented_adaptation_kinds": [],
+          "documented_adaptation_note": null
         },
         "transforms_py": {
           "recorded": "af0662a962d4674ed4723bdcb56592210c698076af6f8069a54a39d1e3ea2bff",
@@ -2369,7 +2460,9 @@
           "identical_to_recorded": true,
           "upstream_fixture": null,
           "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null
+          "documented_adaptation_ok": null,
+          "documented_adaptation_kinds": [],
+          "documented_adaptation_note": null
         },
         "feature_utils_py": {
           "recorded": "5abbed7aa0cad06cc125ff542c8e22bf16bf7cb4f3543720ccf90763302946b8",
@@ -2377,7 +2470,9 @@
           "identical_to_recorded": true,
           "upstream_fixture": null,
           "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null
+          "documented_adaptation_ok": null,
+          "documented_adaptation_kinds": [],
+          "documented_adaptation_note": null
         },
         "conditioning_py": {
           "recorded": "3eaaefffa926f9f1925353ff1e9b206f5a735989d9f6f092969e972cb9c27b06",
@@ -2385,7 +2480,9 @@
           "identical_to_recorded": true,
           "upstream_fixture": null,
           "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null
+          "documented_adaptation_ok": null,
+          "documented_adaptation_kinds": [],
+          "documented_adaptation_note": null
         },
         "kimodo_motionrep_py": {
           "recorded": "c6ef8783d349fa0e371c203170d3a2f4e63d2e8964648627b570f88d6673765a",
@@ -2393,7 +2490,9 @@
           "identical_to_recorded": true,
           "upstream_fixture": null,
           "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null
+          "documented_adaptation_ok": null,
+          "documented_adaptation_kinds": [],
+          "documented_adaptation_note": null
         },
         "base_py": {
           "recorded": "e1e21b5b6d2814eb0ff700270b4d46a472e3740ea61e8f5d973f8c9e4420457e",
@@ -2401,15 +2500,23 @@
           "identical_to_recorded": true,
           "upstream_fixture": null,
           "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null
+          "documented_adaptation_ok": null,
+          "documented_adaptation_kinds": [],
+          "documented_adaptation_note": null
         },
         "stats_py": {
           "recorded": "87e8cf74021779d1a2f6db5c340d6a39207f095b973b1564601ee54dcfbfb796",
-          "vendored": "f22e16ec97cbc982044805de41071ef3cb0fb610a631fa0cedfe147c6cc4a0ca",
+          "vendored": "b8b14ace0cd6b49dbca9a70ea4b1a0dfc6dc21bc21f9148e975ad74301376aff",
           "identical_to_recorded": false,
           "upstream_fixture": "tests/parity/fixtures/upstream/kimodo/motion_rep/stats.py",
           "upstream_fixture_sha256": "87e8cf74021779d1a2f6db5c340d6a39207f095b973b1564601ee54dcfbfb796",
-          "documented_adaptation_ok": true
+          "documented_adaptation_ok": true,
+          "documented_adaptation_kinds": [
+            "security_safe_io_import",
+            "security_safe_io_np_load",
+            "torch_compile_guard_shim"
+          ],
+          "documented_adaptation_note": "documented torch<2.3 compile-guard shim (docs/PARITY_VENDOR_LOG.md 3.3); documented security-only safe I/O loaders (docs/PARITY_VENDOR_LOG.md)"
         }
       },
       "skeleton_data_json": {
@@ -2668,11 +2775,11 @@
         "skeleton": "somaskel30",
         "frames": 135,
         "status": "PASS",
-        "raw_max_abs": 1.1920928955078125e-07,
-        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.172325134277344e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 2.980232238769531e-07,
+        "fk_max_abs": 2.384185791015625e-07,
         "problems": []
       },
       {
@@ -2681,7 +2788,7 @@
         "frames": 95,
         "status": "PASS",
         "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "fk_max_abs": 1.7881393432617188e-07,
@@ -2720,7 +2827,7 @@
         "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 1.341104507446289e-07,
+        "fk_max_abs": 1.1920928955078125e-07,
         "problems": []
       },
       {
@@ -2728,11 +2835,11 @@
         "skeleton": "g1skel34",
         "frames": 156,
         "status": "PASS",
-        "raw_max_abs": 1.7881393432617188e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "raw_max_abs": 1.1920928955078125e-07,
+        "normalized_max_abs": 2.384185791015625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 4.76837158203125e-07,
+        "fk_max_abs": 1.7881393432617188e-07,
         "problems": []
       },
       {
@@ -2744,7 +2851,7 @@
         "normalized_max_abs": 4.6193599700927734e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 2.980232238769531e-07,
+        "fk_max_abs": 2.384185791015625e-07,
         "problems": []
       },
       {
@@ -2825,10 +2932,10 @@
         "frames": 12,
         "status": "PASS",
         "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 4.76837158203125e-07,
+        "normalized_max_abs": 3.5762786865234375e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 2.980232238769531e-07,
+        "fk_max_abs": 2.384185791015625e-07,
         "problems": []
       },
       {
@@ -2836,11 +2943,11 @@
         "skeleton": "somaskel30",
         "frames": 5,
         "status": "PASS",
-        "raw_max_abs": 1.1920928955078125e-07,
-        "normalized_max_abs": 2.384185791015625e-07,
+        "raw_max_abs": 2.384185791015625e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 2.2351741790771484e-07,
+        "fk_max_abs": 2.384185791015625e-07,
         "problems": []
       },
       {
@@ -2848,11 +2955,11 @@
         "skeleton": "somaskel30",
         "frames": 4,
         "status": "PASS",
-        "raw_max_abs": 9.5367431640625e-07,
-        "normalized_max_abs": 1.9073486328125e-06,
+        "raw_max_abs": 4.76837158203125e-07,
+        "normalized_max_abs": 9.5367431640625e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 2.980232238769531e-07,
+        "fk_max_abs": 1.4901161193847656e-07,
         "problems": []
       },
       {
@@ -2860,11 +2967,11 @@
         "skeleton": "somaskel77",
         "frames": 12,
         "status": "PASS",
-        "raw_max_abs": 5.066394805908203e-07,
-        "normalized_max_abs": 8.940696716308594e-07,
+        "raw_max_abs": 8.046627044677734e-07,
+        "normalized_max_abs": 1.4901161193847656e-06,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 5.662441253662109e-07,
+        "fk_max_abs": 8.642673492431641e-07,
         "problems": []
       },
       {
@@ -2876,7 +2983,7 @@
         "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
-        "fk_max_abs": 2.980232238769531e-07,
+        "fk_max_abs": 2.384185791015625e-07,
         "problems": []
       },
       {
@@ -2909,7 +3016,7 @@
         "frames": 6,
         "status": "PASS",
         "raw_max_abs": 2.384185791015625e-07,
-        "normalized_max_abs": 3.5762786865234375e-07,
+        "normalized_max_abs": 4.76837158203125e-07,
         "raw_mask_mismatches": 0,
         "normalized_mask_mismatches": 0,
         "fk_max_abs": 2.384185791015625e-07,
@@ -3692,7 +3799,7 @@
       {
         "name": "bridge_generate_cli_features",
         "status": "PASS",
-        "measured": "exit=0 output=True stderr_tail=Disabling PyTorch because PyTorch >= 2.4 is required but found 2.2.0"
+        "measured": "exit=0 output=True stderr_tail=Error in cpuinfo: failed to parse both lists of possible and present processors"
       },
       {
         "name": "bridge_generate_cli_help",
@@ -3903,7 +4010,7 @@
       {
         "name": "cli_flag_surface[cpp]",
         "status": "PASS",
-        "measured": "binary=tests/parity/out/ggml-build/kmd-generate exit=0 missing=[]"
+        "measured": "binary=build/final-verify/kmd-generate exit=0 missing=[]"
       }
     ]
   },
@@ -3917,7 +4024,7 @@
       "skipped": 0,
       "total": 85
     },
-    "binary_sha256": "0e3e8b15b7e623c94c5a7db14eef4137abdfd6a92f2bb40416c62b2bc9f02921",
+    "binary_sha256": "d71b2aedab13ed345c42b71ed70fd2a74eddd264fd9c4db2294fa18d1b5b2626",
     "model_artifacts": [
       {
         "name": "kimodo-soma-rp-v1.1-f32.gguf",
@@ -3940,7 +4047,7 @@
       {
         "name": "kmd_generate_binary",
         "status": "PASS",
-        "measured": "tests/parity/out/ggml-build/kmd-generate sha256=0e3e8b15b7e623c9"
+        "measured": "build/final-verify/kmd-generate sha256=d71b2aedab13ed34"
       },
       {
         "name": "kmd_constraint_dump",
@@ -3975,17 +4082,17 @@
       {
         "name": "condition_out_vs_dump[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0"
+        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0 invalid_mask=0/0"
       },
       {
         "name": "condition_out_vs_upstream[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=7.153e-07 mask_mismatch=0"
+        "measured": "observed_max_abs=7.153e-07 mask_mismatch=0 invalid_mask=0"
       },
       {
         "name": "condition_out_vs_oracle[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=1.371e-06 mask_mismatch=0"
+        "measured": "observed_max_abs=1.371e-06 mask_mismatch=0 invalid_mask=0"
       },
       {
         "name": "condition_out_batch[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4005,7 +4112,7 @@
       {
         "name": "features_run[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=8.8s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
+        "measured": "exit=0 elapsed=3.8s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
       },
       {
         "name": "features_meta[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4020,7 +4127,7 @@
       {
         "name": "features_determinism[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "features_sha256=876c14adffa96aa8 exit=0"
+        "measured": "features_sha256=4afaa43327d8044f exit=0"
       },
       {
         "name": "features_finite[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4050,7 +4157,7 @@
       {
         "name": "features_legacy_decode[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "root=7.451e-09 local_rotation=2.384e-07"
+        "measured": "root=1.490e-08 local_rotation=2.384e-07"
       },
       {
         "name": "features_bridge[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4060,7 +4167,7 @@
       {
         "name": "features_bridge_save_outputs[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "files=['bridge_out.npz', 'bridge_out.bvh'] npz_local=0.000e+00 bvh_local=6.676e-07"
+        "measured": "files=['bridge_out.npz', 'bridge_out.bvh'] npz_local=0.000e+00 bvh_local=7.003e-07"
       },
       {
         "name": "cfg_resolution[kimodo-soma-rp-v1.1-f32.gguf][default]",
@@ -4085,7 +4192,7 @@
       {
         "name": "cfg_effect[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "separated_sha=5dbdee15841edb74 nocfg_sha=0b3ba310d4bd5c62"
+        "measured": "separated_sha=c2355a0d704f6462 nocfg_sha=60204a3e747c0ecb"
       },
       {
         "name": "cfg_error[kimodo-soma-rp-v1.1-f32.gguf][empty_weight]",
@@ -4165,17 +4272,17 @@
       {
         "name": "condition_out_vs_dump[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0"
+        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0 invalid_mask=0/0"
       },
       {
         "name": "condition_out_vs_upstream[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=3.576e-07 mask_mismatch=0"
+        "measured": "observed_max_abs=4.768e-07 mask_mismatch=0 invalid_mask=0"
       },
       {
         "name": "condition_out_vs_oracle[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=1.341e-06 mask_mismatch=0"
+        "measured": "observed_max_abs=1.341e-06 mask_mismatch=0 invalid_mask=0"
       },
       {
         "name": "condition_out_batch[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4195,7 +4302,7 @@
       {
         "name": "features_run[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=6.6s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
+        "measured": "exit=0 elapsed=3.5s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
       },
       {
         "name": "features_meta[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4210,7 +4317,7 @@
       {
         "name": "features_determinism[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "features_sha256=35a4414bb95f648c exit=0"
+        "measured": "features_sha256=47d40f61489b0e7f exit=0"
       },
       {
         "name": "features_finite[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4235,12 +4342,12 @@
       {
         "name": "features_export_amass_npz[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "local=1.371e-06 root=5.960e-08"
+        "measured": "local=1.431e-06 root=5.960e-08"
       },
       {
         "name": "features_legacy_decode[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "root=7.451e-09 local_rotation=2.384e-07"
+        "measured": "root=2.980e-08 local_rotation=2.384e-07"
       },
       {
         "name": "features_bridge[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4255,7 +4362,7 @@
       {
         "name": "condition_out[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "skeleton=g1skel34 exit=0 elapsed=0.0s"
+        "measured": "skeleton=g1skel34 exit=0 elapsed=0.1s"
       },
       {
         "name": "condition_out_stats_from_gguf[kimodo-g1-rp-v1-f32.gguf]",
@@ -4270,17 +4377,17 @@
       {
         "name": "condition_out_vs_dump[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0"
+        "measured": "observed_max_abs=0.000e+00 mask_mismatch=0 invalid_mask=0/0"
       },
       {
         "name": "condition_out_vs_upstream[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=7.153e-07 mask_mismatch=0"
+        "measured": "observed_max_abs=5.960e-07 mask_mismatch=0 invalid_mask=0"
       },
       {
         "name": "condition_out_vs_oracle[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "observed_max_abs=9.537e-07 mask_mismatch=0"
+        "measured": "observed_max_abs=9.537e-07 mask_mismatch=0 invalid_mask=0"
       },
       {
         "name": "condition_out_batch[kimodo-g1-rp-v1-f32.gguf]",
@@ -4300,7 +4407,7 @@
       {
         "name": "features_run[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=6.5s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
+        "measured": "exit=0 elapsed=3.4s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
       },
       {
         "name": "features_meta[kimodo-g1-rp-v1-f32.gguf]",
@@ -4315,7 +4422,7 @@
       {
         "name": "features_determinism[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "features_sha256=ad32be9d30d3a453 exit=0"
+        "measured": "features_sha256=d1ca2c66e88f52a2 exit=0"
       },
       {
         "name": "features_finite[kimodo-g1-rp-v1-f32.gguf]",
@@ -4330,7 +4437,7 @@
       {
         "name": "features_postprocess[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "ortho=1.788e-07 fk=0.000e+00 constraints_ok"
+        "measured": "ortho=1.192e-07 fk=0.000e+00 constraints_ok"
       },
       {
         "name": "features_export_kimodo_npz[kimodo-g1-rp-v1-f32.gguf]",
@@ -4345,7 +4452,7 @@
       {
         "name": "features_legacy_decode[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "root=2.980e-08 local_rotation=3.055e-07"
+        "measured": "root=2.980e-08 local_rotation=2.384e-07"
       },
       {
         "name": "features_bridge[kimodo-g1-rp-v1-f32.gguf]",

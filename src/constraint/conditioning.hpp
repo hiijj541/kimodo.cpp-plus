@@ -1,4 +1,5 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
+// SPDX-FileCopyrightText: Portions derived from NVIDIA Kimodo, Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Constraint conditioning: build the denoiser's sparse conditioning tensors
@@ -106,6 +107,36 @@ struct motion_feature_layout {
 [[nodiscard]] motion_feature_layout make_motion_feature_layout(const skeleton_data& skeleton) noexcept;
 
 // ---------------------------------------------------------------------------
+// Conditioning diagnostics.
+//
+// Upstream conditioning applies JSON list order: when two constraints write
+// different values to the same feature cell, gather() keeps the last entry
+// (section 7.3 of docs/CONSTRAINT_INPUT_SPEC.md). Python post-processing
+// instead merges overlapping targets with deterministic priority
+// end-effector < root2d < fullbody (PARITY_VENDOR_LOG section 3.10), so a
+// conflicting constraints.json can make the two paths diverge.
+//
+// The numerical conditioning result is unchanged (parity with upstream), but
+// create_conditions() records one structured warning per conflicting feature/
+// frame group and prints it to stderr. Use non-conflicting targets, or make
+// overlapping constraints agree on shared cells (position/root/heading), when
+// both paths must match exactly.
+// ---------------------------------------------------------------------------
+struct constraint_warning {
+    std::string code;        // stable machine-readable code
+    std::string feature;     // feature block: smooth_root_pos, global_root_heading,
+                             // local_joints_positions, global_rot_data
+    std::string field;       // source field: smooth_root_2d, root_y_pos,
+                             // global_root_heading, global_joints_positions,
+                             // global_joints_rots
+    std::int64_t frame = 0;
+    std::vector<std::int64_t> joints; // sorted conflicting joints; empty for per-frame blocks
+    std::vector<std::size_t> constraint_indices; // participating constraints, ascending
+    std::size_t winning_constraint = 0; // last JSON entry (conditioning last-wins)
+    std::string message;     // complete human-readable diagnostic
+};
+
+// ---------------------------------------------------------------------------
 // Conditioning tensors.
 // ---------------------------------------------------------------------------
 struct condition_tensors {
@@ -114,6 +145,7 @@ struct condition_tensors {
     bool normalized = false;       // observed already passed through normalize()
     std::vector<float> observed;   // [frames * motion_dim] row-major f32
     std::vector<float> mask;       // [frames * motion_dim] 0.0f / 1.0f
+    std::vector<constraint_warning> warnings; // overlapping-target diagnostics
 
     // Bounds-checked row views. Return an EMPTY span when frame >= frames (or
     // when the buffers are inconsistent), so a bad caller index can never
@@ -202,8 +234,13 @@ inline constexpr std::uint32_t kMaxConditionBatch = 256;
 //   mean/std      [D] normalization statistics; ignored when to_normalize
 //                 is false (may be empty then)
 //
-// Errors: unresolved constraint sets, frame indices >= frames, smooth-root
-// missing for global positions (exact upstream message), stats size mismatch.
+// Errors: unresolved constraint sets, frame indices >= frames, non-finite
+// numeric payloads / overflow, smooth-root missing for global positions (exact
+// upstream message), stats size mismatch, normalization overflow.
+//
+// Warnings: overlapping constraints that write different values to the same
+// feature cell are reported in condition_tensors::warnings (and printed to
+// stderr); the observed/mask values keep upstream last-JSON-entry-wins semantics.
 // ---------------------------------------------------------------------------
 [[nodiscard]] std::expected<condition_tensors, std::string>
 create_conditions(const skeleton_data& skeleton, std::span<const constraint_set> constraints,
@@ -221,6 +258,7 @@ struct condition_batch {
     bool normalized = false;
     std::vector<float> observed; // [batch * frames * motion_dim]
     std::vector<float> mask;     // [batch * frames * motion_dim]
+    std::vector<constraint_warning> warnings; // copied from the shared condition
 
     // Bounds-checked sample views; empty span when sample >= batch.
     [[nodiscard]] std::span<const float> observed_sample(std::size_t sample) const;
@@ -289,6 +327,7 @@ namespace kimodo {
 using constraint_condition = detail::condition_tensors;
 using constraint_condition_batch = detail::condition_batch;
 using constraint_condition_build = detail::constraint_condition_build;
+using constraint_warning = detail::constraint_warning;
 using constraint_feature_layout = detail::motion_feature_layout;
 using constraint_feature_stats = detail::feature_stats;
 

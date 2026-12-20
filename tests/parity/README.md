@@ -49,11 +49,15 @@ tests/parity/
                             statistics without the tested code (M-27)
   fixtures/upstream/        pinned upstream source files + MANIFEST.json
                             (sha256 values) used for provenance checks
-  check_report.py           verifies the committed REPORT.md/results.json
-                            evidence chain against git (C-01, M-28)
+  evidence_tree.py          stdlib-only git state + source-tree fingerprint
+                            shared by the harness and the evidence gate
+  check_report.py           verifies REPORT.md/results.json against the
+                            current non-evidence tree and git state
+                            (C-01, M-28, P0-2)
   test_evidence_guards.py   unit tests for the negative paths of the guards
-  results.json              slim host-path-free public results document
-                            (committed next to REPORT.md)
+  results.json              slim host-path-free public results document v2
+                            (commit/dirty state, source-tree fingerprint,
+                            dirty-file list + compact check results)
   run_parity.sh             one-command entry point
   REPORT.md                 generated report (overwritten on every run)
   out/                      generated artifacts (gitignored)
@@ -127,8 +131,9 @@ T5 goldens plus `synthetic_zero_frame_condition_somaskel30` and
 **recomputed from scratch** (vendored upstream Python + numpy oracle) -- not by
 re-running T5's own test binaries -- and additionally compared against a real
 `kmd-constraint-dump` run.  This includes the recorded provenance: T5's
-upstream module hashes vs the vendored copies (the only accepted difference is
-the documented `stats.py` torch<2.3 shim), `tools/skeleton_data.json`
+upstream module hashes vs the vendored copies (accepted differences are the
+documented `stats.py` torch<2.3 shim and the documented security-only
+`safe_io` loaders; any other hunk fails), `tools/skeleton_data.json`
 hash, file sha256 claims and the FK intermediates.
 
 ### 3. CLI error and edge paths (`compare.py`, section 3)
@@ -260,8 +265,10 @@ changes.
 * `tests/parity/out/results.json` -- one machine-readable result document
   with all per-case measurements (local, gitignored).
 * `tests/parity/results.json` -- slim host-path-free public results document
-  committed next to `REPORT.md`; `check_report.py` verifies that both agree
-  with each other and with the tested git revision.
+  (format `kimodo-parity-results-public-v2`) next to `REPORT.md`; it records
+  the tested commit, working-tree state, dirty-file list and the source-tree
+  fingerprint.  `check_report.py` verifies that both files agree with each
+  other and with the current non-evidence tree.
 * `tests/parity/out/commands.log` -- exact build/run command lines.
 * `tests/parity/out/reference/`, `out/work/`, `out/pipeline/`
   -- generated reference data and scratch outputs (safe to delete; regenerated).
@@ -291,8 +298,13 @@ changes.
   explicitly partial run on a checkout without GGML).
 * `g++` (or the compiler used for the CLI) also compiles the two small C++
   probes against the built `kimodo_constraint` library.
-* `git` is used to record the tested revision and the working-tree state in
-  the report; run from a clean working tree for release evidence.
+* `git` is used to record the tested revision, working-tree state and the
+  source-tree fingerprint in the report.  Evidence may be generated on a clean
+  or dirty working tree; the fingerprint binds it to the exact non-evidence tree
+  it tested, so any later edit to a source, generator, test, input or
+  documentation file makes `check_report.py` fail as stale until the parity
+  harness is re-run.  The tested commit may be HEAD or an ancestor followed only
+  by commits that touch the two evidence files.
 * No sibling checkout of the upstream Python repository is required: the
   upstream sources used for provenance and formula checks are pinned under
   `fixtures/upstream/` with sha256 values in `fixtures/upstream/MANIFEST.json`.
@@ -305,11 +317,17 @@ the `crop_move` probe result + T5 verification + one row per T5 CLI case and
 per error path + one result per section 4/5/6) and **individual assertions**
 (the atomic comparisons inside those results, defined in `compare.py`
 `compute_individual_assertions`). `python3 tests/parity/check_report.py`
-verifies that the committed report records a clean working tree at a revision
-that is `HEAD` or an ancestor of `HEAD` followed only by commits touching
-`REPORT.md`/`results.json`, that the overall result is PASS with zero failed
-and zero skipped checks, and that the CLI and reference-manifest sha256 values
-in `REPORT.md` and `results.json` agree.
+verifies that `REPORT.md` and `results.json` agree with each other and with the
+repository: the tested commit exists and is `HEAD` or an ancestor of `HEAD`
+followed only by commits touching `REPORT.md`/`results.json`; the recorded
+working-tree state, non-evidence dirty-file list and tracked-diff hash still
+match git; the recorded source-tree fingerprint (SHA-256 over the sorted
+path/content digest of every tracked or untracked non-ignored file except the
+two evidence files, with submodules represented by their checked-out commit)
+matches a fresh computation on the current tree; the overall result is PASS
+with zero failed and zero skipped checks; and the CLI and reference-manifest
+sha256 values agree.  A dirty working tree is valid evidence when its
+fingerprint matches; any subsequent non-evidence edit makes the gate fail.
 
 ## Adding a case
 

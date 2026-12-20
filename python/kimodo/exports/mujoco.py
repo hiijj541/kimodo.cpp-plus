@@ -10,7 +10,7 @@ import numpy as np
 import torch
 from scipy.spatial.transform import Rotation
 
-from kimodo.assets import skeleton_asset_path
+from kimodo.assets import skeleton_asset_path, verify_skeleton_asset
 from kimodo.geometry import (
     axis_angle_to_matrix,
     matrix_to_axis_angle,
@@ -80,7 +80,10 @@ class MujocoQposConverter:
         self.kimodo_to_mujoco_matrix = self.mujoco_to_kimodo_matrix.T  # Inverse transformation: kimodo_to_mujoco
 
         # Parse XML once and extract joint information
-        tree = ET.parse(self.xml_path)
+        verified_xml_path = verify_skeleton_asset(
+            self.xml_path, expected_key="g1skel34/xml/g1.xml"
+        )
+        tree = ET.parse(verified_xml_path)
         root = tree.getroot()
 
         xml_classes = [x for x in tree.findall(".//default") if "class" in x.attrib]

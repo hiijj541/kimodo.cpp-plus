@@ -1,4 +1,5 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
+// SPDX-FileCopyrightText: Portions derived from NVIDIA Kimodo, Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Conditioning implementation. See conditioning.hpp for the contract and
@@ -11,8 +12,10 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <expected>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -22,6 +25,7 @@
 #include <vector>
 
 #include "constraints_json.hpp"
+#include "finite_check.hpp"
 #include "math3d.hpp"
 #include "skeleton_data.hpp"
 
@@ -53,6 +57,7 @@ constexpr std::size_t kMaxWriteWidth = 9;
 struct write_row {
     std::int64_t frame = 0;
     std::int64_t joint = 0; // always 0 for per-frame features
+    std::size_t constraint_index = 0;
     std::array<float, kMaxWriteWidth> value{};
     std::uint8_t width = 0;
 };
@@ -62,12 +67,13 @@ struct write_list {
 };
 
 void append_frame_rows(write_list& list, std::span<const std::int64_t> frames, std::span<const float> values,
-                       std::size_t width) {
+                       std::size_t width, std::size_t constraint_index) {
     list.rows.reserve(list.rows.size() + frames.size());
     for (std::size_t row = 0; row < frames.size(); ++row) {
         write_row entry;
         entry.frame = frames[row];
         entry.joint = 0;
+        entry.constraint_index = constraint_index;
         entry.width = static_cast<std::uint8_t>(width);
         for (std::size_t component = 0; component < width; ++component) {
             entry.value[component] = values[row * width + component];
@@ -77,13 +83,15 @@ void append_frame_rows(write_list& list, std::span<const std::int64_t> frames, s
 }
 
 void append_joint_rows(write_list& list, std::span<const std::int64_t> frames,
-                       std::span<const std::int64_t> joints, std::span<const float> values, std::size_t width) {
+                       std::span<const std::int64_t> joints, std::span<const float> values, std::size_t width,
+                       std::size_t constraint_index) {
     list.rows.reserve(list.rows.size() + frames.size() * joints.size());
     for (std::size_t frame_index = 0; frame_index < frames.size(); ++frame_index) {
         for (std::size_t joint_index = 0; joint_index < joints.size(); ++joint_index) {
             write_row entry;
             entry.frame = frames[frame_index];
             entry.joint = joints[joint_index];
+            entry.constraint_index = constraint_index;
             entry.width = static_cast<std::uint8_t>(width);
             const std::size_t source = (frame_index * joints.size() + joint_index) * width;
             for (std::size_t component = 0; component < width; ++component) {
@@ -103,6 +111,7 @@ void append_joint_rows(write_list& list, std::span<const std::int64_t> frames,
 struct gathered_rows {
     std::vector<std::int64_t> frames;
     std::vector<std::int64_t> joints;
+    std::vector<std::size_t> source_constraints;
     std::vector<float> values;
     std::size_t width = 0;
     std::size_t count() const noexcept { return frames.size(); }
@@ -141,11 +150,148 @@ struct gathered_rows {
         const write_row& winner = list.rows[order[end]];
         result.frames.push_back(winner.frame);
         result.joints.push_back(winner.joint);
+        result.source_constraints.push_back(winner.constraint_index);
         result.values.insert(result.values.end(), winner.value.begin(),
                              winner.value.begin() + static_cast<std::ptrdiff_t>(width));
         begin = end + 1;
     }
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// Overlapping-target diagnostics.
+//
+// The conditioning writer keeps the last JSON entry for duplicate feature
+// cells (upstream gather semantics).  When two constraints write different
+// values to the same cells, Python post-processing instead applies its
+// deterministic priority end-effector < root2d < fullbody, so the two paths
+// can disagree.  Detect those conflicts from the same write rows used for
+// conditioning without changing any written value.
+// ---------------------------------------------------------------------------
+[[nodiscard]] bool row_values_differ(const write_row& left, const write_row& right) {
+    const std::size_t width = std::min(left.width, right.width);
+    for (std::size_t component = 0; component < width; ++component) {
+        if (left.value[component] != right.value[component]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] std::string constraint_label(const std::span<const constraint_set> constraints,
+                                           std::size_t index) {
+    std::string label = "constraint[" + std::to_string(index) + "]";
+    if (index < constraints.size()) {
+        label += " (" + std::string(constraint_type_name(constraints[index].type)) + ")";
+    }
+    return label;
+}
+
+[[nodiscard]] std::string build_overlap_message(const constraint_warning& warning,
+                                                const std::span<const constraint_set> constraints) {
+    std::string message = "overlapping constraint targets: ";
+    for (std::size_t position = 0; position < warning.constraint_indices.size(); ++position) {
+        if (position != 0) {
+            message += (position + 1 == warning.constraint_indices.size()) ? " and " : ", ";
+        }
+        message += constraint_label(constraints, warning.constraint_indices[position]);
+    }
+    message += " write conflicting " + warning.feature + " values (field '" + warning.field + "') at frame " +
+               std::to_string(warning.frame);
+    if (!warning.joints.empty()) {
+        message += " (joints [";
+        for (std::size_t position = 0; position < warning.joints.size(); ++position) {
+            if (position != 0) {
+                message += ", ";
+            }
+            message += std::to_string(warning.joints[position]);
+        }
+        message += "])";
+    }
+    message += "; C++ conditioning keeps the last JSON entry " +
+               constraint_label(constraints, warning.winning_constraint) +
+               ", while Python post-processing applies deterministic priority "
+               "end-effector < root2d < fullbody";
+    return message;
+}
+
+void collect_overlap_warnings(const write_list& list, std::string_view feature, std::string_view field,
+                              bool joint_feature, std::span<const constraint_set> constraints,
+                              std::vector<constraint_warning>& warnings) {
+    if (list.rows.size() < 2) {
+        return;
+    }
+    std::vector<std::size_t> order(list.rows.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&list](std::size_t first, std::size_t second) {
+        const write_row& a = list.rows[first];
+        const write_row& b = list.rows[second];
+        if (a.frame != b.frame) {
+            return a.frame < b.frame;
+        }
+        return a.joint < b.joint;
+    });
+
+    std::map<std::pair<std::int64_t, std::size_t>, constraint_warning> groups;
+    for (std::size_t begin = 0; begin < order.size();) {
+        std::size_t end = begin;
+        const write_row& first_row = list.rows[order[begin]];
+        while (end + 1 < order.size()) {
+            const write_row& next_row = list.rows[order[end + 1]];
+            if (next_row.frame != first_row.frame || next_row.joint != first_row.joint) {
+                break;
+            }
+            ++end;
+        }
+        if (end > begin) {
+            const write_row& winner = list.rows[order[end]];
+            std::vector<std::size_t> participants;
+            for (std::size_t position = begin; position <= end; ++position) {
+                const write_row& row = list.rows[order[position]];
+                if (row_values_differ(row, winner)) {
+                    participants.push_back(row.constraint_index);
+                }
+            }
+            if (!participants.empty()) {
+                participants.push_back(winner.constraint_index);
+                std::sort(participants.begin(), participants.end());
+                participants.erase(std::unique(participants.begin(), participants.end()), participants.end());
+                if (participants.size() >= 2) {
+                    const auto key = std::make_pair(winner.frame, winner.constraint_index);
+                    auto [entry, inserted] = groups.emplace(key, constraint_warning{});
+                    constraint_warning& warning = entry->second;
+                    if (inserted) {
+                        warning.code = "overlapping_constraint_targets";
+                        warning.feature = std::string(feature);
+                        warning.field = std::string(field);
+                        warning.frame = winner.frame;
+                        warning.winning_constraint = winner.constraint_index;
+                        warning.constraint_indices = participants;
+                    } else {
+                        warning.constraint_indices.insert(warning.constraint_indices.end(),
+                                                          participants.begin(), participants.end());
+                        std::sort(warning.constraint_indices.begin(), warning.constraint_indices.end());
+                        warning.constraint_indices.erase(
+                            std::unique(warning.constraint_indices.begin(), warning.constraint_indices.end()),
+                            warning.constraint_indices.end());
+                    }
+                    if (joint_feature) {
+                        warning.joints.push_back(winner.joint);
+                    }
+                }
+            }
+        }
+        begin = end + 1;
+    }
+    for (auto& [key, warning] : groups) {
+        (void)key;
+        if (joint_feature) {
+            std::sort(warning.joints.begin(), warning.joints.end());
+            warning.joints.erase(std::unique(warning.joints.begin(), warning.joints.end()), warning.joints.end());
+        }
+        warning.message = build_overlap_message(warning, constraints);
+        warnings.push_back(std::move(warning));
+    }
 }
 
 } // namespace
@@ -289,7 +435,13 @@ std::expected<void, std::string> normalize_observed(std::span<float> data, std::
     for (std::size_t row = 0; row < rows; ++row) {
         float* values = data.data() + row * motion_dim;
         for (std::size_t dimension = 0; dimension < motion_dim; ++dimension) {
-            values[dimension] = (values[dimension] - mean[dimension]) / std_eps[dimension];
+            const float normalized = (values[dimension] - mean[dimension]) / std_eps[dimension];
+            if (!std::isfinite(normalized)) {
+                return std::unexpected("normalize_observed: row " + std::to_string(row) + " dimension " +
+                                       std::to_string(dimension) +
+                                       " is not finite after normalization (float32 overflow)");
+            }
+            values[dimension] = normalized;
         }
     }
     return {};
@@ -383,12 +535,25 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
             if (constraint.resolved_smooth_root_2d.size() != k * 2) {
                 return std::unexpected(constraint_label + "resolved smooth root has the wrong size");
             }
-            append_frame_rows(smooth_root_writes, constraint.frame_indices, constraint.resolved_smooth_root_2d, 2);
+            if (auto finite = finite_check::validate_span(constraint.resolved_smooth_root_2d,
+                                                          "resolved_smooth_root_2d", constraint_label, 2);
+                !finite) {
+                return std::unexpected(finite.error());
+            }
+            append_frame_rows(smooth_root_writes, constraint.frame_indices, constraint.resolved_smooth_root_2d, 2,
+                              constraint_index);
             if (constraint.has_heading) {
                 if (constraint.heading_cos_sin.size() != k * 2) {
                     return std::unexpected(constraint_label + "resolved heading has the wrong size");
                 }
-                append_frame_rows(heading_writes, constraint.frame_indices, constraint.heading_cos_sin, 2);
+                if (auto finite =
+                        finite_check::validate_span(constraint.heading_cos_sin, "heading_cos_sin",
+                                                    constraint_label, 2);
+                    !finite) {
+                    return std::unexpected(finite.error());
+                }
+                append_frame_rows(heading_writes, constraint.frame_indices, constraint.heading_cos_sin, 2,
+                                  constraint_index);
             }
             continue;
         }
@@ -401,9 +566,41 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
             !constraint.has_heading || constraint.heading_cos_sin.size() != k * 2) {
             return std::unexpected(constraint_label + "resolved constraint state has the wrong size");
         }
-        append_frame_rows(smooth_root_writes, constraint.frame_indices, constraint.resolved_smooth_root_2d, 2);
-        append_frame_rows(root_y_writes, constraint.frame_indices, constraint.root_y_pos, 1);
-        append_frame_rows(heading_writes, constraint.frame_indices, constraint.heading_cos_sin, 2);
+        // Never write NaN/Inf observations with mask=1: validate every resolved
+        // numeric payload before it enters conditioning (public constraint_set
+        // fields can be mutated or built directly).
+        if (auto finite = finite_check::validate_span(constraint.resolved_smooth_root_2d,
+                                                      "resolved_smooth_root_2d", constraint_label, 2);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+        if (auto finite =
+                finite_check::validate_span(constraint.root_y_pos, "root_y_pos", constraint_label, 1);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+        if (auto finite =
+                finite_check::validate_span(constraint.heading_cos_sin, "heading_cos_sin", constraint_label, 2);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+        if (auto finite = finite_check::validate_span(constraint.global_joints_positions,
+                                                      "global_joints_positions", constraint_label,
+                                                      joint_count * kAxes, kAxes);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+        if (auto finite = finite_check::validate_span(constraint.global_joints_rots,
+                                                      "global_joints_rots", constraint_label,
+                                                      joint_count * kRotationElements, kRotationElements);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+        append_frame_rows(smooth_root_writes, constraint.frame_indices, constraint.resolved_smooth_root_2d, 2,
+                          constraint_index);
+        append_frame_rows(root_y_writes, constraint.frame_indices, constraint.root_y_pos, 1, constraint_index);
+        append_frame_rows(heading_writes, constraint.frame_indices, constraint.heading_cos_sin, 2,
+                          constraint_index);
 
         if (constraint.type == constraint_type::fullbody) {
             // update_constraints: positions.reshape(-1, 3) with
@@ -411,7 +608,7 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
             std::vector<std::int64_t> all_joints(joint_count);
             std::iota(all_joints.begin(), all_joints.end(), std::int64_t{0});
             append_joint_rows(position_writes, constraint.frame_indices, all_joints,
-                              constraint.global_joints_positions, kAxes);
+                              constraint.global_joints_positions, kAxes, constraint_index);
         } else {
             // EE: only the expanded position chain / rotation chain heads.
             // Defensive validation of the public index lists: a hand-built or
@@ -445,7 +642,8 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
                                                   static_cast<std::ptrdiff_t>(source + kAxes));
                 }
             }
-            append_joint_rows(position_writes, constraint.frame_indices, pos_indices, selected_positions, kAxes);
+            append_joint_rows(position_writes, constraint.frame_indices, pos_indices, selected_positions, kAxes,
+                              constraint_index);
 
             std::vector<float> selected_rotations;
             selected_rotations.reserve(k * rot_indices.size() * kRotationElements);
@@ -461,9 +659,23 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
                 }
             }
             append_joint_rows(rotation_writes, constraint.frame_indices, rot_indices, selected_rotations,
-                              kRotationElements);
+                              kRotationElements, constraint_index);
         }
     }
+
+    // Detect overlapping constraints whose targets disagree for the same
+    // feature cells.  The written tensors are unchanged (upstream last-wins);
+    // warnings report the split from Python post-processing precedence.
+    collect_overlap_warnings(smooth_root_writes, "smooth_root_pos", "smooth_root_2d", false, constraints,
+                             result.warnings);
+    collect_overlap_warnings(root_y_writes, "smooth_root_pos", "root_y_pos", false, constraints,
+                             result.warnings);
+    collect_overlap_warnings(heading_writes, "global_root_heading", "global_root_heading", false, constraints,
+                             result.warnings);
+    collect_overlap_warnings(position_writes, "local_joints_positions", "global_joints_positions", true,
+                             constraints, result.warnings);
+    collect_overlap_warnings(rotation_writes, "global_rot_data", "global_joints_rots", true, constraints,
+                             result.warnings);
 
     // ------------------------------------------------------------------
     // Write helpers (upstream ConditionWriters.write_frames / write_joints).
@@ -543,9 +755,32 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
             // local_reference = observed[frame, smooth_root_pos].clone(); y = 0
             const float reference_x = result.observed[base + smooth_begin + 0];
             const float reference_z = result.observed[base + smooth_begin + 2];
-            local_positions.values[row * kAxes + 0] = gathered->values[row * kAxes + 0] - reference_x;
-            local_positions.values[row * kAxes + 1] = gathered->values[row * kAxes + 1];
-            local_positions.values[row * kAxes + 2] = gathered->values[row * kAxes + 2] - reference_z;
+            const std::array<float, kAxes> local_values{
+                gathered->values[row * kAxes + 0] - reference_x,
+                gathered->values[row * kAxes + 1],
+                gathered->values[row * kAxes + 2] - reference_z,
+            };
+            for (std::size_t component = 0; component < kAxes; ++component) {
+                if (std::isfinite(local_values[component])) {
+                    continue;
+                }
+                const std::size_t source =
+                    row < gathered->source_constraints.size() ? gathered->source_constraints[row] : 0;
+                const std::string row_label =
+                    "constraint[" + std::to_string(source) + "] (" +
+                    (source < constraints.size()
+                         ? std::string(constraint_type_name(constraints[source].type))
+                         : std::string("unknown")) +
+                    "): ";
+                return std::unexpected(row_label + "field 'local_joints_positions' frame " +
+                                       std::to_string(gathered->frames[row]) + " joint " +
+                                       std::to_string(gathered->joints[row]) + " component " +
+                                       std::to_string(component) +
+                                       " is not finite (local position subtraction overflowed float32)");
+            }
+            for (std::size_t component = 0; component < kAxes; ++component) {
+                local_positions.values[row * kAxes + component] = local_values[component];
+            }
         }
         write_joint_block(layout.local_joints_positions_begin, kAxes, local_positions);
     }
@@ -562,6 +797,12 @@ create_conditions(const skeleton_data& skeleton, std::span<const constraint_set>
         if (!normalized) {
             return std::unexpected(normalized.error());
         }
+    }
+    // Surface overlapping-target diagnostics (and keep them on the result for
+    // programmatic callers).  This is a warning only: observed/mask remain
+    // byte-identical to upstream last-wins conditioning.
+    for (const constraint_warning& warning : result.warnings) {
+        std::fprintf(stderr, "kimodo: warning: %s\n", warning.message.c_str());
     }
     return result;
 }
@@ -596,6 +837,7 @@ create_conditions_batched_shared(const skeleton_data& skeleton, std::span<const 
     batch.frames = single->frames;
     batch.motion_dim = single->motion_dim;
     batch.normalized = single->normalized;
+    batch.warnings = single->warnings;
     const std::size_t sample_size = single->observed.size();
     const std::optional<std::size_t> total_values = checked_multiply(sample_size, lengths.size());
     if (!total_values) {

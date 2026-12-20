@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Golden/metadata tests for src/constraint/skeleton_data.{hpp,cpp} and the

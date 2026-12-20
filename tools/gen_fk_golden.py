@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """Generate golden reference data for the C++ constraint module tests.
 
-Everything here is produced by the *unmodified upstream reference
-implementation* (read-only upstream-src/kimodo) running on CPU with f32
-tensors, exactly like the real inference pipeline:
+Everything here is produced by the upstream reference implementation
+semantics (the tracked vendored copy under python/kimodo, which carries only
+documented security-only I/O hardening and is numerically identical to the
+unmodified upstream snapshot) running on CPU with f32 tensors, exactly like
+the real inference pipeline:
 
   * deterministic local axis-angle rotations + root positions per skeleton;
   * upstream FK outputs (global rotations, posed joints, root-relative joints);
@@ -326,7 +328,7 @@ def main(argv=None) -> int:
             "upstream_files": {},
             "assets_substitutions": build_info["substitutions"],
             "torch_version": torch.__version__,
-            "reference": "unmodified upstream kimodo python (CPU f32), see REPO/python or upstream-src/kimodo copy",
+            "reference": "vendored upstream kimodo python (CPU f32, security-only I/O hardening; numerically identical to the unmodified upstream snapshot), see python/kimodo",
         }
         for relative in PACKAGE_FILES_FOR_PROVENANCE:
             path = upstream_root / relative

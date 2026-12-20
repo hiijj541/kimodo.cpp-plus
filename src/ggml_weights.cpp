@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -23,18 +25,6 @@
 
 namespace kimodo::detail {
 namespace {
-
-void configure_vulkan_f32_parity() noexcept {
-#if defined(__unix__)
-    // Kimodo's reference model is F32.  Current Vulkan cooperative-matrix
-    // paths convert F32 inputs to FP16 on this GPU, which breaks parity.
-    // Keep callers free to supply their own stricter environment, but make
-    // the correct reference-first path the default.
-    setenv("GGML_VK_DISABLE_COOPMAT", "1", 0);
-    setenv("GGML_VK_DISABLE_COOPMAT2", "1", 0);
-    setenv("GGML_VK_DISABLE_F16", "1", 0);
-#endif
-}
 
 // GGML's CPU backend defaults to four threads.  That is a sensible library
 // default, but makes a full diffusion sample use only a small fraction of a
@@ -59,6 +49,27 @@ int cpu_thread_count() noexcept {
 
 } // namespace
 
+void configure_backend_environment() noexcept {
+#if defined(KIMODO_HAVE_GGML_VULKAN) && defined(__unix__)
+    // GGML's Vulkan backend snapshots these variables into its shared device
+    // and shader pipeline state when the device is first created
+    // (ggml_vk_get_device -> ggml_vk_load_shaders), not per backend handle.
+    // Configure the process once, outside inference, before model::load can
+    // construct a text or motion backend.  Once configured every handle sees
+    // the same kernel selection regardless of load order.  The environment
+    // read/write all happens inside call_once so concurrent calls to this
+    // function never execute getenv while another thread runs setenv.
+    static std::once_flag configured;
+    std::call_once(configured, [] {
+        const char *choice = std::getenv("KIMODO_BACKEND");
+        if (choice && std::string_view(choice) == "cpu") return;
+        (void)apply_backend_environment_defaults(
+            [](const char *name) { return std::getenv(name); },
+            [](const char *name, const char *value) { (void)setenv(name, value, 0); });
+    });
+#endif
+}
+
 std::expected<std::unique_ptr<ggml_motion_weights>, std::string> ggml_motion_weights::load(std::string_view path) {
     const auto load_started = std::chrono::steady_clock::now();
     auto checked = read_gguf_header(path);
@@ -82,7 +93,6 @@ std::expected<std::unique_ptr<ggml_motion_weights>, std::string> ggml_motion_wei
         return value && std::string_view(value) == "cpu";
     }();
     if (!force_cpu) {
-        configure_vulkan_f32_parity();
         if (ggml_backend_vk_get_device_count() > 0) result->backend_ = ggml_backend_vk_init(0);
     }
 #endif

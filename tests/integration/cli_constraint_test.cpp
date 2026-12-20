@@ -11,7 +11,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,6 +26,77 @@
 
 namespace {
 std::string quote(const std::filesystem::path &path) { return "\"" + path.string() + "\""; }
+
+// Minimal SHA-256 so the test independently verifies the hashes recorded in
+// condition meta.json against the exact bytes on disk.
+struct sha256_state {
+    std::uint32_t h[8];
+    std::uint64_t length = 0;
+    unsigned char block[64];
+    std::size_t used = 0;
+};
+constexpr std::uint32_t sha256_k[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+std::uint32_t rotr32(std::uint32_t value, unsigned bits) {
+    return (value >> bits) | (value << (32u - bits));
+}
+std::string sha256_hex(const std::vector<unsigned char> &bytes) {
+    sha256_state state{};
+    state.h[0] = 0x6a09e667u; state.h[1] = 0xbb67ae85u;
+    state.h[2] = 0x3c6ef372u; state.h[3] = 0xa54ff53au;
+    state.h[4] = 0x510e527fu; state.h[5] = 0x9b05688cu;
+    state.h[6] = 0x1f83d9abu; state.h[7] = 0x5be0cd19u;
+    const auto compress = [&](const unsigned char *block) {
+        std::uint32_t w[64];
+        for (unsigned i = 0; i < 16; ++i)
+            w[i] = (std::uint32_t(block[i * 4]) << 24) |
+                   (std::uint32_t(block[i * 4 + 1]) << 16) |
+                   (std::uint32_t(block[i * 4 + 2]) << 8) | std::uint32_t(block[i * 4 + 3]);
+        for (unsigned i = 16; i < 64; ++i) {
+            const std::uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const std::uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        std::uint32_t a = state.h[0], b = state.h[1], c = state.h[2], d = state.h[3];
+        std::uint32_t e = state.h[4], f = state.h[5], g = state.h[6], h = state.h[7];
+        for (unsigned i = 0; i < 64; ++i) {
+            const std::uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+            const std::uint32_t choose = (e & f) ^ (~e & g);
+            const std::uint32_t temp1 = h + s1 + choose + sha256_k[i] + w[i];
+            const std::uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+            const std::uint32_t majority = (a & b) ^ (a & c) ^ (b & c);
+            const std::uint32_t temp2 = s0 + majority;
+            h = g; g = f; f = e; e = d + temp1; d = c; c = b; b = a; a = temp1 + temp2;
+        }
+        state.h[0] += a; state.h[1] += b; state.h[2] += c; state.h[3] += d;
+        state.h[4] += e; state.h[5] += f; state.h[6] += g; state.h[7] += h;
+    };
+    for (const unsigned char byte : bytes) {
+        state.block[state.used++] = byte;
+        if (state.used == 64) { compress(state.block); state.length += 512; state.used = 0; }
+    }
+    const std::uint64_t bits = state.length + state.used * 8;
+    state.block[state.used++] = 0x80;
+    if (state.used > 56) {
+        while (state.used < 64) state.block[state.used++] = 0;
+        compress(state.block);
+        state.used = 0;
+    }
+    while (state.used < 56) state.block[state.used++] = 0;
+    for (int i = 7; i >= 0; --i)
+        state.block[state.used++] = static_cast<unsigned char>((bits >> (i * 8)) & 0xffu);
+    compress(state.block);
+    char buffer[65];
+    for (unsigned i = 0; i < 8; ++i) std::snprintf(buffer + i * 8, 9, "%08x", state.h[i]);
+    return std::string(buffer, 64);
+}
 std::vector<unsigned char> read_bytes(const std::filesystem::path &path) {
     std::ifstream input(path, std::ios::binary);
     assert(input);
@@ -114,6 +187,23 @@ int main(int argc, char **argv) {
     assert(meta["stats"]["body"]["mean"].size() == motion_dim - 5);
     assert(!meta["observed_sha256"].get<std::string>().empty());
     assert(!meta["mask_sha256"].get<std::string>().empty());
+    // P1-10: hashes in meta.json must match the exact bytes written, and the
+    // atomic writer must not leave temporary files behind.
+    assert(meta["observed_sha256"].get<std::string>() ==
+           sha256_hex(read_bytes(output_path / "observed.f32")));
+    assert(meta["mask_sha256"].get<std::string>() ==
+           sha256_hex(read_bytes(output_path / "mask.f32")));
+    {
+        std::size_t entries = 0;
+        for (const auto &entry : std::filesystem::directory_iterator(output_path)) {
+            assert(entry.is_regular_file());
+            const std::string name = entry.path().filename().string();
+            assert(name == "observed.f32" || name == "mask.f32" || name == "meta.json");
+            assert(name.size() < 4 || name.compare(name.size() - 4, 4, ".tmp") != 0);
+            ++entries;
+        }
+        assert(entries == 3);
+    }
 
     // P-17: a constraints path containing a backslash (the Windows path case)
     // must be JSON-escaped in meta.json; the raw path made the document

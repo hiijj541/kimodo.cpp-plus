@@ -5,10 +5,14 @@
 #include "cli_options.hpp"
 
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -144,11 +148,163 @@ void test_cfg_resolution() {
     assert(resolve_throws({"--cfg-type", "regular", "--text-cfg", "2",
                                       "--constraint-cfg", "2"}));
 }
+
+void test_early_option_validation() {
+    // P2: explicit --frames 0 is invalid, not "unset".
+    assert(parse_throws({"--frames", "0"}));
+    assert(parse_throws({"--frames", "10001"}));
+    assert(parse_throws({"--num-frames", "0"}));
+    assert(parse_throws({"--num-frames", "5,0"}));
+    assert(parse_throws({"--num-frames", "5,10001"}));
+    assert(parse_throws({"--num-samples", "0"}));
+    assert(parse_throws({"--num-samples", "257"}));
+    assert(parse_throws({"--steps", "0"}));
+    assert(parse_throws({"--steps", "1001"}));
+    assert(parse_throws({"--num-transition-frames", "61"}));
+    // Float options must be finite at parse time (before model loading).
+    assert(parse_throws({"--cfg-weight", "nan"}));
+    assert(parse_throws({"--cfg-weight", "inf"}));
+    assert(parse_throws({"--cfg-weight", "-inf"}));
+    assert(parse_throws({"--cfg-weight", "1e999"}));
+    assert(parse_throws({"--text-cfg", "nan"}));
+    assert(parse_throws({"--constraint-cfg", "inf"}));
+    assert(parse_throws({"--first-heading-angle", "nan"}));
+    // Repeated --cfg-weight must not silently merge into a 2-weight list.
+    assert(parse_throws({"--cfg-weight", "2", "--cfg-weight", "3"}));
+    assert(parse_throws({"--cfg-weight", "2,2", "--cfg-weight", "3,3"}));
+    assert(parse_throws({"--cfg-weight", "", "--cfg-weight", "2"}));
+
+    {
+        const auto parsed = parse_args({"--frames", "10000", "--steps", "1000",
+                                        "--num-samples", "256",
+                                        "--num-transition-frames", "60"});
+        assert(parsed.frames == 10000 && parsed.frames_given);
+        assert(parsed.steps == 1000 && parsed.num_samples == 256);
+        assert(parsed.transition_frames == 60);
+    }
+    {
+        const auto parsed = parse_args({"--num-transition-frames", "0"});
+        assert(parsed.transition_frames == 0 && !parsed.frames_given);
+    }
+    {
+        const auto parsed = parse_args({"--frames", "1"});
+        assert(parsed.frames == 1 && parsed.frames_given);
+    }
+    {
+        const auto parsed = parse_args({"--cfg-weight", "1.5,4"});
+        const resolved_cfg cfg = kimodo_cli::resolve_cfg(parsed);
+        assert(cfg.type == kimodo::cfg_type::separated && cfg.text == 1.5f &&
+               cfg.constraint == 4.f);
+    }
+}
+
+std::filesystem::path unique_test_directory(const char *prefix) {
+    std::random_device device;
+    const auto stamp = static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto base = std::filesystem::temp_directory_path();
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        const auto candidate =
+            base / (std::string(prefix) + "-" + std::to_string(stamp) + "-" +
+                    std::to_string(device()) + "-" + std::to_string(attempt));
+        std::error_code error;
+        if (std::filesystem::create_directories(candidate, error) && !error)
+            return candidate;
+    }
+    return {};
+}
+
+void write_small_file(const std::filesystem::path &path, const char *text) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    assert(output);
+    output << text;
+    assert(output);
+}
+
+void test_server_path_policy() {
+    const auto root = unique_test_directory("kimodo-cli-options-policy");
+    const auto outside = unique_test_directory("kimodo-cli-options-outside");
+    assert(!root.empty() && !outside.empty());
+    std::filesystem::create_directories(root / "sub");
+    std::filesystem::create_directories(outside / "nested");
+    write_small_file(root / "prompt.txt", "walk forward");
+    write_small_file(root / "not_dir.txt", "x");
+    write_small_file(outside / "prompt.txt", "escape");
+    {
+        std::ofstream large(root / "large-prompt.txt", std::ios::binary | std::ios::trunc);
+        assert(large);
+        std::vector<char> payload((1u << 20) + 1, 'a');
+        large.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+        assert(large);
+    }
+
+    std::error_code link_error;
+    std::filesystem::create_directory_symlink(outside, root / "escape_dir", link_error);
+    const bool symlink_dir_ok = !link_error;
+    link_error.clear();
+    std::filesystem::create_symlink(outside / "prompt.txt", root / "escape_prompt.txt",
+                                    link_error);
+    const bool symlink_file_ok = !link_error;
+
+    const kimodo_cli::server_path_policy policy(root);
+    const auto root_canonical = std::filesystem::weakly_canonical(root);
+    assert(policy.root() == root_canonical);
+
+    const auto throws_output = [&](const std::string &value) {
+        try {
+            (void)policy.resolve_output_directory(value);
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+    const auto throws_prompt = [&](const std::string &value) {
+        try {
+            (void)policy.resolve_prompt_file(value);
+            return false;
+        } catch (const std::runtime_error &) {
+            return true;
+        }
+    };
+
+    const auto saved_cwd = std::filesystem::current_path();
+    std::filesystem::current_path(root);
+    assert(policy.resolve_output_directory("relative_out") ==
+           std::filesystem::weakly_canonical(root / "relative_out"));
+    assert(policy.resolve_output_directory((root / "out" / "nested").string()) ==
+           std::filesystem::weakly_canonical(root / "out" / "nested"));
+    assert(policy.resolve_output_directory(root_canonical.string()) == root_canonical);
+    assert(throws_output((outside / "out").string()));
+    assert(throws_output("../" + outside.filename().string() + "/out"));
+    assert(throws_output("sub/../sub/out"));
+    assert(throws_output((root / "not_dir.txt").string()));
+    assert(throws_output((root / "not_dir.txt" / "child").string()));
+    assert(throws_output(""));
+    assert(throws_output(std::string("bad\0path", 8)));
+    if (symlink_dir_ok) assert(throws_output((root / "escape_dir" / "new").string()));
+
+    assert(policy.resolve_prompt_file("prompt.txt") ==
+           std::filesystem::weakly_canonical(root / "prompt.txt"));
+    assert(throws_prompt((outside / "prompt.txt").string()));
+    assert(throws_prompt("../" + outside.filename().string() + "/prompt.txt"));
+    assert(throws_prompt((root / "sub").string()));
+    assert(throws_prompt((root / "missing.txt").string()));
+    assert(throws_prompt((root / "large-prompt.txt").string()));
+    assert(throws_prompt(""));
+    if (symlink_file_ok)
+        assert(throws_prompt((root / "escape_prompt.txt").string()));
+    std::filesystem::current_path(saved_cwd);
+
+    std::filesystem::remove_all(root);
+    std::filesystem::remove_all(outside);
+}
 } // namespace
 
 int main() {
     test_strict_counts();
     test_cfg_resolution();
+    test_early_option_validation();
+    test_server_path_policy();
     std::printf("cli options tests passed\n");
     return 0;
 }

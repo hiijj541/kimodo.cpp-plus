@@ -1,4 +1,5 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
+// SPDX-FileCopyrightText: Portions derived from NVIDIA Kimodo, Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Constraints-JSON parsing and `from_dict` resolution for the Kimodo
@@ -212,7 +213,10 @@ validate_json_nesting(std::string_view json_text, std::size_t max_depth = kMaxJs
 //
 // Errors are std::unexpected strings of the form
 //   "constraint[<i>] (<type>): <what is wrong>"
-// or "constraints JSON <problem>" for document-level errors.
+// or "constraints JSON <problem>" for document-level errors. Numeric payloads
+// that are non-finite after conversion to f32 (for example JSON 1e39) are
+// rejected with the field and frame index; strict JSON NaN/Infinity tokens are
+// rejected by the parser as malformed JSON.
 // ---------------------------------------------------------------------------
 [[nodiscard]] std::expected<std::vector<constraint_set>, std::string>
 parse_constraints_json(std::string_view json_text);
@@ -231,6 +235,10 @@ parse_constraints_json(std::string_view json_text);
 // byte-for-byte upstream's:
 //   "Constraint joint count (N) does not match skeleton joint count (M). Only
 //    SOMA 30<->77 conversion is supported."
+//
+// Finiteness: all raw arrays, axis-angle/FK outputs and derived fields are
+// validated before they enter resolved state or conditioning, so an overflowing
+// payload returns a structured error instead of producing NaN/mask=1 values.
 [[nodiscard]] std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleton,
                                                                  constraint_set& constraint);
 

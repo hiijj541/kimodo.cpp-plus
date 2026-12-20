@@ -208,6 +208,14 @@ std::expected<std::unique_ptr<model>, std::string> model::load(std::string_view 
     state->info = std::move(*info);
     state->skeleton = detail::find_skeleton(state->motion.strings.at("kimodo.skeleton"));
 #ifdef KIMODO_HAVE_GGML
+    // One-time process setup outside inference: GGML's Vulkan backend snapshots
+    // its F32-parity switches into the shared device when the first backend is
+    // created (including the text encoder below).  Configuring here, before
+    // this handle can create a backend (and, on the first load, before any
+    // Kimodo backend exists), keeps kernel choice identical for every model
+    // handle and load order; later lazy weight loading and inference never
+    // touch the process environment.
+    detail::configure_backend_environment();
     if (!text_path.empty()) {
         auto text = detail::llm_text_encoder::load(text_path);
         if (!text) return std::unexpected(text.error());
@@ -307,9 +315,8 @@ std::expected<motion_data, std::string> model::generate_text_sequence(
         embeddings.push_back(*embedding);
     }
     const std::lock_guard inference_lock(impl_->inference_mutex);
-    // Initialize and warm the quantized text backend before the F32 motion
-    // backend applies its process-wide Vulkan parity flags. This preserves
-    // cooperative-matrix text kernels in persistent sequence workers.
+    // The one-time Vulkan parity environment was configured by model::load
+    // before any backend was created; lazy weight loading must not alter it.
     if (!impl_->weights) {
         auto loaded = detail::ggml_motion_weights::load(impl_->motion_path);
         if (!loaded) return std::unexpected(loaded.error());

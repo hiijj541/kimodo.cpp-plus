@@ -67,12 +67,19 @@ Every vendored `.py`/`.cpp`/`.h` file keeps its upstream header:
 ```
 
 For C++ files the same SPDX lines are the first content lines of the file
-comment. Rules: keep the header as the first content lines; new plus code is
-Apache-2.0 and new files derived from upstream keep the NVIDIA SPDX header plus
-a derivation note; do not remove/alter NOTICE/ATTRIBUTIONS content (LLM2Vec
-MIT; Unitree MuJoCo BSD-3-Clause for the G1 XML lineage — see
-`repo/assets/README.md`); model weights are **not** redistributed (NVIDIA model
-licences).
+comment. Rules: keep the header as the first content lines for every copied
+upstream file; new plus code is Apache-2.0 and carries
+`SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.` New files that
+port NVIDIA Kimodo code (the `src/constraint/` module) additionally carry
+`SPDX-FileCopyrightText: Portions derived from NVIDIA Kimodo, Copyright (c)
+2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.` so NVIDIA's
+upstream copyright and attribution are retained alongside the LocalAI authors
+copyright; the global derivation statement and vendored-file provenance remain
+in `NOTICE`, `ATTRIBUTIONS.md` and `docs/PARITY_VENDOR_LOG.md`; do not
+remove/alter NOTICE/ATTRIBUTIONS content (LLM2Vec MIT; Unitree MuJoCo
+BSD-3-Clause for the G1 XML lineage; ggml and sse2neon MIT — see
+`repo/assets/README.md` and `ATTRIBUTIONS.md`); model weights are **not**
+redistributed (NVIDIA model licences).
 
 ## 4. Vendored tree (final) and provenance manifest
 
@@ -80,7 +87,7 @@ licences).
 repo/python/
   kimodo/                  vendored upstream package subset (same module paths)
     __init__.py            INIT: light; imports no model code
-    assets.py              PATH
+    assets.py              PATH + asset-integrity SHA-256 manifest (§3.2/§3.11)
     constraints.py         COPY
     geometry.py            COPY
     sanitize.py            COPY
@@ -88,9 +95,10 @@ repo/python/
     meta.py                COPY
     postprocess.py         ADAPTED (scope merge fix §3.10; lazy MotionCorrection import)
     optional_deps.py       NEW helper (extension availability probe)
-    skeleton/              COPY (base, definitions, kinematics, transforms, registry, bvh)
-    motion_rep/            COPY (conditioning, feature_utils, feet, stats[+shim], smooth_root, reps/**)
-    exports/               COPY (bvh, motion_convert_lib, motion_formats, motion_io, mujoco, smplx)
+    safe_io.py             NEW helper (safe NPZ/NPY/PyTorch deserialization §3.11)
+    skeleton/              base/definitions adapted for verified safe loading (§3.11); others COPY
+    motion_rep/            COPY (conditioning, feature_utils, feet, stats[+shim,+safe npy], smooth_root, reps/**)
+    exports/               motion_io/motion_formats/motion_convert_lib/mujoco/smplx adapted §3.11; bvh COPY
     scripts/               COPY (motion_convert.py)
   MotionCorrection/        COPY of upstream MotionCorrection/ (pybind11 extension)
   kimodo_plus/             NEW bridge (not vendored): backend, motion, skeleton, generate, convert, models, errors
@@ -98,7 +106,7 @@ repo/python/
   README.md                provenance + how to run
   README_BRIDGE.md         bridge architecture & CLI contract
   SMOKE_TEST.md            numeric smoke-test evidence report
-  VENDOR_MANIFEST.sha256   88-entry SHA-256 manifest of the vendored state
+  VENDOR_MANIFEST.sha256   89-entry SHA-256 manifest of the vendored state
   tests/                   vendored-stack + bridge tests
 ```
 
@@ -123,20 +131,21 @@ semantics is `kimodo/constraints.py` SHA-256
 
 ## 5. Summary of every vendored change (merged from PARITY_VENDOR_LOG.md)
 
-### 5.1 `python/kimodo/` — 36 Python files (35 upstream + 1 new helper)
+### 5.1 `python/kimodo/` — 37 Python files (35 upstream + 2 new helpers)
 
 | Group / file | Upstream state | Change | Reason | Evidence |
 |---|---|---|---|---|
 | Core: `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | byte-identical upstream | COPY | — | SHA-256 vs upstream; python/tests/test_02–06 |
 | `postprocess.py` | upstream output-table merge | FIX | scoped, order-independent multi-constraint target merge: end-effector writes only its limb ancestor chain; deterministic priority `fullbody` > `root2d` > end-effector; root x/z from `root2d` and root y preserved from end-effector; single/empty runs bit-identical (PARITY_VENDOR_LOG §3.10) | python/tests/test_11_postprocess_constraints.py; test_09_postprocess.py; parity §4 pipeline |
-| `skeleton/`: `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted, others byte-identical upstream | PATH | strict asset helper in `base.py` (M-21) | SHA-256; test_05_skeleton.py |
+| `skeleton/`: `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` and `definitions.py` adapted, others byte-identical upstream | PATH + SECURITY | strict asset helper in `base.py` (M-21); SHA-256 verification + `torch.load(weights_only=True)`/safe `.npy` loading (§3.11) | SHA-256; test_05_skeleton.py; test_02_assets.py; test_12_security.py; PARITY_VENDOR_LOG §3.11 |
 | `motion_rep/`: `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `__init__.py`, `reps/**` | byte-identical upstream | COPY | — | SHA-256; test_06/07 |
-| `motion_rep/stats.py` | byte-identical + one line | SHIM | torch<2.3 fallback for `torch.compiler.is_compiling()` using `torch._dynamo.is_compiling()` on torch 2.2 (host torch 2.2; L-090) | test_04_misc.py Stats normalize/unnormalize + compile guard; PARITY_VENDOR_LOG §3.3 |
-| `exports/`: `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `bvh.py`, `mujoco.py`, `smplx.py`, `__init__.py` | byte-identical upstream | COPY | — | SHA-256; test_08_exports.py |
+| `motion_rep/stats.py` | byte-identical + small shims | SHIM + SECURITY | torch<2.3 fallback for `torch.compiler.is_compiling()` using `torch._dynamo.is_compiling()` on torch 2.2 (host torch 2.2; L-090); safe `mean.npy`/`std.npy` loading via `load_npy_array` (§3.11) | test_04_misc.py Stats normalize/unnormalize + compile guard; test_12_security.py; PARITY_VENDOR_LOG §3.3/§3.11 |
+| `exports/`: `motion_io.py`, `motion_formats.py`, `motion_convert_lib.py`, `bvh.py`, `mujoco.py`, `smplx.py`, `__init__.py` | `motion_io`, `motion_formats`, `motion_convert_lib`, `mujoco`, `smplx` adapted; `bvh.py`, `__init__.py` byte-identical upstream | SECURITY | pickle-free NPZ/NPY loading (`open_safe_npz`/`load_npy_array`), AMASS `mocap_frame_rate` safe read, G1 XML/`smplx22` asset SHA-256 verification (§3.11) | test_08_exports.py; test_12_security.py; PARITY_VENDOR_LOG §3.11 |
 | `scripts/motion_convert.py`, `scripts/__init__.py` | byte-identical upstream | COPY | — | test_08_exports/test_10_convert_cli |
-| `assets.py` | package-relative asset root | PATH | assets live in repo/assets or `$KIMODO_ASSETS_DIR` (shared with C++) | test_01_imports.py, test_02_assets.py; PARITY_VENDOR_LOG §3.2 |
+| `assets.py` | package-relative asset root | PATH + SECURITY | assets live in repo/assets or `$KIMODO_ASSETS_DIR` (shared with C++); pinned SHA-256 manifest + `verify_skeleton_asset` + traversal guard (`KIMODO_ALLOW_UNVERIFIED_ASSETS` opt-out; §3.11) | test_01_imports.py, test_02_assets.py, test_12_security.py; PARITY_VENDOR_LOG §3.2/§3.11 |
 | `__init__.py` | imports the heavy model stack | INIT | importable with only torch/numpy/einops/scipy | test_01_imports.py; PARITY_VENDOR_LOG §3.1 |
 | `optional_deps.py` | new file (no upstream counterpart) | NEW | runtime extension-availability probe used by the bridge | test_09_postprocess.py; PARITY_VENDOR_LOG §3.4 |
+| `safe_io.py` | new file (no upstream counterpart) | NEW | central safe deserialization helpers: header-scanning `open_safe_npz`, `allow_pickle=False` `.npy`, `torch.load(weights_only=True)`; explicit `KIMODO_ALLOW_UNSAFE_PICKLE` opt-in (default off) | test_12_security.py; PARITY_VENDOR_LOG §3.11 |
 
 ### 5.2 `python/MotionCorrection/` — 36 tracked files (34 upstream + 2 added; upstream layout preserved)
 
@@ -157,7 +166,7 @@ semantics is `kimodo/constraints.py` SHA-256
 | `python/pyproject.toml` | NEW (upstream pyproject not vendored) | name `kimodo-plus` 1.0.0; setuptools>=77 with `license-files = ["LICENSE", "NOTICE"]` (H-08); deps `numpy>=1.24,<2`, `scipy>=1.14`, `einops>=0.7`, `torch>=2.0`; optional `bvh`; scripts `kimodo-plus-generate`, `kimodo-plus-convert`, `kimodo_convert` |
 | `python/kimodo_plus/**` | NEW bridge (Apache-2.0, not vendored) | subprocess backend, orchestration, CLIs, model registry; contains no upstream math |
 | `python/LICENSE`, `python/NOTICE` | NEW copies of repository root license files | shipped by the wheel under `<dist-info>/licenses/` (H-08) |
-| `python/README.md`, `SMOKE_TEST.md`, `python/setup.py`, `VENDOR_MANIFEST.sha256` | NEW documentation/evidence | provenance, numeric evidence, 88-entry hash manifest |
+| `python/README.md`, `SMOKE_TEST.md`, `python/setup.py`, `VENDOR_MANIFEST.sha256` | NEW documentation/evidence | provenance, numeric evidence, 89-entry hash manifest |
 
 All other vendored files are byte-identical to upstream. The full per-file
 SHA-256 audit trail, repair evidence and build logs are in
@@ -177,6 +186,7 @@ SHA-256 audit trail, repair evidence and build logs are in
 | 8 | numpy<2 pin for torch 2.2 | declared in pyproject; documented in README/BUILD; verified in test env |
 | 9 | aarch64 MotionCorrection (sse2neon + flags) | implemented; builds, imports, upstream run_test.py passes; x86 path unchanged |
 | 10 | FIX `kimodo/postprocess.py` multi-constraint target merge | implemented; single/empty/non-conflicting output bit-identical, overlapping end-effector pairs keep both limbs, list order independent; evidence `test_11_postprocess_constraints.py`, PARITY_VENDOR_LOG §3.10 |
+| 11 | SECURITY P1-6: safe NPZ/NPY/`torch.load` deserialization + skeleton asset SHA-256 verification | implemented; default pickle-free (`allow_pickle=False`, `weights_only=True`) and pinned vendored assets; explicit `KIMODO_ALLOW_UNSAFE_PICKLE` / `KIMODO_ALLOW_UNVERIFIED_ASSETS` escape hatches default off; valid assets and numeric NPZ outputs unchanged; evidence `test_12_security.py`, PARITY_VENDOR_LOG §3.11 |
 
 ## 7. Vendoring procedure (repeatable)
 
@@ -195,16 +205,18 @@ SHA-256 audit trail, repair evidence and build logs are in
    - `python -m pytest python/tests -q` passes.
 6. Record the test output in [python/SMOKE_TEST.md](../python/SMOKE_TEST.md).
 7. Do not add undocumented local fixes to vendored files to make the bridge work;
-   adjust the bridge instead. The one approved correctness fix is recorded in §6
-   row 10 and PARITY_VENDOR_LOG §3.10; any further vendored fix needs the same
-   change-log row and parity evidence.
+   adjust the bridge instead. The approved correctness fix is recorded in §6
+   row 10 / PARITY_VENDOR_LOG §3.10 and the P1-6 security hardening in §6 row 11 /
+   PARITY_VENDOR_LOG §3.11; any further vendored fix needs the same change-log
+   row and parity evidence.
 
 ## 8. Review checklist (final)
 
 - [x] Every vendored file has the SPDX header intact (SHA-256 manifest checked).
 - [x] No vendored math or default values changed (diff review; the torch<2.3
-  guard is inert outside `torch.compile`, and the only behavioural fix is the
-  documented multi-constraint merge in §6 row 10).
+  guard is inert outside `torch.compile`, the only behavioural fix is the
+  documented multi-constraint merge in §6 row 10, and the §6 row 11 security
+  hardening only rejects unsafe/tampered inputs while preserving valid outputs).
 - [x] Every deviation has a change-log entry + test evidence.
 - [x] Provenance manifest complete and reproducible
   (`cd python && sha256sum -c VENDOR_MANIFEST.sha256`; regenerate with
@@ -219,7 +231,7 @@ SHA-256 audit trail, repair evidence and build logs are in
 
 ## 9. Full audit trail
 
-For the authoritative file-by-file audit (provenance table of all 84 vendored
+For the authoritative file-by-file audit (provenance table of all 89 manifest
 entries, the fetch-snapshot corruption repairs, the aarch64 SIMD port details,
 the MotionCorrection build recipe and the measured smoke-suite results) see
 [docs/PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md). It is intentionally kept as

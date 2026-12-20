@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -18,6 +19,46 @@ struct ggml_tensor;
 namespace kimodo::detail {
 
 struct motion_graph_cache;
+
+// Kimodo's reference motion model is F32.  Current GGML Vulkan
+// cooperative-matrix/F16 paths down-convert F32 inputs and break parity, so
+// these process-wide GGML switches are a policy requirement rather than
+// per-model state.  GGML reads them when the shared Vulkan device/pipelines are
+// created; the helpers are exposed separately from inference so callers and
+// tests can verify the policy without mutating the environment lazily.
+struct backend_environment_default {
+    const char *name;
+    const char *value;
+};
+
+inline constexpr std::array<backend_environment_default, 3>
+    vulkan_f32_parity_environment_defaults{{
+        {"GGML_VK_DISABLE_COOPMAT", "1"},
+        {"GGML_VK_DISABLE_COOPMAT2", "1"},
+        {"GGML_VK_DISABLE_F16", "1"},
+    }};
+
+// Applies the defaults whose names are absent (`lookup` returns null).  Caller
+// supplied values (including empty strings) are preserved, matching
+// setenv(name, value, 0).  Returns the number of defaults applied.
+template <class Lookup, class SetDefault>
+std::size_t apply_backend_environment_defaults(Lookup &&lookup,
+                                               SetDefault &&set_default) {
+    std::size_t applied = 0;
+    for (const auto &entry : vulkan_f32_parity_environment_defaults) {
+        if (lookup(entry.name) == nullptr) {
+            set_default(entry.name, entry.value);
+            ++applied;
+        }
+    }
+    return applied;
+}
+
+// Applies the F32-parity Vulkan defaults exactly once, before any GGML backend
+// is created.  It is thread-safe, idempotent and a no-op when Vulkan is not
+// compiled in or KIMODO_BACKEND=cpu.  Inference paths never mutate the
+// process environment.
+void configure_backend_environment() noexcept;
 
 // Owns a CPU-resident, F32 GGUF tensor set.  Loading is deliberately separate
 // from model-header validation so hostile files never reach a backend before

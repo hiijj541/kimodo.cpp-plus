@@ -6,8 +6,9 @@ motion-representation features: motion-representation encode/inverse, constraint
 conditioning, skeleton definitions + FK, SOMA 30↔77 expansion, foot-skate/constraint
 post-processing (`MotionCorrection` C++ extension), and all motion export formats. The
 copy stays verbatim apart from the minimal import/path adaptations, the documented
-`stats.py` torch 2.2 shim and the documented scoped multi-constraint merge fix in
-`kimodo/postprocess.py` (`../docs/PARITY_VENDOR_LOG.md` §3.10).
+`stats.py` torch 2.2 shim, the documented scoped multi-constraint merge fix in
+`kimodo/postprocess.py` (`../docs/PARITY_VENDOR_LOG.md` §3.10), and the documented
+safe-deserialization / asset-integrity hardening (`../docs/PARITY_VENDOR_LOG.md` §3.11).
 
 Every file keeps its upstream SPDX/Apache-2.0 header. The complete list of changes is in
 [`../docs/PARITY_VENDOR_LOG.md`](../docs/PARITY_VENDOR_LOG.md).
@@ -17,7 +18,8 @@ Every file keeps its upstream SPDX/Apache-2.0 header. The complete list of chang
 ```
 python/
 ├── kimodo/                  # vendored upstream package subset
-│   ├── assets.py            # asset path resolution (repo/assets or $KIMODO_ASSETS_DIR)
+│   ├── assets.py            # asset path resolution (repo/assets or $KIMODO_ASSETS_DIR) + SHA-256 manifest
+│   ├── safe_io.py           # pickle-free NPZ/NPY and torch.load(weights_only=True) helpers
 │   ├── constraints.py       # root2d / fullbody / EE constraint sets + JSON load/save
 │   ├── geometry.py          # axis-angle / quaternion / matrix / cont6d conversions
 │   ├── tools.py             # batching, JSON I/O, numpy<->torch, seeding
@@ -75,6 +77,28 @@ it also builds on aarch64 — verified on this host, upstream `run_test.py` pass
 inverse → export path works fully; `post_process_motion()` raises a clear `RuntimeError`
 when called (upstream behaviour). `kimodo.optional_deps.motion_correction_available()` can
 be used to branch.
+
+## Security notes (deserialization and asset integrity)
+
+The converter/bridge accept user-supplied motion files, so deserialization is
+strictly safe by default (`kimodo.safe_io`, audit P1-6):
+
+- `.npz` / `.npy` motion and stats inputs are opened with `allow_pickle=False`.
+  Object-dtype arrays are detected from the array headers and rejected with
+  `UnsafeDeserializationError` before any pickle can execute.
+- PyTorch `.p` skeleton assets are loaded with `torch.load(..., weights_only=True)`;
+  there is no unsafe fallback.
+- Skeleton files loaded by Python are checked against the pinned SHA-256 values in
+  `kimodo.assets.SKELETON_ASSET_SHA256`, including when `KIMODO_ASSETS_DIR` redirects
+  the asset root; tampered/replaced files raise `AssetIntegrityError`. Asset path
+  components containing `..` or absolute paths are rejected.
+
+Documented opt-outs (both **off** by default; keep them off for untrusted files):
+
+| Environment variable | Effect |
+|---|---|
+| `KIMODO_ALLOW_UNSAFE_PICKLE=1` | Allow reading trusted legacy `.npz`/`.npy` files that legitimately contain object arrays (emits a `UserWarning`; enables arbitrary code execution on malicious files). |
+| `KIMODO_ALLOW_UNVERIFIED_ASSETS=1` | Skip only the SHA-256 asset pinning for trusted custom skeleton asset trees. Safe deserializers (`weights_only=True`, `allow_pickle=False`) stay active. |
 
 ## Quick check
 

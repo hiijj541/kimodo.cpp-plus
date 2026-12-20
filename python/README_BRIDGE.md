@@ -84,6 +84,28 @@ The distinct distribution name keeps pip dependency resolution honest.
 Console scripts installed by the package: `kimodo-plus-generate`, `kimodo-plus-convert`
 (plus the vendored `kimodo_convert`).
 
+### 2.1 Safe deserialization and einops startup
+
+User-supplied motion files are deserialized safely by default (audit P1-6,
+`kimodo.safe_io`):
+
+- `.npz`/`.npy` inputs use `allow_pickle=False`; any object-dtype member is
+  rejected with `UnsafeDeserializationError` before pickle data can execute.
+  `KIMODO_ALLOW_UNSAFE_PICKLE=1` is an explicit, warning-emitting opt-in for
+  trusted legacy files containing object arrays (never use it for downloads).
+- `.p` skeleton assets use `torch.load(..., weights_only=True)` and are verified
+  against the pinned SHA-256 manifest in `kimodo.assets`, even when
+  `KIMODO_ASSETS_DIR` overrides the asset root. `KIMODO_ALLOW_UNVERIFIED_ASSETS=1`
+  disables only the hash check for trusted custom skeleton trees.
+
+`kimodo_plus` also installs a lazy stand-in for `einops._torch_specific` on
+torch 2.0–2.7 to avoid importing `torch._dynamo`/`torch.onnx` on the first
+eager einops operation (audit P1-16). It provides a behaviour-compatible,
+TorchScript-scriptable `apply_for_scriptable_torch`, so
+`einops.layers.torch.Rearrange`/`Reduce` keep working in the same process.
+Set `KIMODO_DISABLE_EINOPS_TORCH_STUB=1` to disable the stand-in and let the
+real einops module load normally.
+
 ---
 
 ## 3. Quick start
@@ -581,6 +603,11 @@ Current suite after the multi-constraint post-processing merge fix (2026-12-19, 
 aarch64 CPU host): `python -m pytest python/tests -q` -> **263 passed, 5 skipped**
 (84.57 s); the ten new cases live in `test_11_postprocess_constraints.py`.
 
+After the P1-6 deserialization/asset-integrity fix and P1-16 einops-stub fix
+(2026-12-20, same host): `python -m pytest python/tests -q` -> **279 passed,
+5 skipped** (123.61 s); the 16 new security/einops regressions live in
+`test_12_security.py`.
+
 Bridge tests (this task):
 
 | file | coverage |
@@ -588,6 +615,7 @@ Bridge tests (this task):
 | `python/tests/test_10_backend.py` | features/meta IO + validation, binary discovery (explicit/env/dir/PATH), `--help` capability probing (incl. the real T8 hybrid help), fake C++ binaries end-to-end (flag style, hybrid positional+flags incl. embedding/`-` sentinel and multi-sample, command template), legacy positional rejection, failure/no-output/missing-flag paths, MockBackend, request validation |
 | `python/tests/test_10_pipeline.py` | encode->inverse round-trip on real demo motions (unnormalized + normalized), stats loading, SOMA EE/fullbody post-processing, G1 post-processing, 30->77 expansion (incl. 4->6 foot contacts), NPZ reload equality, BVH parse-back, G1 CSV round-trip, AMASS round-trip, format/naming rules, MockBackend end-to-end |
 | `python/tests/test_11_postprocess_constraints.py` | multi-constraint post-processing merge: both hands and both feet targets preserved, order-swap equality, conflicting shared ancestor and same-side duplicate determinism, generic `end-effector` scope, root2d/end-effector and fullbody precedence, single-constraint and empty-list regressions (10 tests) |
+| `python/tests/test_12_security.py` | P1-6/P1-16 security regressions: malicious object-array NPZ/NPY rejected without payload execution; `torch.load(weights_only=True)` enforced; tampered skeleton `.p`/`.npy` and `KIMODO_ASSETS_DIR` substitution rejected via SHA-256; normal Kimodo/AMASS loading; `einops.layers.torch` Rearrange/Reduce eager+TorchScript without `torch._dynamo` when stubbed (16 tests) |
 | `python/tests/test_10_generate_cli.py` | upstream parameter surface/defaults (C1-C15), CFG resolution matrix, postprocess default rule, meta/input_folder handling, full CLI runs via `--features` (SOMA/G1/multi-prompt/multi-sample), dry-run, error paths |
 | `python/tests/test_10_convert_cli.py` | argparse surface identical to upstream `motion_convert`, delegation kwargs, NPZ->BVH->NPZ end-to-end, error return code |
 | `python/tests/test_10_models.py` | upstream model-name registry (versioned keys/aliases, display names, repo ids), skeleton inference, local GGUF artifact discovery (explicit/env/search dirs, scoring, error messages) |

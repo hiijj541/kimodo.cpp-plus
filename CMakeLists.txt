@@ -220,6 +220,10 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/converter_test.py")
     add_test(NAME kimodo-quantization-metrics-test
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/quantization_metrics_test.py")
+    # Vendored-file integrity manifest: keep python/VENDOR_MANIFEST.sha256 in
+    # sync with the vendored stack (no torch/numpy dependency).
+    add_test(NAME kimodo-gen-vendor-manifest-check
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_vendor_manifest.py" --check)
     # L-009: generated skeleton tables and FK golden data must stay in sync
     # with their generators.  The checks run only when the configured Python
     # interpreter can import the generator dependencies (torch and numpy).
@@ -289,6 +293,7 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       target_compile_definitions(kimodo-ggml-weights-test PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
       add_test(NAME kimodo-ggml-weights-test
         COMMAND kimodo-ggml-weights-test "${KIMODO_ROOT_PARITY_MODEL}")
+      set_tests_properties(kimodo-ggml-weights-test PROPERTIES SKIP_RETURN_CODE 77)
       add_executable(kimodo-denoiser-runtime-test tests/denoiser_runtime_test.cpp)
       target_sources(kimodo-denoiser-runtime-test PRIVATE src/gguf.cpp src/ggml_weights.cpp src/denoiser.cpp src/motion_rep.cpp src/diffusion.cpp)
       target_include_directories(kimodo-denoiser-runtime-test PRIVATE src)
@@ -300,6 +305,22 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
         COMMAND kimodo-denoiser-runtime-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_ROOT_PARITY_FIXTURE}" body)
       add_test(NAME kimodo-denoiser-runtime-full
         COMMAND kimodo-denoiser-runtime-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_ROOT_PARITY_FIXTURE}" full)
+      add_test(NAME kimodo-denoiser-runtime-cfg
+        COMMAND kimodo-denoiser-runtime-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_ROOT_PARITY_FIXTURE}" cfg)
+      add_test(NAME kimodo-denoiser-runtime-sample
+        COMMAND kimodo-denoiser-runtime-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_ROOT_PARITY_FIXTURE}" sample)
+      add_test(NAME kimodo-denoiser-runtime-cache
+        COMMAND kimodo-denoiser-runtime-test "${KIMODO_ROOT_PARITY_MODEL}" "${KIMODO_ROOT_PARITY_FIXTURE}" cache)
+      set_tests_properties(kimodo-denoiser-runtime-cache PROPERTIES SKIP_RETURN_CODE 77)
+      add_executable(kimodo-cache-invalidation-test tests/cache_invalidation_test.cpp)
+      target_sources(kimodo-cache-invalidation-test PRIVATE src/gguf.cpp src/ggml_weights.cpp src/denoiser.cpp src/motion_rep.cpp src/diffusion.cpp)
+      target_include_directories(kimodo-cache-invalidation-test PRIVATE src)
+      target_link_libraries(kimodo-cache-invalidation-test PRIVATE kimodo ggml ${KIMODO_VK_LIBS})
+      target_compile_definitions(kimodo-cache-invalidation-test PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
+      add_test(NAME kimodo-cache-invalidation-test
+        COMMAND kimodo-cache-invalidation-test "${KIMODO_ROOT_PARITY_MODEL}")
+      set_tests_properties(kimodo-cache-invalidation-test PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE)
       add_executable(kimodo-decode-test tests/decode_test.cpp)
       target_sources(kimodo-decode-test PRIVATE src/gguf.cpp src/ggml_weights.cpp src/motion_decode.cpp)
       target_include_directories(kimodo-decode-test PRIVATE src)
@@ -312,12 +333,15 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
       # but incomplete fixture directory still fails the tests.
       foreach(kimodo_fixture_test IN ITEMS kimodo-root-parity kimodo-body-parity
           kimodo-fixture-sampler-parity kimodo-denoiser-runtime-root
-          kimodo-denoiser-runtime-body kimodo-denoiser-runtime-full kimodo-decode-test)
+          kimodo-denoiser-runtime-body kimodo-denoiser-runtime-full
+          kimodo-denoiser-runtime-cfg kimodo-denoiser-runtime-sample
+          kimodo-decode-test)
         set_tests_properties(${kimodo_fixture_test} PROPERTIES SKIP_RETURN_CODE 77)
       endforeach()
       add_executable(kimodo-generate-smoke tests/generate_smoke.cpp)
       target_link_libraries(kimodo-generate-smoke PRIVATE kimodo)
       add_test(NAME kimodo-generate-smoke COMMAND kimodo-generate-smoke "${KIMODO_ROOT_PARITY_MODEL}")
+      set_tests_properties(kimodo-generate-smoke PROPERTIES SKIP_RETURN_CODE 77)
       add_executable(kimodo-sampler2-test tests/sampler2_test.cpp)
       target_sources(kimodo-sampler2-test PRIVATE src/gguf.cpp src/ggml_weights.cpp src/denoiser.cpp src/motion_rep.cpp src/diffusion.cpp)
       target_include_directories(kimodo-sampler2-test PRIVATE src)
@@ -376,9 +400,11 @@ if(KIMODO_ENABLE_FUZZERS)
   target_link_options(kimodo-gguf-fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
 endif()
 # ---------------------------------------------------------------------------
-# Installation (L-109): public headers, the kimodo libraries, CLI tools and a
-# CMake package export.  Third-party trees (ggml/, third_party/) and test
-# binaries are deliberately not installed.
+# Installation (L-109): public headers, the kimodo libraries, CLI tools, a
+# CMake package export and the project/third-party license notices.  Third-party
+# source trees (ggml/, third_party/) and test binaries are not installed; only
+# the standalone MIT license texts under third_party/*/LICENSE.MIT are copied
+# into share/licenses/kimodo for redistribution compliance.
 # ---------------------------------------------------------------------------
 install(TARGETS kimodo
   EXPORT kimodoTargets
@@ -410,3 +436,11 @@ install(FILES
   "${CMAKE_CURRENT_BINARY_DIR}/kimodoConfig.cmake"
   "${CMAKE_CURRENT_BINARY_DIR}/kimodoConfigVersion.cmake"
   DESTINATION lib/cmake/kimodo)
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+  "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE"
+  "${CMAKE_CURRENT_SOURCE_DIR}/ATTRIBUTIONS.md"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nlohmann/LICENSE.MIT"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ggml/LICENSE.MIT"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sse2neon/LICENSE.MIT"
+  DESTINATION share/licenses/kimodo)

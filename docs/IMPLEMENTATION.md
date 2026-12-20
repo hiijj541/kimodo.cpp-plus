@@ -119,6 +119,26 @@ identity and exact UTF-8 prompt.  Cached embeddings are only valid for that
 identity and are stored as F32.  A `--embedding-npz`/C-API embedding input is
 also supported for denoiser-only validation and batch production.
 
+## Backend environment and process state
+
+The reference motion model is F32.  GGML's Vulkan backend snapshots the
+feature switches `GGML_VK_DISABLE_COOPMAT`, `GGML_VK_DISABLE_COOPMAT2` and
+`GGML_VK_DISABLE_F16` into its process-global device and pipeline state when
+the first Vulkan backend is created; the cooperative-matrix/F16 paths
+down-convert F32 inputs and break parity.  `model::load` therefore applies
+these defaults once, before loading a text bundle or creating any motion
+backend, through a thread-safe once-only helper.  Caller-provided values are
+preserved, and `KIMODO_BACKEND=cpu` or a build without Vulkan leaves the
+environment untouched.  Lazy weight loading and inference never call `setenv`.
+
+GGML has no per-handle Vulkan feature selection, so every model handle in a
+process shares the resulting device configuration, including the text
+encoder.  Callers may pre-set stricter values before process start (they are
+preserved); relaxing the defaults to re-enable cooperative-matrix/F16 kernels
+requires bypassing this setup or using a separate process.  This replaces the
+former lazy-load environment mutation, which made kernel selection depend on
+handle load order and raced with concurrent `getenv` calls.
+
 ## Text encoder design
 
 `LLM2VecEncoder` is an adapter behind this interface:
@@ -197,6 +217,24 @@ checks, dimensions and all mask lengths as untrusted input at the C boundary.
 Use a deterministic local PRNG for the initial normal noise; reference tests
 consume a stored initial-noise tensor rather than relying on seed agreement.
 
+Uniform and padded variable-length batches use the motion graph cache when
+`KIMODO_MOTION_GRAPH_CACHE` is not `0`.  The cache key is `(batch, frames,
+layer-chunk size, padding-mask active, pad-mask validity fingerprint)` and the
+padded attention key bias is uploaded as an ordinary graph input each call, so
+repeated DDIM steps for the same variable-length batch reuse all root/body
+graph topologies while only the most recent shape+mask configuration is
+retained.  `KIMODO_MOTION_GRAPH_CACHE=0` disables reuse and releases cached
+graphs.  Cached and cache-disabled execution use the same graph operations and
+are verified byte-identical by the tests: `kimodo-denoiser-runtime-cache/cfg/sample`
+(real weights), `kimodo-cache-invalidation-test` and the synthetic
+`kimodo-integration-motion-cache-parity-test` cover batch, frames, layer-chunk,
+mask-active/validity-fingerprint changes, A->B->A single-slot eviction,
+per-call input updates, cache disable/re-enable, root/body/two-stage reuse,
+reload and independent model handles.  The measured CPU benchmark (the cache
+eliminates the 8 stage graph builds per diffusion step after the first step,
+while compute dominates on CPU; re-run numbers and limitations are in
+[PROFILING.md](PROFILING.md)).
+
 ## Motion representation and export
 
 The motion-representation code is ordinary deterministic math and belongs in
@@ -248,13 +286,24 @@ identities.  `kimodo_generate` accepts UTF-8, `frames`, steps, seed and CFG
 weights, returning opaque `kimodo_motion` storage.  Borrowed output pointers
 remain valid only until `kimodo_motion_free`.
 
+Feature entry points validate the combined `samples * max_frames * motion_dim`
+element budget before copying any caller buffer.  The check mirrors the
+diffusion layer's 2^28-element per-allocation guard for every derived buffer
+(including CFG batch expansion, text/pad-mask buffers, and the caller's
+optional initial-noise/observed/mask copies) and rejects over-budget requests
+with a structured error instead of attempting a gigabyte-scale allocation.
+Legacy generation option bounds (`frames` and `diffusion_steps`) are likewise
+validated before text encoding or weight loading.
+
 Add before first release:
 
 - `kimodo_generate_embedding(...)` for validation/cache-backed generation;
 - versioned `kimodo_generation_options.size` compatibility checks;
 - fixed-size caller-provided error buffers plus per-context `last_error`;
 - progress callback `(stage, step, total)` for text encoding and diffusion;
-- no exceptions across C and no global mutable model state.
+- no exceptions across C and no global mutable model state (the one-time
+  backend environment policy above is process configuration installed before
+  backend creation, never per-model state mutated during inference).
 
 The safe C++ API wraps it with `std::expected`; neither API exposes GGML
 objects, raw file mappings or backend internals.

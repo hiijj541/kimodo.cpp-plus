@@ -52,6 +52,12 @@ struct synthetic_metadata {
     const char *omit_uint_key = nullptr;
     std::string override_tensor_name;
     std::vector<std::uint64_t> override_tensor_dims;
+    // Optional hook for tests that need a small number of non-zero tensors
+    // without materializing the ~1 GiB model: invoked for every tensor that
+    // does not carry explicit `stats` values, with the stream positioned at
+    // the tensor's absolute data offset.  The hook may leave holes (zeros).
+    std::function<void(std::ofstream &, const std::string &, std::uint64_t, std::uint64_t)>
+        write_tensor;
 };
 
 inline synthetic_metadata metadata_defaults() { return synthetic_metadata{}; }
@@ -250,6 +256,15 @@ inline std::filesystem::path write_synthetic_motion_gguf(
     }
     pad_to_alignment(out);
     const auto data_start = static_cast<std::uint64_t>(out.tellp());
+    if (metadata.write_tensor) {
+        for (std::size_t index = 0; index < entries.size(); ++index) {
+            if (entries[index].values) continue;
+            const std::uint64_t absolute = data_start + offsets[index];
+            out.seekp(static_cast<std::streamoff>(absolute));
+            metadata.write_tensor(out, entries[index].name, absolute, entries[index].elements);
+            assert(out);
+        }
+    }
     for (std::size_t index = 0; index < entries.size(); ++index) {
         if (!entries[index].values) continue;
         out.seekp(static_cast<std::streamoff>(data_start + offsets[index]));

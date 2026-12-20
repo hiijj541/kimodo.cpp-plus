@@ -385,6 +385,68 @@ int main() {
             assert(features == nullptr);
             assert(std::strstr(error, "frames") != nullptr);
         }
+        // P1-7: the exact motion_dim budget check rejects an over-budget
+        // separated-CFG batch before any copy, constraint build or weight load,
+        // while the same request under REGULAR/NOCFG CFG reaches translation's
+        // own count validation.
+        {
+            const float dummy = 0.f;
+            kimodo_feature_options over{};
+            over.size = sizeof(over);
+            over.frames = 10000;
+            over.num_samples = 20;
+            over.cfg_type = KIMODO_CFG_SEPARATED;
+            over.initial_noise = &dummy;
+            over.initial_noise_values = 1;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &over, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+            over.cfg_type = KIMODO_CFG_REGULAR;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &over, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "initial_noise_values") != nullptr);
+            over.cfg_type = KIMODO_CFG_NOCFG;
+            error[0] = '\0';
+            features = kimodo_generate_features(capi_model, &embedding, &over, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "initial_noise_values") != nullptr);
+            over.cfg_type = KIMODO_CFG_SEPARATED;
+            over.initial_noise = nullptr;
+            over.initial_noise_values = 0;
+            over.constraints_json = "[]";
+            error[0] = '\0';
+            features = kimodo_generate_constraints(capi_model, &embedding, &over, error, sizeof(error));
+            assert(features == nullptr);
+            assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+        }
+        // Legacy C API option validation now runs before text encoding or
+        // lazy weight loading.
+        {
+            kimodo_generation_options legacy{};
+            legacy.size = sizeof(legacy);
+            legacy.frames = 0;
+            legacy.diffusion_steps = 1;
+            legacy.text_cfg_weight = 2.f;
+            legacy.constraint_cfg_weight = 2.f;
+            error[0] = '\0';
+            assert(kimodo_generate_embedding(capi_model, &embedding, &legacy, error, sizeof(error)) == nullptr);
+            assert(std::strstr(error, "frames") != nullptr);
+            legacy.frames = 5;
+            legacy.diffusion_steps = 0;
+            error[0] = '\0';
+            assert(kimodo_generate_embedding(capi_model, &embedding, &legacy, error, sizeof(error)) == nullptr);
+            assert(std::strstr(error, "diffusion_steps") != nullptr);
+            legacy.diffusion_steps = 1;
+            legacy.text_cfg_weight = std::numeric_limits<float>::quiet_NaN();
+            error[0] = '\0';
+            assert(kimodo_generate_embedding(capi_model, &embedding, &legacy, error, sizeof(error)) == nullptr);
+            assert(std::strstr(error, "CFG weights") != nullptr);
+            error[0] = '\0';
+            assert(kimodo_generate(capi_model, "a prompt", &legacy, error, sizeof(error)) == nullptr);
+            assert(std::strstr(error, "CFG weights") != nullptr);
+        }
         // L-035: concurrent error reporting on one model handle must be
         // synchronized (no data race on the stored last_error string).
         {

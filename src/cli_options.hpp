@@ -12,11 +12,14 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 namespace kimodo_cli {
@@ -45,6 +48,7 @@ struct cli_options {
     bool multi_prompt = false;
     unsigned transition_frames = 5;
     unsigned frames = 0;
+    bool frames_given = false;
     unsigned num_samples = 1;
     unsigned steps = 100;
     std::uint64_t seed = 42;
@@ -87,16 +91,30 @@ struct resolved_cfg {
     return kimodo::detail::parse_count_or_throw<unsigned>(text, what);
 }
 
+[[nodiscard]] inline unsigned parse_bounded_unsigned(const std::string &text, const char *what,
+                                                    unsigned minimum, unsigned maximum) {
+    const auto parsed = kimodo::detail::parse_count<unsigned>(text, what, maximum);
+    if (!parsed) throw std::runtime_error(parsed.error());
+    if (*parsed < minimum)
+        throw std::runtime_error(std::string(what) + " must be in " + std::to_string(minimum) +
+                                 ".." + std::to_string(maximum));
+    return *parsed;
+}
+
 [[nodiscard]] inline float parse_float_arg(const std::string &text, const char *what) {
     std::size_t consumed = 0;
     float value = 0.f;
     try {
         value = std::stof(text, &consumed);
+    } catch (const std::out_of_range &) {
+        throw std::runtime_error(std::string("invalid ") + what + ": must be finite (" + text + ")");
     } catch (const std::exception &) {
         throw std::runtime_error(std::string("invalid ") + what + ": " + text);
     }
     if (consumed != text.size())
         throw std::runtime_error(std::string("invalid ") + what + ": " + text);
+    if (!std::isfinite(value))
+        throw std::runtime_error(std::string("invalid ") + what + ": must be finite (" + text + ")");
     return value;
 }
 
@@ -125,22 +143,28 @@ struct resolved_cfg {
             options.multi_prompt = true;
         } else if (flag == "--num-transition-frames") {
             options.transition_frames =
-                parse_unsigned(need_value(index, "--num-transition-frames"),
-                               "num-transition-frames");
+                parse_bounded_unsigned(need_value(index, "--num-transition-frames"),
+                                       "num-transition-frames", 0, 60);
         } else if (flag == "--embedding") {
             options.embedding_file = need_value(index, "--embedding");
         } else if (flag == "--frames") {
-            options.frames = parse_unsigned(need_value(index, "--frames"), "frames");
+            options.frames =
+                parse_bounded_unsigned(need_value(index, "--frames"), "frames", 1, 10000);
+            options.frames_given = true;
         } else if (flag == "--num-frames") {
             const std::string list = need_value(index, "--num-frames");
             if (list.empty())
                 throw std::runtime_error("invalid num-frames: empty value");
             for (const auto &field : split_comma(list))
-                options.num_frames.push_back(parse_unsigned(field, "num-frames"));
+                options.num_frames.push_back(
+                    parse_bounded_unsigned(field, "num-frames", 1, 10000));
         } else if (flag == "--num-samples") {
-            options.num_samples = parse_unsigned(need_value(index, "--num-samples"), "num-samples");
+            options.num_samples =
+                parse_bounded_unsigned(need_value(index, "--num-samples"), "num-samples", 1, 256);
         } else if (flag == "--steps" || flag == "--diffusion-steps") {
-            options.steps = parse_unsigned(need_value(index, flag == "--steps" ? "--steps" : "--diffusion-steps"), "steps");
+            options.steps = parse_bounded_unsigned(
+                need_value(index, flag == "--steps" ? "--steps" : "--diffusion-steps"),
+                "steps", 1, 1000);
         } else if (flag == "--seed") {
             const std::string value = need_value(index, "--seed");
             options.seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(value, "seed");
@@ -150,6 +174,9 @@ struct resolved_cfg {
             options.cfg_type_given = true;
             options.cfg = *parsed;
         } else if (flag == "--cfg-weight") {
+            if (options.cfg_weight_given)
+                throw std::runtime_error(
+                    "--cfg-weight may only be specified once (use W or TEXT,CONSTRAINT)");
             options.cfg_weight_given = true;
             const std::string list = need_value(index, "--cfg-weight");
             if (list.empty()) continue;  // rejected by resolve_cfg as an empty weight list
@@ -204,6 +231,13 @@ struct resolved_cfg {
 // exclusion of --cfg-weight with --text-cfg/--constraint-cfg.
 [[nodiscard]] inline resolved_cfg resolve_cfg(const cli_options &options) {
     resolved_cfg result;
+    for (const float weight : options.cfg_weights)
+        if (!std::isfinite(weight))
+            throw std::runtime_error("CFG weights must be finite");
+    if (options.text_cfg && !std::isfinite(*options.text_cfg))
+        throw std::runtime_error("CFG weights must be finite");
+    if (options.constraint_cfg && !std::isfinite(*options.constraint_cfg))
+        throw std::runtime_error("CFG weights must be finite");
     const bool has_cfg_weight = options.cfg_weight_given;
     const bool has_split_weights = options.text_cfg.has_value() || options.constraint_cfg.has_value();
     if (has_cfg_weight && has_split_weights)
@@ -283,5 +317,126 @@ struct resolved_cfg {
     result.constraint = 2.f;
     return result;
 }
+
+namespace detail {
+
+[[nodiscard]] inline std::filesystem::path server_policy_absolute_normalized(
+    const std::filesystem::path &path) {
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (error)
+        throw std::runtime_error("cannot resolve path " + path.string() + ": " + error.message());
+    std::error_code canonical_error;
+    const auto canonical = std::filesystem::weakly_canonical(absolute, canonical_error);
+    if (canonical_error) return absolute.lexically_normal();
+    return canonical;
+}
+
+[[nodiscard]] inline bool server_policy_has_parent_reference(
+    const std::filesystem::path &path) {
+    const std::filesystem::path parent("..");
+    for (const auto &part : path)
+        if (part == parent) return true;
+    return false;
+}
+
+[[nodiscard]] inline bool server_policy_path_within_or_equal(
+    const std::filesystem::path &candidate, const std::filesystem::path &root) {
+    auto root_part = root.begin();
+    auto candidate_part = candidate.begin();
+    for (; root_part != root.end(); ++root_part, ++candidate_part) {
+        if (candidate_part == candidate.end() || *candidate_part != *root_part) return false;
+    }
+    return true;
+}
+
+inline void server_policy_reject_path_text(const std::string &text, const char *what) {
+    if (text.empty()) throw std::runtime_error(std::string(what) + " path must not be empty");
+    if (text.find('\0') != std::string::npos)
+        throw std::runtime_error(std::string(what) + " path contains a NUL byte");
+    const std::filesystem::path raw(text);
+    if (server_policy_has_parent_reference(raw))
+        throw std::runtime_error(std::string(what) + " path traversal is not allowed: " + text);
+}
+
+} // namespace detail
+
+// Path policy for the newline-delimited --server protocol.  Request lines are
+// untrusted client input: they may not read arbitrary prompt files or write
+// motion outputs anywhere outside the allowed root.  The default allowed root
+// is the server process working directory; KIMODO_SERVER_ALLOWED_ROOT replaces
+// it with one explicit directory (relative values are resolved against the
+// working directory).  Paths are lexically checked for "..", resolved through
+// existing symlinks with weakly_canonical(), and confined to the root by path
+// components.  Output directories may be the root or a descendant; prompt
+// paths must name regular files inside the root.
+class server_path_policy {
+public:
+    explicit server_path_policy(std::filesystem::path allowed_root) {
+        if (allowed_root.empty())
+            throw std::runtime_error("server allowed root must not be empty");
+        root_ = detail::server_policy_absolute_normalized(allowed_root);
+        if (root_.empty()) root_ = std::filesystem::path(".");
+    }
+
+    [[nodiscard]] static server_path_policy from_environment() {
+        const char *value = std::getenv("KIMODO_SERVER_ALLOWED_ROOT");
+        if (value && *value) return server_path_policy(std::filesystem::path(value));
+        std::error_code error;
+        const auto working_directory = std::filesystem::current_path(error);
+        if (error)
+            throw std::runtime_error("cannot determine server allowed root: " + error.message());
+        return server_path_policy(working_directory);
+    }
+
+    [[nodiscard]] const std::filesystem::path &root() const noexcept { return root_; }
+
+    [[nodiscard]] std::filesystem::path resolve_output_directory(const std::string &text) const {
+        detail::server_policy_reject_path_text(text, "server output directory");
+        const auto candidate =
+            detail::server_policy_absolute_normalized(std::filesystem::path(text));
+        if (!detail::server_policy_path_within_or_equal(candidate, root_))
+            throw std::runtime_error("server output directory is outside the allowed server root (" +
+                                     root_.string() + "): " + text);
+        std::error_code error;
+        const auto status = std::filesystem::status(candidate, error);
+        if (!error && std::filesystem::exists(status) && !std::filesystem::is_directory(status))
+            throw std::runtime_error("server output path exists and is not a directory: " + text);
+        for (auto ancestor = candidate.parent_path(); !ancestor.empty();
+             ancestor = ancestor.parent_path()) {
+            std::error_code ancestor_error;
+            const auto ancestor_status = std::filesystem::status(ancestor, ancestor_error);
+            if (ancestor_error || !std::filesystem::exists(ancestor_status)) continue;
+            if (!std::filesystem::is_directory(ancestor_status))
+                throw std::runtime_error("server output path parent is not a directory: " + text);
+            break;
+        }
+        return candidate;
+    }
+
+    [[nodiscard]] std::filesystem::path resolve_prompt_file(const std::string &text) const {
+        detail::server_policy_reject_path_text(text, "server prompt file");
+        const auto candidate =
+            detail::server_policy_absolute_normalized(std::filesystem::path(text));
+        if (!detail::server_policy_path_within_or_equal(candidate, root_))
+            throw std::runtime_error("server prompt file is outside the allowed server root (" +
+                                     root_.string() + "): " + text);
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(candidate, error))
+            throw std::runtime_error("server prompt path is not a regular file: " + text);
+        const auto size = std::filesystem::file_size(candidate, error);
+        if (error)
+            throw std::runtime_error("cannot inspect server prompt file: " + text);
+        // LLM2Vec prompts are capped at 511 tokens; a 1 MiB ceiling keeps a
+        // malformed request from reading an arbitrary large in-root file.
+        constexpr std::uintmax_t maximum_prompt_bytes = 1u << 20;
+        if (size > maximum_prompt_bytes)
+            throw std::runtime_error("server prompt file is too large: " + text);
+        return candidate;
+    }
+
+private:
+    std::filesystem::path root_;
+};
 
 } // namespace kimodo_cli

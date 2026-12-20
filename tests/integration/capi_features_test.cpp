@@ -5,18 +5,55 @@
 
 #include <kimodo/kimodo_capi.h>
 
+#include "ggml_weights.hpp"
+
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
+
+// P1-8: the process-wide Vulkan F32-parity configuration is a pure policy
+// table plus an "only fill absent variables" helper.  Test those semantics
+// without touching the process environment or requiring a GPU.
+void test_backend_environment_policy() {
+    const auto &defaults = kimodo::detail::vulkan_f32_parity_environment_defaults;
+    assert(defaults.size() == 3);
+    assert(std::strcmp(defaults[0].name, "GGML_VK_DISABLE_COOPMAT") == 0);
+    assert(std::strcmp(defaults[0].value, "1") == 0);
+    assert(std::strcmp(defaults[1].name, "GGML_VK_DISABLE_COOPMAT2") == 0);
+    assert(std::strcmp(defaults[1].value, "1") == 0);
+    assert(std::strcmp(defaults[2].name, "GGML_VK_DISABLE_F16") == 0);
+    assert(std::strcmp(defaults[2].value, "1") == 0);
+
+    std::unordered_map<std::string, std::string> environment{
+        {"GGML_VK_DISABLE_F16", "0"},
+        {"GGML_VK_DISABLE_COOPMAT2", ""},
+    };
+    const auto lookup = [&](const char *name) -> const char * {
+        const auto found = environment.find(name);
+        return found == environment.end() ? nullptr : found->second.c_str();
+    };
+    const auto set_default = [&](const char *name, const char *value) {
+        environment.emplace(name, value);
+    };
+    assert(kimodo::detail::apply_backend_environment_defaults(lookup, set_default) == 1);
+    // Existing caller values (including an empty string, which GGML treats as
+    // set) are preserved; only the absent variable is filled.
+    assert(environment.at("GGML_VK_DISABLE_F16") == "0");
+    assert(environment.at("GGML_VK_DISABLE_COOPMAT2").empty());
+    assert(environment.at("GGML_VK_DISABLE_COOPMAT") == "1");
+    assert(kimodo::detail::apply_backend_environment_defaults(lookup, set_default) == 0);
+}
 
 bool file_readable(const char *path) {
     if (!path || !*path) return false;
@@ -185,6 +222,144 @@ void test_embedding_batch_e2e(const char *motion_gguf) {
     std::printf("capi embedding batch e2e passed (num_samples=2, num_frames list, masked attention)\n");
 }
 
+// P1-9 real-weight regression: a padded variable-length batch must generate
+// byte-identical raw features through the cached and cache-disabled paths on
+// both the first step (diffusion_steps=1) and a subsequent step
+// (diffusion_steps=2).  Uses only the motion GGUF and a precomputed embedding.
+void test_masked_graph_cache_e2e(const char *motion_gguf) {
+    const auto set_environment = [](const char *name, const char *value) {
+#if defined(_WIN32)
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) (void) setenv(name, value, 1);
+        else (void) unsetenv(name);
+#endif
+    };
+    char error[512] = {};
+    kimodo_runtime_options runtime{};
+    runtime.size = sizeof(runtime);
+    kimodo_model *model = kimodo_model_load(motion_gguf, nullptr, nullptr, &runtime, error, sizeof(error));
+    if (!model) std::printf("masked cache model load error: %s\n", error);
+    assert(model != nullptr);
+    const int motion_dim = kimodo_model_motion_dim(model);
+    assert(motion_dim > 0);
+    std::vector<float> embedding_values(4096);
+    for (std::size_t i = 0; i < embedding_values.size(); ++i)
+        embedding_values[i] = 0.02f * std::sin(static_cast<float>(i + 1) * 0.13f);
+    const kimodo_embedding embedding{embedding_values.data(),
+                                     static_cast<std::uint32_t>(embedding_values.size())};
+    kimodo_feature_options options{};
+    options.size = sizeof(options);
+    options.seed = 23;
+    options.diffusion_steps = 2;
+    options.cfg_type = KIMODO_CFG_SEPARATED;
+    options.text_cfg_weight = 2.f;
+    options.constraint_cfg_weight = 2.f;
+    const std::uint32_t frames_per_sample[2] = {4, 8};
+    options.num_frames = frames_per_sample;
+    options.num_frames_count = 2;
+    const std::size_t noise_values = 2ull * 8ull * static_cast<std::size_t>(motion_dim);
+    std::vector<float> initial_noise(noise_values);
+    for (std::size_t i = 0; i < initial_noise.size(); ++i)
+        initial_noise[i] = 0.01f * std::sin(static_cast<float>(i + 3) * 0.37f);
+    options.initial_noise = initial_noise.data();
+    options.initial_noise_values = static_cast<std::uint32_t>(initial_noise.size());
+    const auto generate = [&]() {
+        error[0] = '\0';
+        kimodo_motion_features *features =
+            kimodo_generate_features(model, &embedding, &options, error, sizeof(error));
+        if (!features) std::printf("masked cache generate_features error: %s\n", error);
+        assert(features != nullptr);
+        const std::size_t count =
+            static_cast<std::size_t>(kimodo_motion_features_num_samples(features)) *
+            static_cast<std::size_t>(kimodo_motion_features_max_frames(features)) *
+            static_cast<std::size_t>(kimodo_motion_features_motion_dim(features));
+        const float *values = kimodo_motion_features_data(features);
+        std::vector<float> copy(values, values + count);
+        kimodo_motion_features_free(features);
+        return copy;
+    };
+    const auto require_bit_exact = [](const std::vector<float> &a,
+                                      const std::vector<float> &b, const char *label) {
+        assert(a.size() == b.size());
+        if (std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) != 0) {
+            float maximum = 0.f;
+            for (std::size_t i = 0; i < a.size(); ++i)
+                maximum = std::max(maximum, std::abs(a[i] - b[i]));
+            std::printf("%s cache mismatch max_abs=%g\n", label, maximum);
+            assert(false);
+        }
+    };
+
+    set_environment("KIMODO_MOTION_GRAPH_CACHE", "1");
+    const auto cached_two = generate();
+    set_environment("KIMODO_MOTION_GRAPH_CACHE", "0");
+    const auto uncached_two = generate();
+    require_bit_exact(cached_two, uncached_two, "two-step");
+
+    options.diffusion_steps = 1;
+    set_environment("KIMODO_MOTION_GRAPH_CACHE", "1");
+    const auto cached_one = generate();
+    set_environment("KIMODO_MOTION_GRAPH_CACHE", "0");
+    const auto uncached_one = generate();
+    require_bit_exact(cached_one, uncached_one, "one-step");
+    assert(cached_one != cached_two);
+    set_environment("KIMODO_MOTION_GRAPH_CACHE", nullptr);
+    kimodo_model_free(model);
+    std::printf("capi masked graph cache e2e passed (real weights, cache on/off bit-exact first+subsequent)\n");
+}
+
+// P1-7 real-weight validation: over-budget requests are rejected before the
+// lazy 1.1 GB motion weight load or any caller-buffer copy.
+void test_feature_budget_e2e(const char *motion_gguf) {
+    char error[512] = {};
+    kimodo_runtime_options runtime{};
+    runtime.size = sizeof(runtime);
+    kimodo_model *model = kimodo_model_load(motion_gguf, nullptr, nullptr, &runtime, error, sizeof(error));
+    if (!model) std::printf("feature budget model load error: %s\n", error);
+    assert(model != nullptr);
+    const std::vector<float> embedding_values(4096, 0.1f);
+    const kimodo_embedding embedding{embedding_values.data(),
+                                     static_cast<std::uint32_t>(embedding_values.size())};
+    const float dummy = 0.f;
+    // Pick the largest sample count whose REGULAR-CFG motion_and_mask buffer
+    // (4 * base) still fits the 2^28 guard for this model's motion_dim.  The
+    // SEPARATED expansion (6 * base) then exceeds the guard.
+    const std::uint64_t motion_dim =
+        static_cast<std::uint64_t>(kimodo_model_motion_dim(model));
+    assert(motion_dim > 0);
+    const std::uint64_t boundary_samples =
+        (std::uint64_t{1} << 28) / (4ull * 10000ull * motion_dim);
+    assert(boundary_samples >= 1 && boundary_samples <= 256);
+    kimodo_feature_options options{};
+    options.size = sizeof(options);
+    options.seed = 3;
+    options.frames = 10000;
+    options.num_samples = static_cast<std::uint32_t>(boundary_samples);
+    options.cfg_type = KIMODO_CFG_SEPARATED;
+    options.diffusion_steps = 1;
+    options.text_cfg_weight = 2.f;
+    options.constraint_cfg_weight = 2.f;
+    options.initial_noise = &dummy;
+    options.initial_noise_values = 1;
+    error[0] = '\0';
+    assert(kimodo_generate_features(model, &embedding, &options, error, sizeof(error)) == nullptr);
+    assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+    options.cfg_type = KIMODO_CFG_REGULAR;
+    error[0] = '\0';
+    assert(kimodo_generate_features(model, &embedding, &options, error, sizeof(error)) == nullptr);
+    assert(std::strstr(error, "initial_noise_values") != nullptr);
+    options.cfg_type = KIMODO_CFG_SEPARATED;
+    options.initial_noise = nullptr;
+    options.initial_noise_values = 0;
+    options.constraints_json = "[]";
+    error[0] = '\0';
+    assert(kimodo_generate_constraints(model, &embedding, &options, error, sizeof(error)) == nullptr);
+    assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+    kimodo_model_free(model);
+    std::printf("capi feature budget e2e passed (real model, rejected before copy/weight load)\n");
+}
+
 // P-20 regression: the legacy sampler must stay repeatable for diffusion_steps
 // > 1 (the T8 rewrite changed the schedule/DDIM internals) and a one-step run
 // must actually differ from a two-step run.
@@ -323,6 +498,7 @@ void test_first_heading_e2e(const char *motion_gguf) {
 } // namespace
 
 int main(int argc, char **argv) {
+    test_backend_environment_policy();
     // ABI version and legacy surface.
     assert(kimodo_abi_version() == 1);
     assert(kimodo_cfg_type_parse("nocfg") == KIMODO_CFG_NOCFG);
@@ -397,6 +573,72 @@ int main(int argc, char **argv) {
         error[0] = '\0';
         assert(kimodo_generate_features(nullptr, &embedding, &invalid_count, error, sizeof(error)) == nullptr);
         assert(std::strstr(error, "first_heading_count") != nullptr);
+    }
+    // P1-7: the combined samples * frames * motion_dim budget mirrors the
+    // diffusion layer's 2^28-element guard for every derived buffer and is
+    // rejected before any caller buffer is dereferenced/copied.  These cases
+    // exercise the model-free conservative pre-check.
+    {
+        kimodo_feature_options over_budget = options;
+        over_budget.frames = 10000;
+        over_budget.num_samples = 256;
+        over_budget.cfg_type = KIMODO_CFG_SEPARATED;
+        const float sentinel = 0.f;
+        // A bogus count paired with a tiny buffer must never be read: budget
+        // validation fails before translate_feature_options validates counts.
+        over_budget.initial_noise = &sentinel;
+        over_budget.initial_noise_values = 1;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &over_budget, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+
+        error[0] = '\0';
+        assert(kimodo_generate_text_features(nullptr, "a prompt", &over_budget, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+
+        over_budget.constraints_json = "[]";
+        error[0] = '\0';
+        assert(kimodo_generate_constraints(nullptr, &embedding, &over_budget, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+    }
+    {
+        // 20 * 10000 * 273 = 54,600,000 elements.  REGULAR/NOCFG fit the
+        // 2^28 guard (4 * base = 218,400,000 and 2 * base = 109,200,000),
+        // while SEPARATED CFG's motion_and_mask buffer needs 327,600,000.
+        kimodo_feature_options cfg_sensitive = options;
+        cfg_sensitive.frames = 10000;
+        cfg_sensitive.num_samples = 20;
+        cfg_sensitive.cfg_type = KIMODO_CFG_SEPARATED;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &cfg_sensitive, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
+        cfg_sensitive.cfg_type = KIMODO_CFG_REGULAR;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &cfg_sensitive, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+        cfg_sensitive.cfg_type = KIMODO_CFG_NOCFG;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &cfg_sensitive, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+    }
+    {
+        // Aggregate copy budget: with NOCFG, 30 * 10000 * 273 = 81,900,000.
+        // observed+mask alone gives 3 * base = 245,700,000 <= 2^28, but
+        // initial_noise + observed + mask plus the model noise buffer gives
+        // 4 * base = 327,600,000 > 2^28 and must be rejected up front.
+        kimodo_feature_options over_copies = options;
+        over_copies.frames = 10000;
+        over_copies.num_samples = 30;
+        over_copies.cfg_type = KIMODO_CFG_NOCFG;
+        const float sentinel = 0.f;
+        over_copies.observed = &sentinel;
+        over_copies.observed_mask = &sentinel;
+        over_copies.condition_values = 1;
+        over_copies.initial_noise = &sentinel;
+        over_copies.initial_noise_values = 1;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &over_copies, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "exceed the supported allocation limit") != nullptr);
     }
     // Mismatched optional buffers are rejected.
     const float dummy = 0.f;
@@ -541,9 +783,11 @@ int main(int argc, char **argv) {
     // registration passes the configured motion GGUF as argv[1]; builds without
     // a model path skip this section.
     if (argc >= 2 && file_readable(argv[1])) {
+        test_feature_budget_e2e(argv[1]);
         test_embedding_batch_e2e(argv[1]);
         test_first_heading_e2e(argv[1]);
         test_multistep_sampling_e2e(argv[1]);
+        test_masked_graph_cache_e2e(argv[1]);
     } else {
         std::printf("SKIP weight-gated embedding batch e2e (no readable motion GGUF argument)\n");
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """Shared helpers for the T9 cross-language parity harness.
 
@@ -46,6 +46,10 @@ import numpy as np
 # Repository layout (relative paths resolve from this file, never from $PWD).
 # ---------------------------------------------------------------------------
 PARITY_DIR = Path(__file__).resolve().parent
+if str(PARITY_DIR) not in sys.path:
+    sys.path.insert(0, str(PARITY_DIR))
+
+import evidence_tree  # noqa: E402
 REPO_ROOT = PARITY_DIR.parents[1]
 OUT_DIR = PARITY_DIR / "out"
 REFERENCE_DIR = OUT_DIR / "reference"
@@ -509,21 +513,14 @@ def run_command(
 
 
 def git_state() -> dict[str, Any]:
-    """Commit + working-tree state of the repository (evidence provenance)."""
+    """Commit + working-tree state of the repository (evidence provenance).
 
-    def git(*args: str) -> str:
-        result = run_command(["git", "-C", str(REPO_ROOT), *args], timeout=60)
-        return result.stdout.strip() if result.returncode == 0 else "<git failed>"
-
-    status = git("status", "--porcelain")
-    return {
-        "commit": git("rev-parse", "HEAD"),
-        "branch": git("rev-parse", "--abbrev-ref", "HEAD"),
-        "describe": git("describe", "--always", "--dirty"),
-        "working_tree": "dirty" if status else "clean",
-        "status_lines": status.splitlines() if status else [],
-        "tracked_diff_sha256": sha256_bytes(git("diff", "HEAD").encode("utf-8")),
-    }
+    Evidence files (tests/parity/REPORT.md and tests/parity/results.json) are
+    excluded from the dirty-file list and diff hash so regenerating evidence
+    does not make the source tree look dirty; the source-tree fingerprint in
+    ``environment_manifest`` binds the report to the exact non-evidence tree.
+    """
+    return evidence_tree.source_git_state(REPO_ROOT)
 
 
 def userland_description() -> str:
@@ -558,6 +555,7 @@ def environment_manifest() -> dict[str, Any]:
             "motion_correction": package_info("motion_correction"),
         },
         "git": git_state(),
+        "source_tree": evidence_tree.source_tree_fingerprint(REPO_ROOT),
     }
 
 

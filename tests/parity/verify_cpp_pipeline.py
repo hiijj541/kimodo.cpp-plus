@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """T9 Phase-2 C++ feature-pipeline parity (real GGUF models, no text weights needed).
 
@@ -476,12 +476,17 @@ def section_condition_out(
             dump_observed = read_f32(reference_dir / "observed.f32")
             dump_mask = read_f32(reference_dir / "mask.f32")
             observed_error = max_abs_diff(observed, dump_observed)
-            mask_mismatch = int(np.count_nonzero(mask != dump_mask))
+            dump_mask_stats = pc.mask_compare(dump_mask, mask)
+            mask_mismatch = dump_mask_stats["mismatch_count"]
             checker.ok(
                 f"condition_out_vs_dump[{label}]",
-                observed_error <= OBSERVED_TOLERANCE and mask_mismatch == 0,
+                observed_error <= OBSERVED_TOLERANCE
+                and mask_mismatch == 0
+                and dump_mask_stats.get("invalid_actual") == 0
+                and dump_mask_stats.get("invalid_expected") == 0,
                 "C++ model condition integration vs kmd-constraint-dump with the same model stats",
-                f"observed_max_abs={observed_error:.3e} mask_mismatch={mask_mismatch}",
+                f"observed_max_abs={observed_error:.3e} mask_mismatch={mask_mismatch} "
+                f"invalid_mask={dump_mask_stats.get('invalid_actual')}/{dump_mask_stats.get('invalid_expected')}",
             )
     try:
         modules = pc.vendored_modules()
@@ -491,14 +496,17 @@ def section_condition_out(
             constraints_objects, frames, True, "cpu"
         )
         upstream_error = max_abs_diff(observed.reshape(frames, dimension), upstream_observed.numpy())
-        upstream_mask_mismatch = int(
-            np.count_nonzero(mask.reshape(frames, dimension).astype(bool) != upstream_mask.numpy())
+        upstream_mask_stats = pc.mask_compare(
+            np.asarray(upstream_mask.numpy(), dtype=np.float32).reshape(frames, dimension),
+            mask.reshape(frames, dimension),
         )
+        upstream_mask_mismatch = upstream_mask_stats["mismatch_count"]
         checker.ok(
             f"condition_out_vs_upstream[{label}]",
             upstream_error <= OBSERVED_TOLERANCE and upstream_mask_mismatch == 0,
             "C++ condition integration vs vendored upstream create_conditions (real GGUF stats)",
-            f"observed_max_abs={upstream_error:.3e} mask_mismatch={upstream_mask_mismatch}",
+            f"observed_max_abs={upstream_error:.3e} mask_mismatch={upstream_mask_mismatch} "
+            f"invalid_mask={upstream_mask_stats.get('invalid_actual')}",
         )
     except Exception as error:  # noqa: BLE001
         checker.fail(f"condition_out_vs_upstream[{label}]", f"{type(error).__name__}: {error}")
@@ -507,14 +515,17 @@ def section_condition_out(
         oracle_error = max_abs_diff(
             observed.reshape(frames, dimension), np.asarray(oracle.observed_norm, np.float32)
         )
-        oracle_mask_mismatch = int(
-            np.count_nonzero(mask.reshape(frames, dimension).astype(bool) != np.asarray(oracle.mask))
+        oracle_mask_stats = pc.mask_compare(
+            np.asarray(oracle.mask, dtype=np.float32).reshape(frames, dimension),
+            mask.reshape(frames, dimension),
         )
+        oracle_mask_mismatch = oracle_mask_stats["mismatch_count"]
         checker.ok(
             f"condition_out_vs_oracle[{label}]",
             oracle_error <= ORACLE_TOLERANCE and oracle_mask_mismatch == 0,
             "C++ condition integration vs the independent numpy oracle (real GGUF stats)",
-            f"observed_max_abs={oracle_error:.3e} mask_mismatch={oracle_mask_mismatch}",
+            f"observed_max_abs={oracle_error:.3e} mask_mismatch={oracle_mask_mismatch} "
+            f"invalid_mask={oracle_mask_stats.get('invalid_actual')}",
         )
     except Exception as error:  # noqa: BLE001
         checker.fail(f"condition_out_vs_oracle[{label}]", f"{type(error).__name__}: {error}")

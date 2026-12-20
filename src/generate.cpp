@@ -27,36 +27,230 @@ using namespace kimodo_cli;
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace {
-void write_f32(const std::filesystem::path &path, const std::vector<float> &values) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("cannot open " + path.string());
-    out.write(reinterpret_cast<const char *>(values.data()),
-              static_cast<std::streamsize>(values.size() * sizeof(float)));
-    if (!out) throw std::runtime_error("cannot write " + path.string());
+
+std::string sample_suffix(unsigned sample, bool multi) {
+    if (!multi) return {};
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "_%02u", sample);
+    return buffer;
+}
+
+// Write a temp file next to its target, fsync it, then rename over the target.
+// On POSIX the temp file is opened with O_NOFOLLOW so a pre-planted symlink
+// cannot redirect the write outside the output directory.  The caller owns the
+// temp path and is responsible for removing it on failure.
+void write_temp_file(const std::filesystem::path &temporary, const char *data,
+                     std::size_t size) {
+#if defined(__unix__) || defined(__APPLE__)
+    int flags = O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    const int descriptor = ::open(temporary.c_str(), flags, 0666);
+    if (descriptor < 0)
+        throw std::runtime_error("cannot open " + temporary.string() + ": " +
+                                 std::strerror(errno));
+    std::size_t written = 0;
+    while (written < size) {
+        const std::size_t remaining = size - written;
+        const std::size_t chunk = std::min<std::size_t>(remaining, 1u << 30);
+        const ssize_t result = ::write(descriptor, data + written, chunk);
+        if (result < 0) {
+            if (errno == EINTR) continue;
+            const int error = errno;
+            ::close(descriptor);
+            throw std::runtime_error("cannot write " + temporary.string() + ": " +
+                                     std::strerror(error));
+        }
+        if (result == 0) {
+            ::close(descriptor);
+            throw std::runtime_error("cannot write " + temporary.string() + ": zero-length write");
+        }
+        written += static_cast<std::size_t>(result);
+    }
+    if (::fsync(descriptor) != 0) {
+        const int error = errno;
+        ::close(descriptor);
+        if (error != EINVAL && error != ENOTSUP)
+            throw std::runtime_error("cannot sync " + temporary.string() + ": " +
+                                     std::strerror(error));
+    }
+    if (::close(descriptor) != 0)
+        throw std::runtime_error("cannot close " + temporary.string() + ": " +
+                                 std::strerror(errno));
+#else
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out) throw std::runtime_error("cannot open " + temporary.string());
+    if (size != 0) {
+        out.write(data, static_cast<std::streamsize>(size));
+        if (!out) throw std::runtime_error("cannot write " + temporary.string());
+    }
+    out.flush();
+    if (!out) throw std::runtime_error("cannot write " + temporary.string());
+    out.close();
+    if (!out) throw std::runtime_error("cannot close " + temporary.string());
+#endif
+}
+
+void sync_directory_best_effort(const std::filesystem::path &directory) {
+#if defined(__unix__) || defined(__APPLE__)
+    const std::filesystem::path target =
+        directory.empty() ? std::filesystem::path(".") : directory;
+    int flags = O_RDONLY | O_CLOEXEC;
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+    const int descriptor = ::open(target.c_str(), flags);
+    if (descriptor < 0) return;
+    (void)::fsync(descriptor);
+    ::close(descriptor);
+#else
+    (void)directory;
+#endif
+}
+
+struct staged_file_set {
+    struct entry {
+        std::filesystem::path target;
+        std::filesystem::path temporary;
+    };
+
+    std::vector<entry> entries_;
+    bool committed_ = false;
+
+    staged_file_set() = default;
+    staged_file_set(const staged_file_set &) = delete;
+    staged_file_set &operator=(const staged_file_set &) = delete;
+
+    ~staged_file_set() {
+        if (committed_) return;
+        for (const auto &item : entries_) {
+            if (item.temporary.empty()) continue;
+            std::error_code error;
+            const auto status = std::filesystem::symlink_status(item.temporary, error);
+            if (error || status.type() == std::filesystem::file_type::not_found) continue;
+            // Only remove regular files we staged; never delete a pre-existing
+            // directory or symlink that merely shares the temp name.
+            if (status.type() != std::filesystem::file_type::regular) continue;
+            std::error_code remove_error;
+            std::filesystem::remove(item.temporary, remove_error);
+        }
+    }
+
+    void stage(const std::filesystem::path &target, const char *data, std::size_t size) {
+        for (const auto &existing : entries_)
+            if (existing.target == target)
+                throw std::runtime_error("duplicate output target " + target.string());
+        const auto temporary = std::filesystem::path(target.string() + ".tmp");
+        entries_.push_back({target, temporary});
+        write_temp_file(temporary, data, size);
+    }
+
+    void commit() {
+        // Verify every destination before the first rename: a structural
+        // conflict (e.g. a directory at a target file path) must not leave a
+        // partially replaced set of outputs behind.
+        for (const auto &item : entries_) {
+            std::error_code error;
+            if (std::filesystem::is_directory(item.target, error))
+                throw std::runtime_error("cannot write output " + item.target.string() +
+                                         ": path is a directory");
+        }
+        for (auto &item : entries_) {
+            std::error_code error;
+            std::filesystem::rename(item.temporary, item.target, error);
+            if (error)
+                throw std::runtime_error("cannot replace " + item.target.string() + ": " +
+                                         error.message());
+            item.temporary.clear();
+        }
+        for (const auto &item : entries_) sync_directory_best_effort(item.target.parent_path());
+        committed_ = true;
+    }
+};
+
+void write_bytes_atomic(const std::filesystem::path &path, const char *data, std::size_t size) {
+    staged_file_set staged;
+    staged.stage(path, data, size);
+    staged.commit();
+}
+
+void write_text(const std::filesystem::path &path, const std::string &text) {
+    write_bytes_atomic(path, text.empty() ? nullptr : text.data(), text.size());
+}
+
+bool is_numbered_contract_name(const std::string &name, const std::string &prefix,
+                               const std::string &suffix) {
+    if (name.size() <= prefix.size() + suffix.size()) return false;
+    if (name.compare(0, prefix.size(), prefix) != 0) return false;
+    if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+    for (std::size_t index = prefix.size(); index < name.size() - suffix.size(); ++index)
+        if (!std::isdigit(static_cast<unsigned char>(name[index]))) return false;
+    return true;
 }
 
 bool is_contract_feature_output_name(const std::string &name) {
     if (name == "features.f32" || name == "meta.json") return true;
-    const auto is_numbered = [&](const std::string &prefix, const std::string &suffix) {
-        if (name.size() <= prefix.size() + suffix.size()) return false;
-        if (name.compare(0, prefix.size(), prefix) != 0) return false;
-        if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
-        for (std::size_t index = prefix.size(); index < name.size() - suffix.size(); ++index)
-            if (!std::isdigit(static_cast<unsigned char>(name[index]))) return false;
-        return true;
-    };
-    return is_numbered("features_", ".f32") || is_numbered("meta_", ".json") ||
-           is_numbered("meta", ".json") || is_numbered("features_", ".json");
+    return is_numbered_contract_name(name, "features_", ".f32") ||
+           is_numbered_contract_name(name, "meta_", ".json") ||
+           is_numbered_contract_name(name, "meta", ".json") ||
+           is_numbered_contract_name(name, "features_", ".json");
 }
 
-// Remove stale contract-named feature/meta files from a reused output directory
-// before writing a new run; unrelated files are left untouched (M-15).
-void remove_stale_feature_outputs(const std::filesystem::path &directory) {
+bool is_contract_motion_output_name(const std::string &name) {
+    if (name == "root_positions.f32" || name == "local_rotations_xyzw.f32") return true;
+    return is_numbered_contract_name(name, "root_positions_", ".f32") ||
+           is_numbered_contract_name(name, "local_rotations_xyzw_", ".f32");
+}
+
+bool is_contract_temp_name(const std::string &name, bool feature_output) {
+    constexpr std::size_t suffix_size = 4;  // ".tmp"
+    if (name.size() <= suffix_size ||
+        name.compare(name.size() - suffix_size, suffix_size, ".tmp") != 0)
+        return false;
+    const std::string base = name.substr(0, name.size() - suffix_size);
+    return feature_output ? is_contract_feature_output_name(base)
+                          : is_contract_motion_output_name(base);
+}
+
+bool is_contract_feature_name_including_temp(const std::string &name) {
+    return is_contract_feature_output_name(name) || is_contract_temp_name(name, true);
+}
+
+bool is_contract_motion_name_including_temp(const std::string &name) {
+    return is_contract_motion_output_name(name) || is_contract_temp_name(name, false);
+}
+
+bool is_contract_condition_output_name(const std::string &name) {
+    if (name == "observed.f32" || name == "mask.f32" || name == "meta.json") return true;
+    constexpr std::size_t suffix_size = 4;  // ".tmp"
+    if (name.size() > suffix_size &&
+        name.compare(name.size() - suffix_size, suffix_size, ".tmp") == 0) {
+        const std::string base = name.substr(0, name.size() - suffix_size);
+        return base == "observed.f32" || base == "mask.f32" || base == "meta.json";
+    }
+    return false;
+}
+
+void remove_stale_contract_outputs(const std::filesystem::path &directory,
+                                   bool (*matches)(const std::string &),
+                                   const std::vector<std::string> &keep_names,
+                                   const char *label) {
     std::error_code error;
     if (!std::filesystem::is_directory(directory, error)) return;
+    const std::unordered_set<std::string> keep(keep_names.begin(), keep_names.end());
+    error.clear();
     std::filesystem::directory_iterator iterator(directory, error);
     const std::filesystem::directory_iterator end;
     while (!error && iterator != end) {
@@ -64,17 +258,32 @@ void remove_stale_feature_outputs(const std::filesystem::path &directory) {
         iterator.increment(error);
         std::error_code type_error;
         if (!entry.is_regular_file(type_error)) continue;
-        if (!is_contract_feature_output_name(entry.path().filename().string())) continue;
+        const std::string name = entry.path().filename().string();
+        if (!matches(name) || keep.count(name)) continue;
         std::error_code remove_error;
         std::filesystem::remove(entry.path(), remove_error);
+        if (remove_error)
+            throw std::runtime_error(std::string("cannot remove stale ") + label + " " +
+                                     entry.path().string() + ": " + remove_error.message());
     }
+    if (error)
+        throw std::runtime_error(std::string("cannot list ") + label + " directory " +
+                                 directory.string() + ": " + error.message());
 }
 
-void write_text(const std::filesystem::path &path, const std::string &text) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("cannot open " + path.string());
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!out) throw std::runtime_error("cannot write " + path.string());
+// Remove stale contract-named feature/meta files from a reused output directory
+// only after the new outputs have been fully committed; unrelated files are
+// left untouched (M-15).
+void remove_stale_feature_outputs(const std::filesystem::path &directory,
+                                  const std::vector<std::string> &keep_names) {
+    remove_stale_contract_outputs(directory, &is_contract_feature_output_name, keep_names,
+                                  "feature output");
+}
+
+void remove_stale_motion_outputs(const std::filesystem::path &directory,
+                                 const std::vector<std::string> &keep_names) {
+    remove_stale_contract_outputs(directory, &is_contract_motion_output_name, keep_names,
+                                  "motion output");
 }
 
 bool is_blank_text(std::string_view text) {
@@ -83,13 +292,25 @@ bool is_blank_text(std::string_view text) {
     return true;
 }
 
+void ensure_output_directory(const std::filesystem::path &directory) {
+    std::error_code error;
+    const auto status = std::filesystem::status(directory, error);
+    if (!error && std::filesystem::exists(status) && !std::filesystem::is_directory(status))
+        throw std::runtime_error("output path exists and is not a directory: " +
+                                 directory.string());
+    error.clear();
+    std::filesystem::create_directories(directory, error);
+    if (error)
+        throw std::runtime_error("cannot create output directory " + directory.string() + ": " +
+                                 error.message());
+    error.clear();
+    if (!std::filesystem::is_directory(directory, error))
+        throw std::runtime_error("output path is not a directory: " + directory.string());
+}
+
 void write_parent_directories(const std::filesystem::path &path) {
     if (!path.has_parent_path()) return;
-    std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
-    if (error)
-        throw std::runtime_error("cannot create output directory " + path.parent_path().string() +
-                                 ": " + error.message());
+    ensure_output_directory(path.parent_path());
 }
 
 void write_stats_file(const std::string &path_text, const kimodo::motion_stats &stats) {
@@ -112,16 +333,31 @@ std::vector<float> read_f32_file(const std::filesystem::path &path) {
         throw std::runtime_error("invalid F32 file " + path.string());
     std::vector<float> values(static_cast<std::size_t>(bytes) / sizeof(float));
     input.seekg(0);
-    input.read(reinterpret_cast<char *>(values.data()), bytes);
+    if (bytes > 0)
+        input.read(reinterpret_cast<char *>(values.data()), bytes);
     if (!input) throw std::runtime_error("short F32 file " + path.string());
     return values;
 }
 
+void stage_motion_output(const std::filesystem::path &output,
+                         const kimodo::motion_data &motion, const std::string &suffix,
+                         staged_file_set &staged) {
+    ensure_output_directory(output);
+    const auto &roots = motion.root_positions;
+    const auto &rotations = motion.local_rotations_xyzw;
+    staged.stage(output / ("root_positions" + suffix + ".f32"),
+                 roots.empty() ? nullptr : reinterpret_cast<const char *>(roots.data()),
+                 roots.size() * sizeof(float));
+    staged.stage(output / ("local_rotations_xyzw" + suffix + ".f32"),
+                 rotations.empty() ? nullptr : reinterpret_cast<const char *>(rotations.data()),
+                 rotations.size() * sizeof(float));
+}
+
 void write_motion(const std::filesystem::path &output, const kimodo::motion_data &motion,
                   const std::string &suffix = {}) {
-    std::filesystem::create_directories(output);
-    write_f32(output / ("root_positions" + suffix + ".f32"), motion.root_positions);
-    write_f32(output / ("local_rotations_xyzw" + suffix + ".f32"), motion.local_rotations_xyzw);
+    staged_file_set staged;
+    stage_motion_output(output, motion, suffix, staged);
+    staged.commit();
 }
 
 std::vector<std::string> split_fields(const std::string &line) {
@@ -222,6 +458,14 @@ std::string sha256_file_hex(const std::filesystem::path &path) {
     return sha256_final_hex(state);
 }
 
+std::string sha256_memory_hex(const void *data, std::size_t size) {
+    sha256_state state;
+    sha256_init(state);
+    if (size != 0)
+        sha256_update(state, reinterpret_cast<const unsigned char *>(data), size);
+    return sha256_final_hex(state);
+}
+
 void print_usage(const char *program) {
     std::cerr
         << "usage: " << program << " MOTION.gguf TEXT_BUNDLE PROMPT.txt FRAMES STEPS SEED OUTPUT_DIR\n"
@@ -230,7 +474,9 @@ void print_usage(const char *program) {
         << "   or: " << program << " MOTION.gguf TEXT_BUNDLE --prompt PROMPT.txt --frames N [options]\n"
         << "   or: " << program << " MOTION.gguf TEXT_BUNDLE --text T1 --text T2 --num-frames N1,N2 \\\n"
         << "          [--num-transition-frames 5] [--constraints C.json] ... --features-out DIR\n"
-        << "       (TEXT_BUNDLE may be - for the precomputed-embedding path)\n"
+        << "       (TEXT_BUNDLE may be - for the precomputed-embedding path;\n"
+        << "        --server confines client output/prompt paths to its working directory\n"
+        << "        or $KIMODO_SERVER_ALLOWED_ROOT)\n"
         << "\n"
         << "feature generation options:\n"
         << "  --prompt FILE        prompt file; repeatable, one segment prompt per occurrence\n"
@@ -255,45 +501,313 @@ void print_usage(const char *program) {
         << "  --out DIR              write legacy root_positions/local_rotations_xyzw\n";
 }
 
-std::string sample_suffix(unsigned sample, bool multi) {
-    if (!multi) return {};
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "_%02u", sample);
-    return buffer;
-}
-
 } // namespace
 namespace {
-std::optional<kimodo::motion_condition> build_external_condition(
-    kimodo::model &model, const cli_options &options,
-    const std::vector<unsigned> &frame_counts) {
-    const unsigned num_samples = static_cast<unsigned>(frame_counts.size());
-    const unsigned max_frames = *std::max_element(frame_counts.begin(), frame_counts.end());
-    const unsigned dim = model.info().motion_dim;
+
+std::filesystem::path normalize_for_conflict(const std::filesystem::path &path) {
+    if (path.empty()) return {};
+    std::error_code error;
+    const auto absolute = std::filesystem::absolute(path, error);
+    if (error) return path.lexically_normal();
+    std::error_code canonical_error;
+    const auto canonical = std::filesystem::weakly_canonical(absolute, canonical_error);
+    if (!canonical_error) return canonical;
+    return absolute.lexically_normal();
+}
+
+bool path_within_or_equal_for_conflict(const std::filesystem::path &candidate,
+                                       const std::filesystem::path &root) {
+    auto root_part = root.begin();
+    auto candidate_part = candidate.begin();
+    for (; root_part != root.end(); ++root_part, ++candidate_part) {
+        if (candidate_part == candidate.end() || *candidate_part != *root_part) return false;
+    }
+    return true;
+}
+
+void check_output_parent_directories(const std::filesystem::path &path, const char *label) {
+    const auto target = normalize_for_conflict(path);
+    if (target.empty()) return;
+    auto parent = target.parent_path();
+    while (!parent.empty()) {
+        std::error_code error;
+        const auto status = std::filesystem::status(parent, error);
+        if (!error && std::filesystem::exists(status)) {
+            if (!std::filesystem::is_directory(status))
+                throw std::runtime_error(std::string("output path conflict: parent of ") + label +
+                                         " is not a directory: " + path.string());
+            break;
+        }
+        const auto next = parent.parent_path();
+        if (next == parent) break;
+        parent = next;
+    }
+}
+
+void check_output_file_target(const std::filesystem::path &path, const char *label) {
+    std::error_code error;
+    const auto status = std::filesystem::status(path, error);
+    if (error || !std::filesystem::exists(status)) return;
+    if (std::filesystem::is_directory(status))
+        throw std::runtime_error(std::string("output path conflict: ") + label +
+                                 " is a directory: " + path.string());
+    if (!std::filesystem::is_regular_file(status))
+        throw std::runtime_error(std::string("output path conflict: ") + label +
+                                 " is not a regular file: " + path.string());
+}
+
+void validate_output_paths(const cli_options &options) {
+    struct output_dir {
+        const char *flag;
+        std::filesystem::path original;
+        std::filesystem::path canonical;
+    };
+    std::vector<output_dir> output_dirs;
+    const auto add_output_dir = [&](const char *flag, const std::string &value) {
+        if (value.empty()) return;
+        const std::filesystem::path original(value);
+        check_output_parent_directories(original, flag);
+        std::error_code error;
+        const auto status = std::filesystem::status(original, error);
+        if (!error && std::filesystem::exists(status) &&
+            !std::filesystem::is_directory(status))
+            throw std::runtime_error(std::string("output path conflict: ") + flag +
+                                     " exists and is not a directory: " + original.string());
+        output_dirs.push_back({flag, original, normalize_for_conflict(original)});
+    };
+    add_output_dir("--condition-out", options.condition_out);
+    add_output_dir("--features-out", options.features_out);
+    add_output_dir("--out", options.out_dir);
+    for (std::size_t i = 0; i < output_dirs.size(); ++i) {
+        for (std::size_t j = i + 1; j < output_dirs.size(); ++j) {
+            const auto &first = output_dirs[i];
+            const auto &second = output_dirs[j];
+            const bool overlap = first.canonical == second.canonical ||
+                                 path_within_or_equal_for_conflict(first.canonical,
+                                                                   second.canonical) ||
+                                 path_within_or_equal_for_conflict(second.canonical,
+                                                                   first.canonical);
+            if (overlap)
+                throw std::runtime_error(std::string("output path conflict: ") + first.flag +
+                                         " and " + second.flag + " must not overlap (" +
+                                         first.original.string() + " vs " +
+                                         second.original.string() + ")");
+        }
+    }
+
+    const bool has_condition = !options.condition_out.empty();
+    const bool has_features = !options.features_out.empty();
+    const bool has_out = !options.out_dir.empty();
+    const std::filesystem::path condition_dir =
+        has_condition ? normalize_for_conflict(options.condition_out) : std::filesystem::path{};
+    const std::filesystem::path features_dir =
+        has_features ? normalize_for_conflict(options.features_out) : std::filesystem::path{};
+    const std::filesystem::path out_dir =
+        has_out ? normalize_for_conflict(options.out_dir) : std::filesystem::path{};
+
+    struct named_input {
+        const char *label;
+        std::filesystem::path original;
+        std::filesystem::path canonical;
+    };
+    std::vector<named_input> inputs;
+    const auto add_input = [&](const char *label, const std::string &value) {
+        if (value.empty()) return;
+        const std::filesystem::path original(value);
+        inputs.push_back({label, original, normalize_for_conflict(original)});
+    };
+    add_input("motion model", options.model_path);
+    add_input("text bundle", options.text_path);
+    add_input("--constraints", options.constraints_file);
+    add_input("--observed", options.observed_file);
+    add_input("--mask", options.mask_file);
+    add_input("--headings-file", options.headings_file);
+    add_input("--noise-file", options.noise_file);
+    add_input("--embedding", options.embedding_file);
+    add_input("--prompts-file", options.prompts_file);
+    for (const auto &source : options.prompts)
+        if (source.is_file) add_input("prompt file", source.value);
+
+    // Output directories must not be an input path (file or directory).
+    for (const auto &input : inputs) {
+        for (const auto &dir : output_dirs) {
+            if (input.canonical == dir.canonical)
+                throw std::runtime_error(std::string("output path conflict: ") + dir.flag +
+                                         " (" + dir.original.string() +
+                                         ") conflicts with input " + input.label + " (" +
+                                         input.original.string() + ")");
+        }
+        const auto parent = input.canonical.parent_path();
+        const std::string filename = input.canonical.filename().string();
+        if (has_condition && parent == condition_dir &&
+            is_contract_condition_output_name(filename))
+            throw std::runtime_error("output path conflict: input " +
+                                     std::string(input.label) + " (" +
+                                     input.original.string() +
+                                     ") matches a file managed by --condition-out");
+        if (has_features && parent == features_dir &&
+            is_contract_feature_name_including_temp(filename))
+            throw std::runtime_error("output path conflict: input " +
+                                     std::string(input.label) + " (" +
+                                     input.original.string() +
+                                     ") matches a file managed by --features-out");
+        if (has_out && parent == out_dir && is_contract_motion_name_including_temp(filename))
+            throw std::runtime_error("output path conflict: input " +
+                                     std::string(input.label) + " (" +
+                                     input.original.string() +
+                                     ") matches a file managed by --out");
+    }
+
+    if (has_condition) {
+        for (const char *name : {"observed.f32", "mask.f32", "meta.json"}) {
+            const std::filesystem::path target =
+                std::filesystem::path(options.condition_out) / name;
+            check_output_file_target(target, "--condition-out");
+            check_output_parent_directories(target, "--condition-out");
+            const auto target_canonical = normalize_for_conflict(target);
+            for (const auto &input : inputs)
+                if (target_canonical == input.canonical)
+                    throw std::runtime_error("output path conflict: --condition-out/" +
+                                             std::string(name) + " would overwrite input " +
+                                             input.label + " (" + input.original.string() + ")");
+        }
+    }
+
+    if (!options.stats_out.empty()) {
+        const std::filesystem::path stats_original(options.stats_out);
+        check_output_file_target(stats_original, "--stats-out");
+        check_output_parent_directories(stats_original, "--stats-out");
+        const auto stats_canonical = normalize_for_conflict(stats_original);
+        if (has_condition &&
+            path_within_or_equal_for_conflict(stats_canonical, condition_dir))
+            throw std::runtime_error(
+                "output path conflict: --stats-out must not be inside --condition-out: " +
+                stats_original.string());
+        if (has_features &&
+            path_within_or_equal_for_conflict(stats_canonical, features_dir))
+            throw std::runtime_error(
+                "output path conflict: --stats-out must not be inside --features-out: " +
+                stats_original.string());
+        if (has_out) {
+            if (path_within_or_equal_for_conflict(stats_canonical, out_dir))
+                throw std::runtime_error(
+                    "output path conflict: --stats-out must not be inside --out: " +
+                    stats_original.string());
+        }
+        for (const auto &input : inputs) {
+            if (stats_canonical == input.canonical)
+                throw std::runtime_error("output path conflict: --stats-out (" +
+                                         stats_original.string() + ") would overwrite input " +
+                                         input.label + " (" + input.original.string() + ")");
+        }
+        const auto stats_temp_canonical =
+            normalize_for_conflict(std::filesystem::path(options.stats_out + ".tmp"));
+        for (const auto &input : inputs) {
+            if (stats_temp_canonical == input.canonical)
+                throw std::runtime_error(
+                    "output path conflict: --stats-out temporary file would overwrite input " +
+                    std::string(input.label) + " (" + input.original.string() + ")");
+        }
+    }
+}
+
+void validate_planned_output_targets(const cli_options &options, unsigned sample_count) {
+    const bool multi = sample_count > 1;
+    if (!options.condition_out.empty()) {
+        const std::filesystem::path directory(options.condition_out);
+        for (const char *name : {"observed.f32", "mask.f32", "meta.json"}) {
+            const auto target = directory / name;
+            check_output_file_target(target, "--condition-out");
+            check_output_parent_directories(target, "--condition-out");
+        }
+    }
+    if (!options.stats_out.empty()) {
+        const std::filesystem::path target(options.stats_out);
+        check_output_file_target(target, "--stats-out");
+        check_output_parent_directories(target, "--stats-out");
+    }
+    if (!options.features_out.empty()) {
+        const std::filesystem::path directory(options.features_out);
+        for (unsigned sample = 0; sample < sample_count; ++sample) {
+            const std::string suffix = sample_suffix(sample, multi);
+            const auto feature_target = directory / ("features" + suffix + ".f32");
+            const auto meta_target = directory / ("meta" + suffix + ".json");
+            check_output_file_target(feature_target, "--features-out");
+            check_output_file_target(meta_target, "--features-out");
+            check_output_parent_directories(feature_target, "--features-out");
+            check_output_parent_directories(meta_target, "--features-out");
+        }
+    }
+    if (!options.out_dir.empty()) {
+        const std::filesystem::path directory(options.out_dir);
+        for (unsigned sample = 0; sample < sample_count; ++sample) {
+            const std::string suffix = sample_suffix(sample, multi);
+            const auto root_target = directory / ("root_positions" + suffix + ".f32");
+            const auto rotation_target =
+                directory / ("local_rotations_xyzw" + suffix + ".f32");
+            check_output_file_target(root_target, "--out");
+            check_output_file_target(rotation_target, "--out");
+            check_output_parent_directories(root_target, "--out");
+            check_output_parent_directories(rotation_target, "--out");
+        }
+    }
+}
+
+struct external_condition_inputs {
+    std::string constraints_json;
+    std::vector<float> observed;
+    std::vector<float> mask;
+    std::vector<float> headings;
+};
+
+external_condition_inputs read_external_condition_inputs(
+    const cli_options &options, const std::vector<unsigned> &frame_counts) {
+    external_condition_inputs inputs;
     // Defensive duplicate of the run_flag_mode check: keep the helper safe for
     // any future caller that bypasses the CLI front end.
     if (!options.constraints_file.empty() &&
         (!options.observed_file.empty() || !options.mask_file.empty()))
         throw std::runtime_error("--constraints cannot be combined with --observed/--mask; "
                                  "supply exactly one conditioning source");
-    kimodo::motion_condition condition;
-    bool supplied = false;
     if (!options.constraints_file.empty()) {
         if (std::adjacent_find(frame_counts.begin(), frame_counts.end(),
                                std::not_equal_to<unsigned>()) != frame_counts.end())
             throw std::runtime_error("--constraints requires one shared frame count per batch");
-        const std::string json = read_text_file(options.constraints_file);
-        auto built = model.build_constraint_condition(json, frame_counts.front(), num_samples);
+        inputs.constraints_json = read_text_file(options.constraints_file);
+    }
+    if (!options.observed_file.empty() || !options.mask_file.empty()) {
+        if (options.observed_file.empty() || options.mask_file.empty())
+            throw std::runtime_error("--observed and --mask must be supplied together");
+        inputs.observed = read_f32_file(options.observed_file);
+        inputs.mask = read_f32_file(options.mask_file);
+    }
+    if (!options.headings_file.empty()) {
+        inputs.headings = read_f32_file(options.headings_file);
+        if (inputs.headings.size() != frame_counts.size())
+            throw std::runtime_error("--headings-file must contain one F32 value per sample");
+    }
+    return inputs;
+}
+
+std::optional<kimodo::motion_condition> build_external_condition(
+    kimodo::model &model, const cli_options &options,
+    external_condition_inputs &inputs, const std::vector<unsigned> &frame_counts) {
+    const unsigned num_samples = static_cast<unsigned>(frame_counts.size());
+    const unsigned max_frames = *std::max_element(frame_counts.begin(), frame_counts.end());
+    const unsigned dim = model.info().motion_dim;
+    kimodo::motion_condition condition;
+    bool supplied = false;
+    if (!options.constraints_file.empty()) {
+        auto built = model.build_constraint_condition(inputs.constraints_json,
+                                                      frame_counts.front(), num_samples);
         if (!built) throw std::runtime_error(built.error());
         condition = std::move(*built);
         supplied = true;
     }
     if (!options.observed_file.empty() || !options.mask_file.empty()) {
-        if (options.observed_file.empty() || options.mask_file.empty())
-            throw std::runtime_error("--observed and --mask must be supplied together");
         const std::size_t expected = static_cast<std::size_t>(num_samples) * max_frames * dim;
-        condition.observed = read_f32_file(options.observed_file);
-        condition.mask = read_f32_file(options.mask_file);
+        condition.observed = std::move(inputs.observed);
+        condition.mask = std::move(inputs.mask);
         if (condition.observed.size() != expected || condition.mask.size() != expected)
             throw std::runtime_error("--observed/--mask must contain num_samples*max_frames*motion_dim F32 values");
         if (options.observed_raw) {
@@ -318,9 +832,7 @@ std::optional<kimodo::motion_condition> build_external_condition(
         supplied = true;
     }
     if (!options.headings_file.empty()) {
-        condition.first_heading = read_f32_file(options.headings_file);
-        if (condition.first_heading.size() != num_samples)
-            throw std::runtime_error("--headings-file must contain one F32 value per sample");
+        condition.first_heading = std::move(inputs.headings);
         supplied = true;
     }
     if (!supplied) return std::nullopt;
@@ -351,11 +863,15 @@ void write_condition_output(kimodo::model &model, const kimodo::motion_condition
                             const cli_options &options,
                             const std::vector<unsigned> &frame_counts) {
     const std::filesystem::path directory(options.condition_out);
-    std::filesystem::create_directories(directory);
-    write_f32(directory / "observed.f32", condition.observed);
-    write_f32(directory / "mask.f32", condition.mask);
+    // Build every byte of the contract before touching the filesystem so a
+    // failure (stats, constraints hash, ...) leaves the previous outputs intact.
     auto stats = model.motion_statistics();
     if (!stats) throw std::runtime_error(stats.error());
+    const std::string observed_sha =
+        sha256_memory_hex(condition.observed.data(),
+                          condition.observed.size() * sizeof(float));
+    const std::string mask_sha =
+        sha256_memory_hex(condition.mask.data(), condition.mask.size() * sizeof(float));
     const unsigned frames = *std::max_element(frame_counts.begin(), frame_counts.end());
     std::size_t mask_true = 0;
     for (const float value : condition.mask) mask_true += value > 0.5f ? 1 : 0;
@@ -388,10 +904,23 @@ void write_condition_output(kimodo::model &model, const kimodo::motion_condition
         meta += "  \"constraints\": {\"path\": \"" + kimodo::detail::json_escape(options.constraints_file) +
                 "\", \"sha256\": \"" + sha256_file_hex(options.constraints_file) + "\"},\n";
     }
-    meta += "  \"observed_sha256\": \"" + sha256_file_hex(directory / "observed.f32") + "\",\n";
-    meta += "  \"mask_sha256\": \"" + sha256_file_hex(directory / "mask.f32") + "\"\n";
+    meta += "  \"observed_sha256\": \"" + observed_sha + "\",\n";
+    meta += "  \"mask_sha256\": \"" + mask_sha + "\"\n";
     meta += "}\n";
-    write_text(directory / "meta.json", meta);
+
+    ensure_output_directory(directory);
+    staged_file_set staged;
+    staged.stage(directory / "observed.f32",
+                 condition.observed.empty()
+                     ? nullptr
+                     : reinterpret_cast<const char *>(condition.observed.data()),
+                 condition.observed.size() * sizeof(float));
+    staged.stage(directory / "mask.f32",
+                 condition.mask.empty() ? nullptr
+                                        : reinterpret_cast<const char *>(condition.mask.data()),
+                 condition.mask.size() * sizeof(float));
+    staged.stage(directory / "meta.json", meta.empty() ? nullptr : meta.data(), meta.size());
+    staged.commit();
 }
 
 std::string read_prompt_source(const prompt_source &source) {
@@ -445,9 +974,9 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
     if (!options.prompts_file.empty()) {
         if (!options.prompts.empty())
             throw std::runtime_error("--prompts-file cannot be combined with --text/--prompt");
-        plan.prompts = read_prompt_lines(options.prompts_file);
         if (plan.embedding_mode)
             throw std::runtime_error("--prompts-file cannot be combined with --embedding");
+        plan.prompts = read_prompt_lines(options.prompts_file);
     } else {
         for (const prompt_source &source : options.prompts)
             plan.prompts.push_back(read_prompt_source(source));
@@ -467,7 +996,8 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
             if (is_blank_text(prompt))
                 throw std::runtime_error("multi-prompt segments must contain a non-empty prompt");
         if (options.num_frames.empty()) {
-            if (options.frames == 0) throw std::runtime_error("--frames or --num-frames is required");
+            if (!options.frames_given)
+                throw std::runtime_error("--frames or --num-frames is required");
             plan.segment_frames.assign(plan.prompts.size(), options.frames);
         } else {
             if (options.num_frames.size() != plan.prompts.size())
@@ -480,12 +1010,13 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
         throw std::runtime_error("multi-prompt mode requires at least one segment");
     if (plan.segment_frames.size() > 16)
         throw std::runtime_error("multi-prompt mode supports at most 16 segments");
-    if (options.frames != 0)
+    if (options.frames_given)
         for (const unsigned frames : plan.segment_frames)
             if (frames != options.frames)
                 throw std::runtime_error("--frames contradicts the --num-frames list");
     if (plan.segment_frames.size() > 1 && plan.transition_frames == 0)
         throw std::runtime_error("--num-transition-frames must be in 1..60 for multi-segment runs");
+    std::uint64_t total_frames = 0;
     for (std::size_t index = 0; index < plan.segment_frames.size(); ++index) {
         const unsigned frames = plan.segment_frames[index];
         if (frames < 2 || frames > 10000)
@@ -493,8 +1024,101 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
         if (plan.segment_frames.size() > 1 && plan.transition_frames >= frames)
             throw std::runtime_error("--num-transition-frames must be shorter than "
                                      "every sequence segment");
+        total_frames += frames;
     }
+    if (total_frames == 0 || total_frames > 10000)
+        throw std::runtime_error("total sequence frames must be in 1..10000");
     return plan;
+}
+
+struct feature_output_context {
+    std::string prompt;
+    std::vector<std::string> prompts;
+    std::vector<unsigned> segment_frames;
+    unsigned transition_frames = 0;
+    std::uint64_t seed = 42;
+    unsigned diffusion_steps = 100;
+    kimodo::cfg_type cfg = kimodo::cfg_type::separated;
+    float text_cfg_weight = 2.f;
+    float constraint_cfg_weight = 2.f;
+    const std::vector<float> *first_headings = nullptr;
+    std::optional<float> first_heading;
+    std::string constraints_path;
+    std::string constraints_sha256;
+    const kimodo::motion_stats *stats = nullptr;
+};
+
+kimodo::motion_features_meta make_feature_output_meta(const feature_output_context &context,
+                                                      unsigned sample) {
+    kimodo::motion_features_meta meta;
+    meta.prompt = context.prompt;
+    meta.seed = context.seed;
+    meta.diffusion_steps = context.diffusion_steps;
+    meta.cfg = context.cfg;
+    meta.text_cfg_weight = context.text_cfg_weight;
+    meta.constraint_cfg_weight = context.constraint_cfg_weight;
+    if (context.first_headings && !context.first_headings->empty())
+        meta.first_heading_angle = (*context.first_headings)[sample];
+    else if (context.first_heading)
+        meta.first_heading_angle = *context.first_heading;
+    meta.prompts = context.prompts;
+    meta.segment_frames = context.segment_frames;
+    meta.num_transition_frames = context.transition_frames;
+    meta.constraints_path = context.constraints_path;
+    meta.constraints_sha256 = context.constraints_sha256;
+    if (context.stats) {
+        meta.include_stats = true;
+        meta.stats = *context.stats;
+    }
+    return meta;
+}
+
+void write_features_output(const std::filesystem::path &directory,
+                           const kimodo::motion_features &features,
+                           const feature_output_context &context) {
+    ensure_output_directory(directory);
+    staged_file_set staged;
+    std::vector<std::string> new_names;
+    new_names.reserve(static_cast<std::size_t>(features.num_samples) * 2);
+    const bool multi = features.num_samples > 1;
+    for (unsigned sample = 0; sample < features.num_samples; ++sample) {
+        auto slice = kimodo::motion_features_sample(features, sample);
+        if (!slice) throw std::runtime_error(slice.error());
+        const std::string suffix = sample_suffix(sample, multi);
+        const std::string feature_name = "features" + suffix + ".f32";
+        const std::string meta_name = "meta" + suffix + ".json";
+        new_names.push_back(feature_name);
+        new_names.push_back(meta_name);
+        const kimodo::motion_features_meta meta = make_feature_output_meta(context, sample);
+        const std::string meta_text = kimodo::motion_features_meta_json(*slice, meta);
+        staged.stage(directory / feature_name,
+                     slice->data.empty()
+                         ? nullptr
+                         : reinterpret_cast<const char *>(slice->data.data()),
+                     slice->data.size() * sizeof(float));
+        staged.stage(directory / meta_name,
+                     meta_text.empty() ? nullptr : meta_text.data(), meta_text.size());
+    }
+    staged.commit();
+    remove_stale_feature_outputs(directory, new_names);
+}
+
+void write_motion_features_output(const std::filesystem::path &directory, kimodo::model &model,
+                                  const kimodo::motion_features &features) {
+    staged_file_set staged;
+    std::vector<std::string> new_names;
+    new_names.reserve(static_cast<std::size_t>(features.num_samples) * 2);
+    const bool multi = features.num_samples > 1;
+    for (unsigned sample = 0; sample < features.num_samples; ++sample) {
+        auto decoded = model.decode_features(features, sample);
+        if (!decoded) throw std::runtime_error(decoded.error());
+        const std::string suffix = sample_suffix(sample, multi);
+        new_names.push_back("root_positions" + suffix + ".f32");
+        new_names.push_back("local_rotations_xyzw" + suffix + ".f32");
+        stage_motion_output(directory, *decoded, suffix, staged);
+    }
+    staged.commit();
+    remove_stale_motion_outputs(directory, new_names);
 }
 
 // Upstream _multiprompt flag-mode path: one prompt/embedding per segment,
@@ -503,6 +1127,18 @@ multi_prompt_plan resolve_multi_prompt(const cli_options &options) {
 // post_process_motion); per-segment postprocessing remains a Python option.
 void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) {
     const multi_prompt_plan plan = resolve_multi_prompt(options);
+    validate_planned_output_targets(options, plan.num_samples);
+    std::optional<std::array<float, kimodo::embedding_width>> embedding;
+    if (plan.embedding_mode) {
+        const auto embedding_values = read_f32_file(options.embedding_file);
+        if (embedding_values.size() != kimodo::embedding_width)
+            throw std::runtime_error("--embedding must contain exactly 4096 F32 values");
+        embedding.emplace();
+        std::copy(embedding_values.begin(), embedding_values.end(), embedding->begin());
+    }
+    std::string constraints_json;
+    if (!options.constraints_file.empty())
+        constraints_json = read_text_file(options.constraints_file);
     auto loaded = kimodo::model::load(options.model_path, options.text_path);
     if (!loaded) throw std::runtime_error(loaded.error());
     kimodo::model &model = **loaded;
@@ -517,18 +1153,10 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
         feature_options.has_first_heading_angle = true;
         feature_options.first_heading_angle = *options.first_heading;
     }
-    std::string constraints_json;
-    if (!options.constraints_file.empty())
-        constraints_json = read_text_file(options.constraints_file);
     kimodo::motion_features features;
     if (plan.embedding_mode) {
-        const auto embedding_values = read_f32_file(options.embedding_file);
-        if (embedding_values.size() != kimodo::embedding_width)
-            throw std::runtime_error("--embedding must contain exactly 4096 F32 values");
-        std::array<float, kimodo::embedding_width> embedding{};
-        std::copy(embedding_values.begin(), embedding_values.end(), embedding.begin());
         const std::vector<std::array<float, kimodo::embedding_width>> embeddings(
-            plan.segment_frames.size(), embedding);
+            plan.segment_frames.size(), *embedding);
         auto generated = model.generate_embedding_features_sequence(
             embeddings, plan.segment_frames, plan.transition_frames, feature_options,
             constraints_json);
@@ -554,42 +1182,25 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
         write_stats_file(options.stats_out, *stats);
     }
     if (!options.features_out.empty()) {
-        std::filesystem::create_directories(options.features_out);
-        remove_stale_feature_outputs(options.features_out);
-        const bool multi = features.num_samples > 1;
-        for (unsigned sample = 0; sample < features.num_samples; ++sample) {
-            auto slice = kimodo::motion_features_sample(features, sample);
-            if (!slice) throw std::runtime_error(slice.error());
-            const std::string suffix = sample_suffix(sample, multi);
-            write_f32(std::filesystem::path(options.features_out) / ("features" + suffix + ".f32"),
-                      slice->data);
-            kimodo::motion_features_meta meta;
-            meta.prompt = plan.prompts.empty() ? std::string() : plan.prompts.front();
-            meta.seed = options.seed;
-            meta.diffusion_steps = options.steps;
-            meta.cfg = cfg.type;
-            meta.text_cfg_weight = cfg.text;
-            meta.constraint_cfg_weight = cfg.constraint;
-            if (options.first_heading) meta.first_heading_angle = *options.first_heading;
-            meta.prompts = plan.prompts;
-            meta.segment_frames = plan.segment_frames;
-            meta.num_transition_frames = plan.transition_frames;
-            meta.constraints_path = options.constraints_file;
-            if (!options.constraints_file.empty())
-                meta.constraints_sha256 = sha256_file_hex(options.constraints_file);
-            if (stats) { meta.include_stats = true; meta.stats = *stats; }
-            write_text(std::filesystem::path(options.features_out) / ("meta" + suffix + ".json"),
-                       kimodo::motion_features_meta_json(*slice, meta));
-        }
+        feature_output_context context;
+        context.prompt = plan.prompts.empty() ? std::string() : plan.prompts.front();
+        context.prompts = plan.prompts;
+        context.segment_frames = plan.segment_frames;
+        context.transition_frames = plan.transition_frames;
+        context.seed = options.seed;
+        context.diffusion_steps = options.steps;
+        context.cfg = cfg.type;
+        context.text_cfg_weight = cfg.text;
+        context.constraint_cfg_weight = cfg.constraint;
+        context.first_heading = options.first_heading;
+        context.constraints_path = options.constraints_file;
+        if (!options.constraints_file.empty())
+            context.constraints_sha256 = sha256_file_hex(options.constraints_file);
+        context.stats = stats ? &*stats : nullptr;
+        write_features_output(options.features_out, features, context);
     }
     if (!options.out_dir.empty()) {
-        std::filesystem::create_directories(options.out_dir);
-        const bool multi = features.num_samples > 1;
-        for (unsigned sample = 0; sample < features.num_samples; ++sample) {
-            auto decoded = model.decode_features(features, sample);
-            if (!decoded) throw std::runtime_error(decoded.error());
-            write_motion(options.out_dir, *decoded, sample_suffix(sample, multi));
-        }
+        write_motion_features_output(options.out_dir, model, features);
     }
     std::cout << "generated " << features.num_samples << " multi-prompt sample(s), frames "
               << features.max_frames << " (segments:";
@@ -601,6 +1212,9 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
 void run_flag_mode(int argc, char **argv) {
     const cli_options options = parse_flags(argc, argv);
     if (options.help) { print_usage(argv[0]); return; }
+    // Reject output path conflicts before any other option handling, input
+    // reading, weight loading, or file writes.
+    validate_output_paths(options);
     // constraints_json and an external observed/mask both define the same
     // conditioning tensor.  build_external_condition used to let the external
     // buffers silently replace the constraint condition; reject the ambiguous
@@ -620,6 +1234,7 @@ void run_flag_mode(int argc, char **argv) {
     if (options.first_heading && !options.headings_file.empty())
         throw std::runtime_error("--first-heading-angle and --headings-file are mutually exclusive");
     const resolved_cfg cfg = resolve_cfg(options);
+    // All numeric ranges/float finiteness were validated while parsing flags.
     // An empty/whitespace --text value is treated as no prompt source (upstream
     // zeroes an empty prompt; the C++ CLI keeps the legacy "missing prompt"
     // rejection).  More than one prompt source, --prompts-file, or an explicit
@@ -642,23 +1257,44 @@ void run_flag_mode(int argc, char **argv) {
     std::vector<unsigned> frame_counts;
     if (!options.num_frames.empty()) {
         frame_counts = options.num_frames;
-        if (options.frames != 0 && options.frames != frame_counts.front())
+        if (options.frames_given && options.frames != frame_counts.front())
             throw std::runtime_error("--frames contradicts the first --num-frames value");
         if (options.num_samples != 1 && options.num_samples != frame_counts.size())
             throw std::runtime_error("--num-samples contradicts the --num-frames list");
     } else {
-        if (options.frames == 0) throw std::runtime_error("--frames or --num-frames is required");
+        if (!options.frames_given)
+            throw std::runtime_error("--frames or --num-frames is required");
         if (options.num_samples == 0 || options.num_samples > 256)
             throw std::runtime_error("--num-samples must be in 1..256");
         frame_counts.assign(options.num_samples, options.frames);
     }
     for (const unsigned value : frame_counts)
         if (value < 1 || value > 10000) throw std::runtime_error("frames must be in 1..10000");
+    if (frame_counts.size() > 256)
+        throw std::runtime_error("num_samples must be in 1..256");
+    validate_planned_output_targets(options, static_cast<unsigned>(frame_counts.size()));
+    // Read and parse all inputs that do not need model dimensions before
+    // loading the (potentially multi-GB) text bundle.
+    external_condition_inputs external_inputs =
+        read_external_condition_inputs(options, frame_counts);
+    std::string prompt;
+    if (sources != 0 && options.embedding_file.empty())
+        prompt = read_prompt_source(options.prompts.front());
+    std::optional<std::array<float, kimodo::embedding_width>> embedding;
+    if (!options.embedding_file.empty()) {
+        const auto embedding_values = read_f32_file(options.embedding_file);
+        if (embedding_values.size() != kimodo::embedding_width)
+            throw std::runtime_error("--embedding must contain exactly 4096 F32 values");
+        embedding.emplace();
+        std::copy(embedding_values.begin(), embedding_values.end(), embedding->begin());
+    }
+    std::vector<float> noise_values;
+    if (!options.noise_file.empty()) noise_values = read_f32_file(options.noise_file);
     auto loaded = kimodo::model::load(options.model_path, options.text_path);
     if (!loaded) throw std::runtime_error(loaded.error());
     kimodo::model &model = **loaded;
     const unsigned num_samples = static_cast<unsigned>(frame_counts.size());
-    auto condition = build_external_condition(model, options, frame_counts);
+    auto condition = build_external_condition(model, options, external_inputs, frame_counts);
     if (!options.condition_out.empty()) {
         if (!condition || condition->observed.empty())
             throw std::runtime_error("--condition-out requires --constraints or --observed/--mask");
@@ -687,22 +1323,16 @@ void run_flag_mode(int argc, char **argv) {
         feature_options.has_first_heading_angle = true;
         feature_options.first_heading_angle = *options.first_heading;
     }
-    if (!options.noise_file.empty()) feature_options.initial_noise = read_f32_file(options.noise_file);
+    if (!noise_values.empty()) feature_options.initial_noise = std::move(noise_values);
     kimodo::motion_features features;
-    std::string prompt;
-    if (!options.embedding_file.empty()) {
-        const auto embedding_values = read_f32_file(options.embedding_file);
-        if (embedding_values.size() != kimodo::embedding_width)
-            throw std::runtime_error("--embedding must contain exactly 4096 F32 values");
-        std::array<float, kimodo::embedding_width> embedding{};
-        std::copy(embedding_values.begin(), embedding_values.end(), embedding.begin());
-        const std::vector<std::array<float, kimodo::embedding_width>> embeddings(num_samples, embedding);
+    if (embedding) {
+        const std::vector<std::array<float, kimodo::embedding_width>> embeddings(num_samples,
+                                                                                 *embedding);
         auto generated = model.generate_embedding_features(
             embeddings, feature_options, condition ? &*condition : nullptr);
         if (!generated) throw std::runtime_error(generated.error());
         features = std::move(*generated);
     } else {
-        prompt = read_prompt_source(options.prompts.front());
         const std::string prompts[] = {prompt};
         auto generated = model.generate_text_features(
             prompts, feature_options, condition ? &*condition : nullptr);
@@ -710,42 +1340,23 @@ void run_flag_mode(int argc, char **argv) {
         features = std::move(*generated);
     }
     if (!options.features_out.empty()) {
-        std::filesystem::create_directories(options.features_out);
-        remove_stale_feature_outputs(options.features_out);
-        const bool multi = features.num_samples > 1;
-        for (unsigned sample = 0; sample < features.num_samples; ++sample) {
-            auto slice = kimodo::motion_features_sample(features, sample);
-            if (!slice) throw std::runtime_error(slice.error());
-            const std::string suffix = sample_suffix(sample, multi);
-            write_f32(std::filesystem::path(options.features_out) / ("features" + suffix + ".f32"),
-                      slice->data);
-            kimodo::motion_features_meta meta;
-            meta.prompt = prompt;
-            meta.seed = options.seed;
-            meta.diffusion_steps = options.steps;
-            meta.cfg = cfg.type;
-            meta.text_cfg_weight = cfg.text;
-            meta.constraint_cfg_weight = cfg.constraint;
-            if (condition && !condition->first_heading.empty())
-                meta.first_heading_angle = condition->first_heading[sample];
-            else if (options.first_heading)
-                meta.first_heading_angle = *options.first_heading;
-            meta.constraints_path = options.constraints_file;
-            if (!options.constraints_file.empty())
-                meta.constraints_sha256 = sha256_file_hex(options.constraints_file);
-            if (stats) { meta.include_stats = true; meta.stats = *stats; }
-            write_text(std::filesystem::path(options.features_out) / ("meta" + suffix + ".json"),
-                       kimodo::motion_features_meta_json(*slice, meta));
-        }
+        feature_output_context context;
+        context.prompt = prompt;
+        context.seed = options.seed;
+        context.diffusion_steps = options.steps;
+        context.cfg = cfg.type;
+        context.text_cfg_weight = cfg.text;
+        context.constraint_cfg_weight = cfg.constraint;
+        context.first_headings = condition ? &condition->first_heading : nullptr;
+        context.first_heading = options.first_heading;
+        context.constraints_path = options.constraints_file;
+        if (!options.constraints_file.empty())
+            context.constraints_sha256 = sha256_file_hex(options.constraints_file);
+        context.stats = stats ? &*stats : nullptr;
+        write_features_output(options.features_out, features, context);
     }
     if (!options.out_dir.empty()) {
-        std::filesystem::create_directories(options.out_dir);
-        const bool multi = features.num_samples > 1;
-        for (unsigned sample = 0; sample < features.num_samples; ++sample) {
-            auto decoded = model.decode_features(features, sample);
-            if (!decoded) throw std::runtime_error(decoded.error());
-            write_motion(options.out_dir, *decoded, sample_suffix(sample, multi));
-        }
+        write_motion_features_output(options.out_dir, model, features);
     }
     std::cout << "generated " << features.num_samples << " sample(s), frames ";
     for (std::size_t i = 0; i < features.frames.size(); ++i) {
@@ -763,7 +1374,17 @@ int main(int argc, char **argv) try {
         return 0;
     }
     if (argc == 4 && std::string_view(argv[1]) == "--server") {
-        auto model = kimodo::model::load(argv[2], argv[3]);
+        const kimodo_cli::server_path_policy path_policy =
+            kimodo_cli::server_path_policy::from_environment();
+        const std::filesystem::path model_canonical = normalize_for_conflict(argv[2]);
+        // Like the flag-mode positional TEXT_BUNDLE, "-" selects a motion-only
+        // server (requests fail at text encoding until a bundle is supplied).
+        const std::string text_argument =
+            (std::string_view(argv[3]) == "-") ? std::string() : std::string(argv[3]);
+        const std::filesystem::path text_canonical =
+            text_argument.empty() ? std::filesystem::path{}
+                                  : normalize_for_conflict(text_argument);
+        auto model = kimodo::model::load(argv[2], text_argument);
         if (!model) throw std::runtime_error(model.error());
         std::string line;
         while (std::getline(std::cin, line)) {
@@ -771,19 +1392,51 @@ int main(int argc, char **argv) try {
                 const auto fields = split_fields(line);
                 if (fields.size() < 6 || (fields.size() - 4) % 2 != 0)
                     throw std::runtime_error("invalid server request");
-                const auto transition = kimodo::detail::parse_count_or_throw<unsigned>(fields[0], "num-transition-frames");
-                const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(fields[1], "steps");
-                const auto seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(fields[2], "seed");
-                std::vector<kimodo::prompt_segment> segments;
-                for (size_t index = 4; index < fields.size(); index += 2) {
-                    std::ifstream prompt_file(fields[index + 1]);
-                    const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
-                    if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read sequence prompt");
-                    segments.push_back({prompt, kimodo::detail::parse_count_or_throw<unsigned>(fields[index], "frames")});
+                const std::size_t segment_count = (fields.size() - 4) / 2;
+                if (segment_count < 1 || segment_count > 16)
+                    throw std::runtime_error("sequence requires 1..16 prompt segments");
+                const auto transition =
+                    parse_bounded_unsigned(fields[0], "num-transition-frames", 1, 60);
+                const auto steps = parse_bounded_unsigned(fields[1], "steps", 1, 1000);
+                const auto seed =
+                    kimodo::detail::parse_count_or_throw<std::uint64_t>(fields[2], "seed");
+                const auto output_directory = path_policy.resolve_output_directory(fields[3]);
+                if (output_directory == model_canonical ||
+                    (!text_canonical.empty() && output_directory == text_canonical))
+                    throw std::runtime_error(
+                        "server output directory conflicts with a model input path");
+                struct pending_segment {
+                    unsigned frames;
+                    std::filesystem::path prompt_path;
+                };
+                std::vector<pending_segment> pending;
+                pending.reserve(segment_count);
+                for (std::size_t index = 4, segment_index = 0; index < fields.size();
+                     index += 2, ++segment_index) {
+                    const auto frames = parse_bounded_unsigned(fields[index], "frames", 2, 300);
+                    if (segment_index > 0 && transition >= frames)
+                        throw std::runtime_error(
+                            "transition must be shorter than every following segment");
+                    const auto prompt_path = path_policy.resolve_prompt_file(fields[index + 1]);
+                    if (prompt_path == model_canonical ||
+                        (!text_canonical.empty() && prompt_path == text_canonical))
+                        throw std::runtime_error(
+                            "server prompt path conflicts with a model input path");
+                    pending.push_back({frames, prompt_path});
                 }
-                auto motion = (*model)->generate_text_sequence(segments, transition, steps, seed, 2.F, 2.F);
+                std::vector<kimodo::prompt_segment> segments;
+                segments.reserve(pending.size());
+                for (const auto &item : pending) {
+                    std::ifstream prompt_file(item.prompt_path);
+                    const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
+                    if (!prompt_file && prompt.empty())
+                        throw std::runtime_error("cannot read sequence prompt");
+                    segments.push_back({prompt, item.frames});
+                }
+                auto motion = (*model)->generate_text_sequence(segments, transition, steps, seed,
+                                                               2.F, 2.F);
                 if (!motion) throw std::runtime_error(motion.error());
-                write_motion(fields[3], *motion);
+                write_motion(output_directory, *motion);
                 std::cout << "OK\t" << motion->frames << '\t' << motion->joints << '\n' << std::flush;
             } catch (const std::exception &error) {
                 std::cout << "ERR\t" << protocol_error(error.what()) << '\n' << std::flush;
@@ -793,15 +1446,43 @@ int main(int argc, char **argv) try {
     }
     if (argc >= 10 && std::string_view(argv[3]) == "--sequence") {
         if ((argc - 8) % 2 != 0) throw std::runtime_error("sequence requires FRAME PROMPT.txt pairs");
-        const auto transition = kimodo::detail::parse_count_or_throw<unsigned>(argv[4], "num-transition-frames");
-        const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(argv[5], "steps");
-        const auto seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(argv[6], "seed");
+        const std::size_t segment_count = static_cast<std::size_t>((argc - 8) / 2);
+        if (segment_count < 1 || segment_count > 16)
+            throw std::runtime_error("sequence requires 1..16 prompt segments");
+        const auto transition =
+            parse_bounded_unsigned(argv[4], "num-transition-frames", 1, 60);
+        const auto steps = parse_bounded_unsigned(argv[5], "steps", 1, 1000);
+        const auto seed =
+            kimodo::detail::parse_count_or_throw<std::uint64_t>(argv[6], "seed");
+        struct pending_segment {
+            unsigned frames;
+            std::string prompt_path;
+        };
+        std::vector<pending_segment> pending;
+        pending.reserve(segment_count);
+        for (int index = 8, segment_index = 0; index < argc; index += 2, ++segment_index) {
+            const auto frames = parse_bounded_unsigned(argv[index], "frames", 2, 300);
+            if (segment_index > 0 && transition >= frames)
+                throw std::runtime_error(
+                    "transition must be shorter than every following segment");
+            pending.push_back({frames, argv[index + 1]});
+        }
+        cli_options output_options;
+        output_options.model_path = argv[1];
+        output_options.text_path = argv[2];
+        for (const auto &item : pending)
+            output_options.prompts.push_back({item.prompt_path, true});
+        output_options.out_dir = argv[7];
+        validate_output_paths(output_options);
+        validate_planned_output_targets(output_options, 1);
         std::vector<kimodo::prompt_segment> segments;
-        for (int index=8; index<argc; index+=2) {
-            std::ifstream prompt_file(argv[index+1]);
+        segments.reserve(pending.size());
+        for (const auto &item : pending) {
+            std::ifstream prompt_file(item.prompt_path);
             const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
-            if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read sequence prompt");
-            segments.push_back({prompt, kimodo::detail::parse_count_or_throw<unsigned>(argv[index], "frames")});
+            if (!prompt_file && prompt.empty())
+                throw std::runtime_error("cannot read sequence prompt");
+            segments.push_back({prompt, item.frames});
         }
         auto model = kimodo::model::load(argv[1], argv[2]);
         if (!model) throw std::runtime_error(model.error());
@@ -819,12 +1500,19 @@ int main(int argc, char **argv) try {
         print_usage(argv[0]);
         return 2;
     }
+    const auto frames = parse_bounded_unsigned(argv[4], "frames", 1, 10000);
+    const auto steps = parse_bounded_unsigned(argv[5], "steps", 1, 1000);
+    const auto seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(argv[6], "seed");
+    cli_options output_options;
+    output_options.model_path = argv[1];
+    output_options.text_path = argv[2];
+    output_options.prompts.push_back({argv[3], true});
+    output_options.out_dir = argv[7];
+    validate_output_paths(output_options);
+    validate_planned_output_targets(output_options, 1);
     std::ifstream prompt_file(argv[3]);
     const std::string prompt{std::istreambuf_iterator<char>(prompt_file), {}};
     if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read prompt");
-    const auto frames = kimodo::detail::parse_count_or_throw<unsigned>(argv[4], "frames");
-    const auto steps = kimodo::detail::parse_count_or_throw<unsigned>(argv[5], "steps");
-    const auto seed = kimodo::detail::parse_count_or_throw<std::uint64_t>(argv[6], "seed");
     auto model = kimodo::model::load(argv[1], argv[2]);
     if (!model) throw std::runtime_error(model.error());
     auto motion = (*model)->generate_text(prompt, frames, steps, seed, 2.F, 2.F);

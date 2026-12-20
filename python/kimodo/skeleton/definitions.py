@@ -4,8 +4,10 @@
 
 from pathlib import Path
 
-import numpy as np
 import torch
+
+from kimodo.assets import verify_skeleton_asset
+from kimodo.safe_io import load_npy_array
 
 from ..tools import ensure_batched
 from .base import SkeletonBase
@@ -170,7 +172,13 @@ class SOMASkeleton77(SkeletonBase):
             return self._relaxed_hands_rest_pose
 
         relaxed_hands_pose_path = Path(self.folder) / "relaxed_hands_rest_pose.npy"
-        relaxed_hands_rest_pose = torch.from_numpy(np.load(relaxed_hands_pose_path)).squeeze()
+        verified_path = verify_skeleton_asset(
+            relaxed_hands_pose_path,
+            expected_key=f"{type(self).name}/relaxed_hands_rest_pose.npy",
+        )
+        relaxed_hands_rest_pose = torch.from_numpy(
+            load_npy_array(verified_path, description="relaxed hands rest pose")
+        ).squeeze()
         self.register_buffer(
             "_relaxed_hands_rest_pose",
             relaxed_hands_rest_pose,

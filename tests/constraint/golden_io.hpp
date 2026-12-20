@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Tiny golden-data reader / comparison harness shared by the constraint module
@@ -46,6 +46,25 @@ inline std::vector<unsigned char> read_file(const std::filesystem::path& path, s
 }
 
 } // namespace detail
+
+// Exact mask comparison (L-026): masks are f32 0/1 values.  Require both sides
+// to be finite exact 0/1 numbers and compare the raw bits, so a corrupt 0.5 or
+// NaN value cannot compare equal after booleanization and -0.0 vs +0.0 is not
+// silently treated as bit-identical.
+inline std::size_t exact_mask_mismatches(std::span<const float> expected,
+                                         std::span<const float> actual) {
+    if (expected.size() != actual.size()) {
+        return expected.size() > actual.size() ? expected.size() : actual.size() + 1;
+    }
+    std::size_t mismatches = 0;
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        const bool expected_valid = expected[index] == 0.0F || expected[index] == 1.0F;
+        const bool actual_valid = actual[index] == 0.0F || actual[index] == 1.0F;
+        const bool equal_bits = std::memcmp(&expected[index], &actual[index], sizeof(float)) == 0;
+        if (!(expected_valid && actual_valid && equal_bits)) ++mismatches;
+    }
+    return mismatches;
+}
 
 class golden_dir {
   public:

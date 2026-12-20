@@ -274,9 +274,11 @@ pip install bvhio
 
 ### 6.1 Weight-free (always runnable)
 
-A bare `ctest` also runs the weight-dependent fixture tests below, and those
-fail on a checkout without downloaded GGUFs/fixtures. Use the model-free filter
-for a clean checkout:
+A bare `ctest` also registers the weight-dependent fixture tests below.  Those
+return 77 (ctest SKIP) when their local model/fixture/text arguments are absent,
+so a clean checkout reports SKIP instead of a vacuous pass or a failure (only a
+present-but-invalid model/fixture fails).  Use the model-free filter for a
+short clean-checkout run:
 
 ```sh
 ctest --test-dir build --output-on-failure -R 'constraint|integration'
@@ -289,29 +291,33 @@ Weight-free coverage:
 | Group | ctest names |
 |---|---|
 | Constraint module (pure C++) | `kimodo-constraint-math-test`, `kimodo-constraint-skeleton-test`, `kimodo-constraint-fk-test`, `kimodo-constraint-json-test`, `kimodo-constraint-conditioning-test`, `kimodo-constraint-conditioning-golden-test`, `kimodo-constraint-dump-test` |
-| Sampler/CFG/padding/feature contract | `kimodo-integration-cfg-test`, `kimodo-integration-schedule-test`, `kimodo-integration-padding-test`, `kimodo-integration-features-json-test`, `kimodo-integration-gguf-metadata-test`, `kimodo-integration-capi-features-test`, `kimodo-integration-constraint-features-test`, `kimodo-integration-cli-constraint-test`, `kimodo-integration-sequence-test` (T8b transition-blend alpha math) |
-| CLI argument/CFG rules | `kimodo-integration-cli-help-test`, `kimodo-integration-cli-bad-cfg-type-test`, `kimodo-integration-cli-nocfg-weights-test`, `kimodo-integration-cli-separated-single-weight-test`, `kimodo-integration-cli-multiprompt-help-test`, `kimodo-integration-cli-multiprompt-frames-test`, `kimodo-integration-cli-multiprompt-observed-test`, `kimodo-integration-cli-multiprompt-noise-test`, `kimodo-integration-cli-multiprompt-promptsfile-mix-test`, `kimodo-integration-cli-multiprompt-embedding-mix-test` |
+| Sampler/CFG/padding/feature contract | `kimodo-integration-cfg-test`, `kimodo-integration-cfg-dedup-test` (model-free CFG row deduplication mapping/key/shape), `kimodo-integration-schedule-test`, `kimodo-integration-padding-test`, `kimodo-integration-features-json-test`, `kimodo-integration-gguf-metadata-test`, `kimodo-integration-capi-features-test` (model-free assertions; weight-gated section runs when a model argument is present), `kimodo-integration-backend-environment-test`, `kimodo-integration-backend-environment-cpu-test` (one-time backend environment policy), `kimodo-integration-constraint-features-test`, `kimodo-integration-cli-constraint-test`, `kimodo-integration-sequence-test` (T8b transition-blend alpha math) |
+| GGML model-free / synthetic | `kimodo-integration-text-embedding-sparse-test` (tiny synthetic F32/Q8_0/Q4_K GGUFs: sparse vs dense token-embedding bit-exact), `kimodo-integration-motion-cache-parity-test` (sparse ~1 GiB synthetic motion GGUFs: masked graph-cache bit-exactness and invalidation stress; RUN_SERIAL, ~1 GiB RAM, ~30 s) |
+| CLI argument/CFG rules | `kimodo-integration-cli-help-test`, `kimodo-integration-cli-bad-cfg-type-test`, `kimodo-integration-cli-nocfg-weights-test`, `kimodo-integration-cli-separated-single-weight-test`, `kimodo-integration-cli-multiprompt-help-test`, `kimodo-integration-cli-multiprompt-frames-test`, `kimodo-integration-cli-multiprompt-observed-test`, `kimodo-integration-cli-multiprompt-noise-test`, `kimodo-integration-cli-multiprompt-promptsfile-mix-test`, `kimodo-integration-cli-multiprompt-embedding-mix-test`, `kimodo-integration-cli-options-test` (parser/CFG/server path policy unit test), `kimodo-integration-cli-hardening-test` (synthetic-model early validation, output path conflicts, atomic condition/feature writes, `--server` path confinement) |
 | Baseline unit tests | `kimodo-diffusion-test`, `kimodo-converter-test`, `kimodo-quantization-metrics-test` |
 | Generator staleness checks (only when the configured Python can import torch and numpy) | `kimodo-gen-skeleton-data-check`, `kimodo-gen-fk-golden-check` |
+| Vendored manifest check (needs only Python) | `kimodo-gen-vendor-manifest-check` (`tools/gen_vendor_manifest.py --check`) |
 
-The generator checks run `tools/gen_skeleton_data.py --check` and
-`tools/gen_fk_golden.py --check`; `.github/workflows/generator-checks.yml`
-runs the same checks together with `tools/gen_vendor_manifest.py --check` in
-CI (L-009).
+The generator checks run `tools/gen_skeleton_data.py --check`,
+`tools/gen_fk_golden.py --check` and `tools/gen_vendor_manifest.py --check`;
+`.github/workflows/generator-checks.yml` runs the same checks together with
+`tests/parity/check_report.py` in CI (L-009, C-01).
 
 The integration tests are compiled with `-UNDEBUG` so `assert()` stays active in
 Release builds.
 
 ### 6.2 Weight-dependent (need local artifacts)
 
-These are registered only when the corresponding CMake paths exist and the GGML
-backend is built:
+These are registered when the GGML backend is built (the multiprompt fixture
+parity only when its fixture directory exists); each test validates its
+arguments at runtime and returns 77 (ctest SKIP) when the required local
+artifacts are absent, while a present-but-corrupt artifact fails:
 
 | Test(s) | Requires |
 |---|---|
 | `kimodo-llm-text-session-cpu` (and `-vulkan`) | `KIMODO_LLM_TEXT_BUNDLE` + `KIMODO_LLM_TEXT_FIXTURE` |
-| `kimodo-root-parity`, `kimodo-body-parity`, `kimodo-fixture-sampler-parity`, `kimodo-denoiser-runtime-{root,body,full}`, `kimodo-decode-test`, `kimodo-generate-smoke` | `KIMODO_ROOT_PARITY_MODEL` + `KIMODO_ROOT_PARITY_FIXTURE` |
-| `kimodo-ggml-weights-test`, `kimodo-capi-test` | `KIMODO_ROOT_PARITY_MODEL` (+ `KIMODO_LLM_TEXT_BUNDLE` for `kimodo-capi-test`) |
+| `kimodo-root-parity`, `kimodo-body-parity`, `kimodo-fixture-sampler-parity`, `kimodo-denoiser-runtime-{root,body,full,cfg,sample,cache}`, `kimodo-decode-test`, `kimodo-generate-smoke` | `KIMODO_ROOT_PARITY_MODEL` + `KIMODO_ROOT_PARITY_FIXTURE`; each returns SKIP 77 when the fixture directory (or, for `generate-smoke`, the model) is missing |
+| `kimodo-ggml-weights-test`, `kimodo-capi-test`, `kimodo-cache-invalidation-test` | `KIMODO_ROOT_PARITY_MODEL` (+ `KIMODO_LLM_TEXT_BUNDLE` for `kimodo-capi-test`); SKIP 77 when the model path is missing (`kimodo-cache-invalidation-test` optionally accepts a second model path for the two-handle check) |
 | `kimodo-multiprompt-fixture-parity` | `KIMODO_MULTIPROMPT_FIXTURE` |
 | `kimodo-integration-multiprompt-e2e` | `KIMODO_MULTIPROMPT_E2E_MODEL` (SOMA); optional `KIMODO_ROOT_PARITY_MODEL` (SMPLX) for the single-prompt regression leg; skips (ctest SKIP) when SOMA is missing. Real run (5 CLI generations incl. the single-prompt regression) takes ~90-140 s CPU under load and needs ~2 GB RAM |
 | `kimodo-llm-tokenizer-test` | tokenizer GGUF resolved from explicit `KIMODO_LLM_TOKENIZER` or derived from `KIMODO_LLM_TEXT_BUNDLE` (see §3.4); returns SKIP 77 when the tokenizer is missing |
@@ -345,8 +351,13 @@ tests/parity/run_parity.sh --regen                # force reference regeneration
 PARITY_SKIP_BUILD=1 KMD_CONSTRAINT_DUMP=/path/to/kmd-constraint-dump tests/parity/run_parity.sh
 ```
 
-The generated report is `tests/parity/REPORT.md`; machine-readable results are
-in `tests/parity/out/results.json`. See `tests/parity/README.md`.
+The generated report is `tests/parity/REPORT.md`; the slim public results
+(v2, including the tested commit/dirty state and a source-tree fingerprint) are
+in `tests/parity/results.json`, and the full local results are in
+`tests/parity/out/results.json`.  `python3 tests/parity/check_report.py`
+verifies the evidence against the current non-evidence tree (dirty working
+trees are valid when the fingerprint matches; any later source/doc edit makes
+stale evidence fail).  See `tests/parity/README.md`.
 
 ### 6.4 Python tests
 

@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -48,9 +50,88 @@ void clear_error(kimodo_model *model) noexcept {
     }
 }
 bool valid_struct_size(uint32_t actual, size_t required) noexcept { return actual >= required; }
+
+// Mirrors diffusion.cpp's per-allocation element guard.  The C API validates
+// every caller-sized buffer and every CFG-expanded buffer against this limit
+// before copying the first byte, so an over-budget request can never allocate
+// GiB-scale scratch storage before the diffusion layer rejects it.
+constexpr std::uint64_t maximum_feature_allocation_elements = std::uint64_t{1} << 28;
+// smplx22 (9 + 12 * 22 features) is the smallest supported skeleton.  It gives
+// a model-free lower bound for rejecting requests that exceed the allocation
+// guard for every possible model handle.
+constexpr std::uint64_t minimum_feature_motion_dim = 9 + 12 * 22;
+
+std::uint32_t feature_cfg_branches(int cfg_kind) noexcept {
+    switch (cfg_kind) {
+        case KIMODO_CFG_NOCFG: return 1;
+        case KIMODO_CFG_REGULAR: return 2;
+        case KIMODO_CFG_SEPARATED: return 3;
+    }
+    return 3;
+}
+
+bool within_feature_allocation_limit(std::initializer_list<std::uint64_t> factors) noexcept {
+    std::uint64_t product = 1;
+    for (const std::uint64_t factor : factors) {
+        if (factor != 0 && product > maximum_feature_allocation_elements / factor)
+            return false;
+        product *= factor;
+    }
+    return true;
+}
+
+// Checks the exact element budget of one feature request: each per-buffer
+// allocation that the request reaches (including the C API copies and the
+// CFG-expanded diffusion batch) and the aggregate request-owned copy budget.
+// The factors mirror build_cfg_batch/reduce_cfg in diffusion.cpp.
+bool feature_allocation_budget_ok(unsigned num_samples, unsigned max_frames,
+                                  unsigned motion_dim, std::uint32_t branch_count,
+                                  bool has_initial_noise, bool has_observed,
+                                  bool has_constraints) noexcept {
+    const std::uint64_t samples = num_samples;
+    const std::uint64_t frames = max_frames;
+    const std::uint64_t dim = motion_dim;
+    const std::uint64_t branches = branch_count;
+    if (!within_feature_allocation_limit({samples, frames, dim})) return false;
+    // CFG motion_and_mask: [branches, samples, frames, 2, motion_dim].
+    if (!within_feature_allocation_limit({2, branches, samples, frames, dim})) return false;
+    // CFG prediction / reduce_cfg buffers: [branches, samples, frames, dim].
+    if (!within_feature_allocation_limit({branches, samples, frames, dim})) return false;
+    // CFG text condition, CFG padding mask and per-sample embeddings/masks.
+    if (!within_feature_allocation_limit({branches, samples, 4096})) return false;
+    if (!within_feature_allocation_limit({branches, samples, frames})) return false;
+    if (!within_feature_allocation_limit({samples, 4096})) return false;
+    if (!within_feature_allocation_limit({samples, frames})) return false;
+    // Copies held by the request itself: the model-side noise buffer, the
+    // optional initial_noise copy, observed/mask copies and the condition
+    // observed/mask buffers built from constraints_json.
+    std::uint64_t copy_buffers = 1;
+    if (has_initial_noise) ++copy_buffers;
+    if (has_observed) copy_buffers += 2;
+    if (has_constraints) copy_buffers += 2;
+    if (!within_feature_allocation_limit({copy_buffers, samples, frames, dim})) return false;
+    return true;
+}
+
+const char *feature_budget_error() noexcept {
+    return "requested feature batch dimensions exceed the supported allocation limit";
+}
+
 bool valid_options(const kimodo_generation_options *o, std::string &error) {
     if (!o || !valid_struct_size(o->size, sizeof(*o))) {
         error = "invalid kimodo_generation_options";
+        return false;
+    }
+    if (o->frames < 1 || o->frames > kimodo::detail::maximum_feature_frames) {
+        error = "frames must be in 1..10000";
+        return false;
+    }
+    if (o->diffusion_steps < 1 || o->diffusion_steps > 1000) {
+        error = "diffusion_steps must be in 1..1000";
+        return false;
+    }
+    if (!std::isfinite(o->text_cfg_weight) || !std::isfinite(o->constraint_cfg_weight)) {
+        error = "CFG weights must be finite";
         return false;
     }
     return true;
@@ -123,6 +204,29 @@ bool valid_feature_options(const kimodo_feature_options *o, std::string &error) 
         error = "first_heading_count must be in 1..256";
         return false;
     }
+    // Conservative model-free pre-check: the actual motion_dim is at least
+    // smplx22's 273 features, so a request that already exceeds the element
+    // guard for that minimum dimension is rejected before looking at the
+    // model handle or copying any caller buffer.  translate_feature_options
+    // repeats the check with the exact motion_dim once the model is known.
+    unsigned samples = 0, max_frames = 0;
+    if (o->num_frames != nullptr) {
+        samples = o->num_frames_count;
+        for (std::uint32_t index = 0; index < o->num_frames_count; ++index)
+            max_frames = std::max(max_frames, o->num_frames[index]);
+    } else {
+        samples = o->num_samples == 0 ? 1u : o->num_samples;
+        max_frames = o->frames;
+    }
+    const bool has_constraints =
+        o->constraints_json != nullptr && o->constraints_json[0] != '\0';
+    if (!feature_allocation_budget_ok(
+            samples, max_frames, static_cast<unsigned>(minimum_feature_motion_dim),
+            feature_cfg_branches(cfg_kind), o->initial_noise != nullptr,
+            o->observed != nullptr, has_constraints)) {
+        error = feature_budget_error();
+        return false;
+    }
     return true;
 }
 // Resolve the uniform frame count used by the constraint JSON path (upstream
@@ -185,39 +289,60 @@ std::expected<translated_feature_request, std::string> translate_feature_options
         kimodo::detail::resolve_feature_counts(options, resolved_samples, resolved_max_frames);
     if (!counts) return std::unexpected(counts.error());
     request.batch = resolved_samples;
+    const bool has_constraints =
+        o.constraints_json != nullptr && o.constraints_json[0] != '\0';
+    request.has_constraints = has_constraints;
+    // Exact budget validation with the loaded model's motion_dim happens
+    // before any caller-sized copy (and before constraints_json is parsed).
+    if (!feature_allocation_budget_ok(
+            resolved_samples, resolved_max_frames, motion_dim,
+            feature_cfg_branches(cfg_kind), o.initial_noise != nullptr,
+            o.observed != nullptr, has_constraints))
+        return std::unexpected(feature_budget_error());
     const std::uint64_t expected_feature_values =
         static_cast<std::uint64_t>(resolved_samples) * resolved_max_frames * motion_dim;
 
-    if (o.initial_noise != nullptr) {
-        if (o.initial_noise_values != expected_feature_values)
-            return std::unexpected(
-                "initial_noise_values must equal num_samples * max_frames * motion_dim (" +
-                std::to_string(expected_feature_values) + ")");
-        options.initial_noise.assign(o.initial_noise, o.initial_noise + o.initial_noise_values);
-    }
-    request.has_constraints = o.constraints_json != nullptr && o.constraints_json[0] != '\0';
+    // Validate every caller-sized input and option combination before copying
+    // any of them, so an invalid request cannot allocate a large buffer first.
+    if (o.initial_noise != nullptr && o.initial_noise_values != expected_feature_values)
+        return std::unexpected(
+            "initial_noise_values must equal num_samples * max_frames * motion_dim (" +
+            std::to_string(expected_feature_values) + ")");
     if (o.observed != nullptr) {
-        if (request.has_constraints)
+        if (has_constraints)
             return std::unexpected("supply either constraints_json or observed/mask, not both");
         if (o.condition_values != expected_feature_values)
             return std::unexpected(
                 "condition_values must equal num_samples * max_frames * motion_dim (" +
                 std::to_string(expected_feature_values) + ")");
-        request.condition.observed.assign(o.observed, o.observed + o.condition_values);
-        request.condition.mask.assign(o.observed_mask, o.observed_mask + o.condition_values);
-        request.has_condition = true;
     }
     // Per-sample first heading is independent of observed/mask: the model
     // consumes motion_condition.first_heading on its own.  Always copy it, and
     // merge it into the constraint-built condition in apply_constraint_options;
     // dropping it silently used to train the initial heading on scalar 0.
-    if (o.first_heading != nullptr) {
-        if (o.first_heading_count != resolved_samples)
-            return std::unexpected("first_heading_count must equal the resolved sample count (" +
-                                   std::to_string(resolved_samples) + ")");
-        request.condition.first_heading.assign(o.first_heading, o.first_heading + o.first_heading_count);
+    if (o.first_heading != nullptr && o.first_heading_count != resolved_samples)
+        return std::unexpected("first_heading_count must equal the resolved sample count (" +
+                               std::to_string(resolved_samples) + ")");
+    if (has_constraints) {
+        // Reject a non-uniform per-sample frame list before any large copy;
+        // apply_constraint_options would otherwise build the condition only
+        // after translate_feature_options had already copied the inputs.
+        std::uint32_t uniform_frames_value = 0, uniform_samples = 0;
+        std::string uniform_error;
+        if (!uniform_frames(o, uniform_frames_value, uniform_samples, uniform_error))
+            return std::unexpected(uniform_error);
     }
-    if (o.num_frames != nullptr && !request.has_constraints)
+
+    if (o.initial_noise != nullptr)
+        options.initial_noise.assign(o.initial_noise, o.initial_noise + o.initial_noise_values);
+    if (o.observed != nullptr) {
+        request.condition.observed.assign(o.observed, o.observed + o.condition_values);
+        request.condition.mask.assign(o.observed_mask, o.observed_mask + o.condition_values);
+        request.has_condition = true;
+    }
+    if (o.first_heading != nullptr)
+        request.condition.first_heading.assign(o.first_heading, o.first_heading + o.first_heading_count);
+    if (o.num_frames != nullptr && !has_constraints)
         request.condition.frames.assign(o.num_frames, o.num_frames + o.num_frames_count);
     if (request.condition.first_heading.size() > 0 || request.condition.frames.size() > 0)
         request.has_condition = true;

@@ -102,8 +102,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DKIMODO_ENABLE_VULKAN=O
 cmake --build build -j4
 
 # 3. Run the model-free test suite (constraint module + sampler unit tests).
-#    (A bare `ctest` also runs the weight-dependent fixture tests, which need
-#     locally downloaded GGUFs/fixtures — see docs/BUILD.md §6.)
+#    (A bare `ctest` also registers the weight-dependent tests; without local
+#     GGUFs/fixtures they report SKIP (77), and a present-but-invalid artifact
+#     fails — see docs/BUILD.md §6.)
 ctest --test-dir build --output-on-failure -R 'constraint|integration|diffusion|converter|quantization'
 ```
 
@@ -380,27 +381,37 @@ weights are **not** redistributed by this repository.
 
 ## Status and limitations
 
-**Post-processing follow-up (2026-12-19).** The Python post-processing target merge
-was fixed so overlapping end-effector constraints no longer overwrite each other's
-limb targets (`docs/PARITY_VENDOR_LOG.md` §3.10). Current Python suite on the same
-aarch64 CPU host: **263 passed / 5 skipped** (ten new regressions in
-`python/tests/test_11_postprocess_constraints.py`); parity harness re-run on the clean
-evidence tree recorded in `tests/parity/REPORT.md` (**86/86 top-level checks PASS,
-0 failed, 0 skipped**; 1410 individual assertions) and `check_report.py` PASS.
+**Audit-fix commit (2026-12-20).** The verification numbers below for
+the issue #1 audit-fix tree are historical; the audit-fix changes from the
+2026-12-20 multi-agent pass were committed to `main` on 2026-12-20 on top of
+`74d63db`, together with the legal/attribution completion. The latest
+verification — evidence-chain v2 (source-tree fingerprint, valid on dirty
+trees), full ctest with real weights, parity re-run, Python suite, constraint
+matrix and masked-cache benchmark — is recorded in
+[docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §14 and [docs/PROFILING.md](docs/PROFILING.md).
+
+**Post-processing follow-up (2026-12-19; re-verified 2026-12-20).** The Python
+post-processing target merge was fixed so overlapping end-effector constraints no
+longer overwrite each other's limb targets (`docs/PARITY_VENDOR_LOG.md` §3.10).
+On the committed audit-fix tree: Python suite **279 passed / 5
+skipped**, parity harness **86/86 top-level checks PASS, 0 failed, 0 skipped**
+(1410 individual assertions; evidence regenerated in `tests/parity/REPORT.md`
+and `tests/parity/results.json` v2) and `check_report.py` **PASS**; full
+details in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §14.
 
 **Release status.** The functional snapshot of kimodo.cpp-plus is on `main`
 (commit `006da64`, on top of kimodo.cpp `75ed52d`), followed by the
-release-validation commit and the post-audit fix commits. Evidence for the issue
-#1 audit-fix tree (2026-12-18, aarch64 CPU host): parity harness
-**86/86 top-level checks PASS, 0 failed, 0 skipped** (1410 individual assertions;
-report and public results committed, see below), `ctest -R 'constraint|integration'`
-**38 passed / 1 skipped** of 39 registered, no-GGML build ctest **20 passed / 1
-skipped** of 21 registered (the skips are weight-gated tests: SKIP 77 without the
-required model or fixture), and the Python suite **253 passed / 5 skipped**. Not
-re-run on that tree and therefore not claimed for it: the full weight-fixture
-Release matrix (**43/43** on the earlier audit-fix tree `a651fbb`), the Debug
-assert-build sweep and the real-model end-to-end runs, which stay measurements of
-the trees named in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §3, §6 and §13.
+release-validation commit, the post-audit fix commits and `74d63db`.  On the
+committed audit-fix tree (2026-12-20, aarch64 CPU host, real
+SMPLX/SOMA/G1 + Q4_K text + reference fixture): parity harness **86/86 PASS,
+0 failed, 0 skipped** (1410 assertions); full real-weight ctest **67 passed /
+1 skipped of 68** (the skip is the host-blocked captured-8B fixture test);
+constraint/integration subset **45/45 pass**; constraint-only ctest **22 passed /
+1 skipped of 23**; default-config ctest **50 passed / 0 failed / 18 skipped of
+68** (designed SKIP-77 artifact tests); Python suite **279 passed / 5 skipped**.
+Earlier tree measurements (43/43, 56/1, etc.) remain historical records for the
+trees named in [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §3, §6 and §13; §14 is
+the current verification.
 
 Implemented and verified on this branch:
 
@@ -409,22 +420,29 @@ Implemented and verified on this branch:
   30↔77 conversion, duplicate-frame semantics, normalization: observed/mask
   compared element-wise against the vendored upstream stack and an independent
   numpy oracle. The parity harness reports **86/86 top-level checks PASS** (30
-  conditioning cases with observed raw ≤ 4.77e-07 and bit-identical masks, 120
-  `crop_move` per-segment crops compared with upstream Python, forced T5-golden
-  recomputation, CLI error/edge paths, Python pipeline, phase-2 static parity
-  and the real-GGUF feature pipeline). It covers these surfaces only, not the
+  conditioning cases with observed raw ≤ 4.77e-07, normalized ≤ 7.75e-07,
+  oracle ≤ 5.96e-07 and bit-identical masks, 120 `crop_move` per-segment crops
+  compared with upstream Python, T5-golden recomputation at 0.0 vs committed,
+  CLI error/edge paths, Python pipeline, phase-2 static parity and the
+  real-GGUF feature pipeline). It covers these surfaces only, not the
   complete sampler against the upstream PyTorch model. Harness:
-  [tests/parity/](tests/parity/) — committed evidence in
+  [tests/parity/](tests/parity/) — evidence in
   [tests/parity/REPORT.md](tests/parity/REPORT.md) and
-  [tests/parity/results.json](tests/parity/results.json).
+  [tests/parity/results.json](tests/parity/results.json) (public format v2
+  with tested commit/dirty state and a source-tree fingerprint; re-generated
+  on the committed audit-fix tree, see docs/ACCEPTANCE.md §14).
 - C++ unit/integration tests for the constraint module and the new sampler
-  features (`ctest -R 'constraint|integration'`: 38 passed / 1 skipped of 39
-  registered on the issue #1 audit-fix tree; the skip is the real-weight gated
-  `kimodo-integration-multiprompt-e2e`, which needs the fixture directory).
+  features (`ctest -R 'constraint|integration'`: **45/45 pass** on the full
+  real-weight build, including new CFG-dedup, text-embedding, backend-env,
+  masked-cache and CLI-hardening regressions; constraint-only ctest **22 passed /
+  1 skipped of 23**; default-config ctest **50 passed / 18 skipped of 68** with
+  designed SKIP-77 artifact tests).  Real-weight constrained generation
+  (`--constraints --condition-out`, features, post-processing) is verified for
+  SOMA, SMPLX and G1 in parity section 6.
 - C++ → Python feature contract: a C++ `--constraints --condition-out` run
   produced conditioning buffers **bit-identical** to `kmd-constraint-dump`
-  for the same input, and the Python bridge decoded/exported C++ features
-  end-to-end.
+  for the same input on all three real models, and the Python bridge
+  decoded/exported C++ features end-to-end.
 - Host-real-model runs (local converted GGUFs, real 8B text encoder): the
   **text-prompt path** was validated end-to-end with constraints, post-processing
   and exports; a SOMA-RP demo case produced Kimodo NPZ, SOMA BVH and a demo
@@ -434,12 +452,12 @@ Implemented and verified on this branch:
   prompt (text and embedding, with user constraints) also verified. Full numbers,
   commands and residuals: [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md).
 - Vendored Python stack + bridge suite (inverse / postprocess / 30→77 / all
-  exports / CLIs): **253 passed, 5 skipped** with
-  `python -m pytest python/tests -q` on the issue #1 audit-fix tree (the skips
-  are optional-dependency degradation cases and the opt-in real-binary /
-  real-weights modules when their environment variables are not set).
-  Numeric evidence: [python/SMOKE_TEST.md](python/SMOKE_TEST.md); bridge test
-  map: [python/README_BRIDGE.md](python/README_BRIDGE.md) §10.
+  exports / CLIs, including the security/hardening regressions): **279 passed,
+  5 skipped** with `python -m pytest python/tests -q` on the committed
+  audit-fix tree (the skips are the optional-dependency degradation case and the
+  opt-in real-binary / real-weights modules when their environment variables
+  are not set).  Numeric evidence: [python/SMOKE_TEST.md](python/SMOKE_TEST.md);
+  bridge test map: [python/README_BRIDGE.md](python/README_BRIDGE.md) §10.
 
 Remaining gaps / known limitations (full list in
 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) §9):
@@ -533,15 +551,25 @@ docs/                    this documentation set
 ## License
 
 The C++ port and its original tooling are licensed under Apache-2.0; see
-[LICENSE](LICENSE). GGML and the model weights retain their respective
-licences.
+[LICENSE](LICENSE). New source files authored for kimodo.cpp-plus carry the
+LocalAI authors copyright under Apache-2.0; files that port NVIDIA Kimodo code
+(the `src/constraint/` module) also carry an explicit NVIDIA Kimodo derivation
+notice. GGML and the model weights retain their respective licences.
 
 Vendored upstream code (Python subset, `MotionCorrection` extension, skeleton
 and demo assets) is Apache-2.0 licensed NVIDIA Kimodo code, copied with SPDX
 headers preserved; see [NOTICE](NOTICE), [assets/README.md](assets/README.md) and
-[docs/PARITY_VENDOR_LOG.md](docs/PARITY_VENDOR_LOG.md). The aarch64 portability
-header `python/MotionCorrection/src/cpp/Math/sse2neon.h` is MIT licensed
-(DLTcollab/sse2neon v1.9.1) with its license text retained.
+[docs/PARITY_VENDOR_LOG.md](docs/PARITY_VENDOR_LOG.md).
+
+The `ggml` submodule is pinned to the MIT-licensed fork
+[hiijj541/ggml](https://github.com/hiijj541/ggml) (`kimodo-cpu-opt`, commit
+`84fc743`, based on upstream ggml v0.20.2 `8c63e709`) with a bit-exact ARM64
+CPU optimization patch; the fork provenance and changed files are recorded in
+[ATTRIBUTIONS.md](ATTRIBUTIONS.md). The complete MIT license texts for ggml
+and for the aarch64 portability header `python/MotionCorrection/src/cpp/Math/sse2neon.h`
+(sse2neon v1.9.1, DLTcollab) are shipped in `third_party/ggml/LICENSE.MIT` and
+`third_party/sse2neon/LICENSE.MIT` (and copied into the container image and
+CMake install tree under `licenses/`).
 
 | Motion checkpoint | Upstream terms | Commercial use |
 | --- | --- | --- |

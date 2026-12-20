@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Integration test for the kmd-constraint-dump CLI (pure C++, no GGML).
@@ -416,12 +416,8 @@ int main(int argc, char** argv) {
             const std::vector<float> actual_raw = actual.f32("observed.f32", frames * motion_dim);
             const std::vector<float> actual_mask = actual.f32("mask.f32", frames * motion_dim);
             const float raw_error = max_abs_diff(actual_raw, expected_raw).max_abs;
-            std::size_t mask_mismatches = 0;
-            for (std::size_t index = 0; index < expected_mask.size(); ++index) {
-                if ((actual_mask[index] != 0.0F) != (expected_mask[index] != 0.0F)) {
-                    ++mask_mismatches;
-                }
-            }
+            const std::size_t mask_mismatches =
+                kimodo::test::exact_mask_mismatches(expected_mask, actual_mask);
             reporter.check(raw_error <= kObservedTolerance,
                            "CLI: " + name + " raw observed matches upstream (max_abs=" + std::to_string(raw_error) +
                                ")");

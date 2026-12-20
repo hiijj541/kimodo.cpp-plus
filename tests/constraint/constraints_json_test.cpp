@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Unit tests for src/constraint/constraints_json.{hpp,cpp}: JSON parsing,
@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -694,6 +695,16 @@ void test_public_api_validation(test_reporter& reporter) {
                        "public API: truncated root_y_pos is rejected by crop_move");
     }
     {
+        constraint_set broken = constraints[0];
+        broken.global_joints_positions[0] = std::numeric_limits<float>::quiet_NaN();
+        const std::expected<constraint_set, std::string> cropped =
+            kimodo::detail::crop_move(soma30, broken, 0, 10);
+        reporter.check(!cropped && contains(cropped.error(), "crop_move") &&
+                           contains(cropped.error(), "global_joints_positions") &&
+                           contains(cropped.error(), "frame 0") && contains(cropped.error(), "not finite"),
+                       "public API: non-finite global_joints_positions is rejected by crop_move");
+    }
+    {
         constraint_set empty_root;
         empty_root.type = constraint_type::root2d;
         empty_root.frame_indices = {0};
@@ -864,6 +875,259 @@ void test_resolve_reuse_rollback_and_enum(test_reporter& reporter) {
                    "enum bounds: crop_move rejects an out-of-range type");
 }
 
+void test_non_finite_payloads(test_reporter& reporter) {
+    const skeleton_data& soma30 = get_skeleton("somaskel30");
+    const std::size_t joints = soma30.joints();
+
+    auto expect_error = [&](std::string_view text, std::initializer_list<std::string_view> needles,
+                            const std::string& label) {
+        const std::string error = load_error_text(soma30, text);
+        bool ok = !error.empty();
+        for (const std::string_view needle : needles) {
+            ok = ok && contains(error, needle);
+        }
+        reporter.check(ok, label + " (error: " + (error.empty() ? std::string("<none>") : error) + ")");
+    };
+
+    // ---- JSON literals that are valid doubles but overflow float32 to inf ----
+    expect_error(R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[1e39,0.0]]}])json",
+                 {"constraint[0]", "root2d", "smooth_root_2d", "frame 0", "not finite"},
+                 "non-finite: root2d smooth_root_2d 1e39 is rejected with index/field/frame");
+    expect_error(
+        R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[0.0,0.0]],"global_root_heading":[[0.0,1e39]]}])json",
+        {"constraint[0]", "global_root_heading", "frame 0", "component 1", "not finite"},
+        "non-finite: root2d global_root_heading 1e39 is rejected");
+    expect_error(
+        R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[1e39]]}])json",
+        {"constraint[0]", "smooth_root_2d", "frame 0", "not finite"},
+        "non-finite: width-1 smooth_root_2d 1e39 is rejected");
+    // The 3-component smooth_root_2d quirk drops column 2, but a non-finite
+    // value in that dropped column is still rejected.
+    expect_error(
+        R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[0.0,0.0,1e39]]}])json",
+        {"constraint[0]", "smooth_root_2d", "frame 0", "component 2", "not finite"},
+        "non-finite: dropped 3rd smooth_root_2d column with 1e39 is rejected");
+
+    // constraint index 1 must be reported for the second entry.
+    json indexed = json::array({{
+        {"type", "root2d"},
+        {"frame_indices", json::array({0})},
+        {"smooth_root_2d", smooth_block({{0.0, 0.0}})},
+    }});
+    json bad_fullbody = {
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0, 1})},
+        {"local_joints_rot", axis_angle_block(2, joints)},
+        {"root_positions", root_positions_block({{0.0, 0.9, 0.0}, {0.0, 1e39, 0.0}})},
+    };
+    indexed.push_back(std::move(bad_fullbody));
+    expect_error(indexed.dump(),
+                 {"constraint[1]", "fullbody", "root_positions", "frame 1", "component 1", "not finite"},
+                 "non-finite: root_positions 1e39 reports constraint index 1 and frame index 1");
+
+    json bad_local = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0, 1})},
+        {"local_joints_rot", axis_angle_block(2, joints)},
+        {"root_positions", root_positions_block({{0.0, 0.9, 0.0}, {0.1, 1.0, 0.2}})},
+    }});
+    bad_local[0]["local_joints_rot"][1][5][2] = 1e39;
+    expect_error(bad_local.dump(),
+                 {"constraint[0]", "fullbody", "local_joints_rot", "frame 1", "joint 5", "component 2",
+                  "not finite"},
+                 "non-finite: local_joints_rot 1e39 reports frame/joint/component");
+
+    json bad_smooth = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0})},
+        {"local_joints_rot", axis_angle_block(1, joints)},
+        {"root_positions", root_positions_block({{0.0, 0.9, 0.0}})},
+        {"smooth_root_2d", smooth_block({{1.0, 2.0}})},
+    }});
+    bad_smooth[0]["smooth_root_2d"][0][0] = 1e39;
+    expect_error(bad_smooth.dump(),
+                 {"constraint[0]", "fullbody", "smooth_root_2d", "frame 0", "component 0", "not finite"},
+                 "non-finite: optional fullbody smooth_root_2d 1e39 is rejected");
+
+    // NaN/Infinity are not valid JSON tokens; nlohmann rejects them at parse
+    // time (structured error, no exception escape).
+    expect_error(R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[NaN,0.0]]}])json",
+                 {"invalid constraints JSON"}, "non-finite: NaN literal is rejected");
+    expect_error(R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[Infinity,0.0]]}])json",
+                 {"invalid constraints JSON"}, "non-finite: Infinity literal is rejected");
+    expect_error(R"json([{"type":"root2d","frame_indices":[0],"smooth_root_2d":[[0.0,0.0]],"global_root_heading":[[-Infinity,0.0]]}])json",
+                 {"invalid constraints JSON"}, "non-finite: -Infinity literal is rejected");
+    expect_error(
+        R"json([{"type":"fullbody","frame_indices":[0],"local_joints_rot":[[[0,0,0]]],"root_positions":[[NaN,1.0,0.0]]}])json",
+        {"invalid constraints JSON"}, "non-finite: NaN literal in root_positions is rejected");
+
+    // ---- finite axis-angle values that overflow inside Rodrigues math ----
+    json huge_axis_angle = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0})},
+        {"local_joints_rot", axis_angle_block(1, joints)},
+        {"root_positions", root_positions_block({{0.0, 0.9, 0.0}})},
+    }});
+    huge_axis_angle[0]["local_joints_rot"][0][0][0] = 1e30;
+    expect_error(huge_axis_angle.dump(),
+                 {"constraint[0]", "local_joints_rot", "frame 0", "joint 0", "not finite"},
+                 "non-finite: finite 1e30 axis-angle overflow is rejected before FK");
+
+    // ---- public constraint_set API: hand-built / mutated non-finite fields ----
+    auto resolve_error = [&](json document) -> std::string {
+        std::expected<std::vector<constraint_set>, std::string> parsed =
+            kimodo::detail::parse_constraints_json(document.dump());
+        if (!parsed || parsed->empty()) {
+            return "<parse failed>";
+        }
+        std::expected<void, std::string> resolved = kimodo::detail::resolve_constraints(soma30, *parsed);
+        return resolved ? std::string{} : resolved.error();
+    };
+
+    {
+        json document = json::array({{
+            {"type", "fullbody"},
+            {"frame_indices", json::array({0, 1})},
+            {"local_joints_rot", axis_angle_block(2, joints)},
+            {"root_positions", root_positions_block({{0.0, 0.9, 0.0}, {0.1, 1.0, 0.2}})},
+        }});
+        std::expected<std::vector<constraint_set>, std::string> parsed =
+            kimodo::detail::parse_constraints_json(document.dump());
+        if (parsed && parsed->size() == 1) {
+            (*parsed)[0].local_joints_rot[joints * 3 + 2] = std::numeric_limits<float>::infinity();
+            std::expected<void, std::string> resolved = kimodo::detail::resolve_constraints(soma30, *parsed);
+            reporter.check(!resolved && contains(resolved.error(), "constraint[0]") &&
+                               contains(resolved.error(), "local_joints_rot") &&
+                               contains(resolved.error(), "frame 1") &&
+                               contains(resolved.error(), "component 2") &&
+                               contains(resolved.error(), "not finite"),
+                           "public API: non-finite local_joints_rot is rejected by resolve_constraints");
+        } else {
+            reporter.check(false, "public API: setup parse failed for local_joints_rot mutation");
+        }
+    }
+    {
+        json document = json::array({{
+            {"type", "fullbody"},
+            {"frame_indices", json::array({0, 1})},
+            {"local_joints_rot", axis_angle_block(2, joints)},
+            {"root_positions", root_positions_block({{0.0, 0.9, 0.0}, {0.1, 1.0, 0.2}})},
+        }});
+        std::expected<std::vector<constraint_set>, std::string> parsed =
+            kimodo::detail::parse_constraints_json(document.dump());
+        if (parsed && parsed->size() == 1) {
+            (*parsed)[0].root_positions[3 + 0] = std::numeric_limits<float>::quiet_NaN();
+            std::expected<void, std::string> resolved = kimodo::detail::resolve_constraints(soma30, *parsed);
+            reporter.check(!resolved && contains(resolved.error(), "constraint[0]") &&
+                               contains(resolved.error(), "root_positions") &&
+                               contains(resolved.error(), "frame 1") && contains(resolved.error(), "not finite"),
+                           "public API: NaN root_positions is rejected by resolve_constraints");
+        } else {
+            reporter.check(false, "public API: setup parse failed for root_positions mutation");
+        }
+    }
+    {
+        json document = json::array({{
+            {"type", "root2d"},
+            {"frame_indices", json::array({0, 1})},
+            {"smooth_root_2d", smooth_block({{0.0, 0.0}, {0.0, 0.0}})},
+            {"global_root_heading", json::array({json::array({1.0, 0.0}), json::array({0.0, 1.0})})},
+        }});
+        std::expected<std::vector<constraint_set>, std::string> parsed =
+            kimodo::detail::parse_constraints_json(document.dump());
+        if (parsed && parsed->size() == 1) {
+            (*parsed)[0].smooth_root_2d[2 + 0] = std::numeric_limits<float>::infinity();
+            std::expected<void, std::string> resolved = kimodo::detail::resolve_constraints(soma30, *parsed);
+            reporter.check(!resolved && contains(resolved.error(), "constraint[0]") &&
+                               contains(resolved.error(), "smooth_root_2d") &&
+                               contains(resolved.error(), "frame 1") && contains(resolved.error(), "not finite"),
+                           "public API: non-finite root2d smooth_root_2d is rejected");
+        } else {
+            reporter.check(false, "public API: setup parse failed for smooth_root mutation");
+        }
+        if (parsed && parsed->size() == 1) {
+            std::expected<std::vector<constraint_set>, std::string> parsed_heading =
+                kimodo::detail::parse_constraints_json(document.dump());
+            if (parsed_heading && parsed_heading->size() == 1) {
+                (*parsed_heading)[0].json_global_root_heading[1] = std::numeric_limits<float>::quiet_NaN();
+                std::expected<void, std::string> resolved =
+                    kimodo::detail::resolve_constraints(soma30, *parsed_heading);
+                reporter.check(!resolved && contains(resolved.error(), "constraint[0]") &&
+                                   contains(resolved.error(), "global_root_heading") &&
+                                   contains(resolved.error(), "frame 0") && contains(resolved.error(), "not finite"),
+                               "public API: NaN root2d global_root_heading is rejected");
+            }
+        }
+    }
+    reporter.check(resolve_error(json::array({{
+                      {"type", "root2d"},
+                      {"frame_indices", json::array({0})},
+                      {"smooth_root_2d", smooth_block({{0.0, 0.0}})},
+                  }}))
+                       .empty(),
+                   "public API: valid root2d still resolves");
+
+    // ---- legitimate large finite values remain accepted ----
+    {
+        json document = json::array({{
+            {"type", "root2d"},
+            {"frame_indices", json::array({0})},
+            {"smooth_root_2d", json::array({json::array({3.0e38, -3.0e38})})},
+        }});
+        std::expected<std::vector<constraint_set>, std::string> loaded =
+            kimodo::detail::load_constraints_lst(soma30, document.dump());
+        reporter.check(loaded.has_value() && loaded->size() == 1,
+                       "large finite: root2d smooth_root_2d near FLT_MAX still loads");
+        if (loaded) {
+            const std::expected<kimodo::detail::condition_tensors, std::string> raw =
+                kimodo::detail::create_conditions(soma30, *loaded, 1, false, {}, {});
+            bool finite = raw.has_value();
+            if (finite) {
+                for (const float value : raw->observed) {
+                    finite = finite && std::isfinite(value);
+                }
+            }
+            reporter.check(finite, "large finite: raw conditioning of finite values produces finite observed");
+        }
+    }
+    {
+        json document = json::array({{
+            {"type", "fullbody"},
+            {"frame_indices", json::array({0})},
+            {"local_joints_rot", axis_angle_block(1, joints)},
+            {"root_positions", json::array({json::array({3.0e38, 0.9, -3.0e38})})},
+        }});
+        std::expected<std::vector<constraint_set>, std::string> loaded =
+            kimodo::detail::load_constraints_lst(soma30, document.dump());
+        reporter.check(loaded.has_value() && loaded->size() == 1 && loaded->at(0).resolved,
+                       "large finite: fullbody root_positions near FLT_MAX still resolves");
+        if (loaded) {
+            const std::expected<kimodo::detail::condition_tensors, std::string> raw =
+                kimodo::detail::create_conditions(soma30, *loaded, 1, false, {}, {});
+            bool finite = raw.has_value();
+            if (finite) {
+                for (const float value : raw->observed) {
+                    finite = finite && std::isfinite(value);
+                }
+            }
+            reporter.check(finite, "large finite: fullbody near-FLT_MAX conditioning stays finite");
+        }
+    }
+    // A huge finite *rotation* angle (1e30) is not a legitimate value: its
+    // Rodrigues conversion overflows float32 and was rejected above.  A more
+    // ordinary large angle (1e3 rad) remains accepted.
+    {
+        json document = json::array({{
+            {"type", "fullbody"},
+            {"frame_indices", json::array({0})},
+            {"local_joints_rot", axis_angle_block(1, joints, 1.0e3)},
+            {"root_positions", root_positions_block({{0.0, 0.9, 0.0}})},
+        }});
+        reporter.check(load_ok(soma30, document).size() == 1,
+                       "large finite: 1000-radian axis-angle remains accepted");
+    }
+}
+
 void test_type_helpers(test_reporter& reporter) {
     using kimodo::detail::constraint_type_name;
     using kimodo::detail::is_end_effector_type;
@@ -903,6 +1167,7 @@ int main(int argc, char** argv) {
         test_crop_move(reporter);
         test_parse_errors(reporter);
         test_json_hardening(reporter);
+        test_non_finite_payloads(reporter);
         test_public_api_validation(reporter);
         test_float_indices_and_broadcast(reporter);
         test_resolve_reuse_rollback_and_enum(reporter);

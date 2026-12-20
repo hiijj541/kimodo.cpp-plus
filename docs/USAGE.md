@@ -657,10 +657,76 @@ Flag notes:
   given; two values imply `separated`. `nocfg` forbids CFG weights; an empty
   or >2-value list, an explicit `regular`/`separated` type without the
   required weight count, and combining `--cfg-weight` with
-  `--text-cfg`/`--constraint-cfg` are rejected before model loading. These
-  resolution rules mirror the upstream Python CLI.
+  `--text-cfg`/`--constraint-cfg` are rejected before model loading. The flag
+  may be specified only once (`--cfg-weight 2 --cfg-weight 3` is rejected
+  instead of silently merging into a two-value `separated` list); pass a
+  single `W` or `TEXT,CONSTRAINT` value. These resolution rules mirror the
+  upstream Python CLI.
+- All numeric limits and float finiteness are validated while parsing flags,
+  before any motion/text model or weight file is opened: `--frames` and
+  `--num-frames` values are in `1..10000` (segments are `2..10000` with a
+  stitched total of at most `10000`), `--num-samples` is `1..256`, `--steps`
+  is `1..1000`, `--num-transition-frames` is `0..60` (`1..60` for
+  multi-segment runs), and `--cfg-weight`, `--text-cfg`, `--constraint-cfg`
+  and `--first-heading-angle` must be finite. An explicitly supplied
+  `--frames 0` is rejected as out of range rather than treated as an omitted
+  flag; omitting both `--frames` and `--num-frames` still reports that one is
+  required. Multi-prompt conflicts (observed/mask, condition-out,
+  headings-file, noise-file, prompt/embedding combinations, total length) and
+  unreadable pre-read inputs (prompt/embedding/constraints/observed/mask/
+  headings/noise files), `--embedding` size, and the `--constraints` shared
+  frame-count rule are also rejected before model loading.
+- Output path conflicts are rejected before any model load or file write.
+  Distinct output directories (`--condition-out`, `--features-out`, `--out`)
+  must not be equal or nested; `--stats-out` must be outside every output
+  directory and must not equal any input file (or its own temp path); an input
+  file directly inside an output directory whose name matches a managed output
+  or temp-file name is rejected; existing directories at output file targets
+  are rejected. Equivalent path spellings (`.`, `..`, symlinks) are compared
+  after canonicalization.
+- Outputs are written atomically: each file is staged as `<target>.tmp` in the
+  target directory, fsynced, and renamed over the destination (POSIX temp
+  creation uses `O_NOFOLLOW`). `--condition-out` builds `observed.f32`,
+  `mask.f32` and `meta.json` (hashes computed from the exact staged bytes)
+  completely before committing them, so a failure leaves the previous valid
+  directory contents untouched. `--features-out` stages every
+  `features*.f32`/`meta*.json` pair first, commits them, and only then removes
+  stale contract-named files that are not part of the new run; unrelated
+  files are preserved. `--out` uses the same stage-then-commit handling for
+  `root_positions*.f32`/`local_rotations_xyzw*.f32` and removes stale
+  contract-named motion files. `--stats-out` is staged and renamed as a single
+  file. Staged temp files are cleaned up on failure. Commit is a short sequence
+  of same-directory renames after all bytes are staged and fsynced; a hard
+  process crash exactly between those renames is the only window where a
+  mixed old/new set can remain (normal write errors fail during staging with
+  the previous outputs untouched).
 - `--stats-out` writes the checkpoint's `global_root`/`local_root`/`body`
   mean/std JSON (the prefix expected by `kmd-constraint-dump --stats`).
+- `--server MOTION.gguf TEXT_BUNDLE` reads one tab-separated request per line
+  (`TRANSITION STEPS SEED OUTPUT_DIR [FRAMES PROMPT.txt ...]`) and replies with
+  `OK\t...` or `ERR\t...` (`TEXT_BUNDLE` may be `-` for a motion-only server,
+  e.g. for plumbing/path tests; text generation then reports a missing text
+  bundle per request). Client-supplied paths are untrusted: by default they
+  must resolve inside the server process working directory; setting
+  `KIMODO_SERVER_ALLOWED_ROOT` replaces that allowed root with one directory
+  (relative values are resolved against the working directory). Paths with a
+  `..` component are rejected, existing symlinks are resolved before the root
+  check (symlink escapes are rejected), each output directory must resolve to
+  the root or a descendant (the root itself is allowed), and each prompt path
+  must be a regular file inside the root (at most 1 MiB, and not the
+  motion/text model input path). Request
+  numbers are range-checked before prompt reading/generation (transition
+  `1..60`, steps `1..1000`, `1..16` segments, each segment `2..300` frames,
+  and the transition shorter than every following segment). The
+  demo uses paths under its working directory, so its normal invocation
+  (`demo-output/<id>`) keeps working; if its `-output` directory is elsewhere,
+  launch it with `KIMODO_SERVER_ALLOWED_ROOT` set to a common parent. Motion
+  outputs are written with the same staged/atomic rename path as `--out`.
+  Path validation is done before prompt reading and before the atomic temp
+  creation (`O_NOFOLLOW` on POSIX); a local attacker able to modify directories
+  inside the allowed root concurrently with a request still has a TOCTOU
+  window between validation and file open/write, so the allowed root should be
+  writable only by the server account and trusted operators.
 
 ### 9.1 Multi-prompt (segment) generation
 

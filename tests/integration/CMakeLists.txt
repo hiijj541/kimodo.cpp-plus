@@ -57,6 +57,12 @@ target_sources(kimodo-integration-cfg-test PRIVATE
   "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp")
 add_test(NAME kimodo-integration-cfg-test COMMAND kimodo-integration-cfg-test)
 
+# P1-1: model-free unit tests for the CFG batch-row deduplication helper.
+kimodo_add_integration_test(kimodo-integration-cfg-dedup-test cfg_dedup_test.cpp kimodo)
+target_sources(kimodo-integration-cfg-dedup-test PRIVATE
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp")
+add_test(NAME kimodo-integration-cfg-dedup-test COMMAND kimodo-integration-cfg-dedup-test)
+
 kimodo_add_integration_test(kimodo-integration-schedule-test schedule_test.cpp kimodo)
 target_sources(kimodo-integration-schedule-test PRIVATE
   "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp")
@@ -93,6 +99,53 @@ add_test(NAME kimodo-integration-capi-features-test
 # Phase 2: model-level constraint-conditioned generation wiring (needs the GGML
 # backend to read the normalization statistics from a synthetic motion GGUF).
 if(KIMODO_HAVE_GGML)
+  # P1-8: one-time backend environment configuration policy and thread safety.
+  # Compiled with the real ggml_weights.cpp so the production once-only setup
+  # is exercised in both CPU-only and Vulkan-enabled builds without weights.
+  kimodo_add_integration_test(kimodo-integration-backend-environment-test
+    backend_environment_test.cpp ggml ${KIMODO_VK_LIBS})
+  target_sources(kimodo-integration-backend-environment-test PRIVATE
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/ggml_weights.cpp"
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/gguf.cpp")
+  target_compile_definitions(kimodo-integration-backend-environment-test PRIVATE
+    KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
+  add_test(NAME kimodo-integration-backend-environment-test
+    COMMAND kimodo-integration-backend-environment-test)
+  add_test(NAME kimodo-integration-backend-environment-cpu-test
+    COMMAND kimodo-integration-backend-environment-test --cpu)
+  set_tests_properties(kimodo-integration-backend-environment-cpu-test
+    PROPERTIES ENVIRONMENT "KIMODO_BACKEND=cpu")
+  # P1-1 bit-exact check for the text-encoder sparse token-embedding selection
+  # and direct host-read loader.  The test compiles the production translation
+  # unit directly (no weights, no model files) and writes tiny synthetic
+  # single-tensor GGUF tables (F32/Q8_0/Q4_K) in the temp directory.
+  kimodo_add_integration_test(kimodo-integration-text-embedding-sparse-test
+    text_embedding_sparse_test.cpp ggml ${KIMODO_VK_LIBS})
+  target_sources(kimodo-integration-text-embedding-sparse-test PRIVATE
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/llm_tokenizer.cpp")
+  target_compile_definitions(kimodo-integration-text-embedding-sparse-test PRIVATE
+    KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
+  add_test(NAME kimodo-integration-text-embedding-sparse-test
+    COMMAND kimodo-integration-text-embedding-sparse-test)
+
+  # P1-9 synthetic-model bit-exact check for masked graph caching.  Builds a
+  # sparse ~1 GiB synthetic motion GGUF in the temp directory and exercises the
+  # real transformer/cache code on the CPU backend.
+  kimodo_add_integration_test(kimodo-integration-motion-cache-parity-test
+    motion_cache_parity_test.cpp ggml ${KIMODO_VK_LIBS})
+  target_sources(kimodo-integration-motion-cache-parity-test PRIVATE
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/gguf.cpp"
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/ggml_weights.cpp"
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/denoiser.cpp"
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/motion_rep.cpp"
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp")
+  target_compile_definitions(kimodo-integration-motion-cache-parity-test PRIVATE
+    KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
+  add_test(NAME kimodo-integration-motion-cache-parity-test
+    COMMAND kimodo-integration-motion-cache-parity-test)
+  set_tests_properties(kimodo-integration-motion-cache-parity-test
+    PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
+
   kimodo_add_integration_test(kimodo-integration-constraint-features-test
     constraint_features_test.cpp kimodo kimodo_constraint)
   add_test(NAME kimodo-integration-constraint-features-test
@@ -185,6 +238,15 @@ if(KIMODO_HAVE_GGML)
   add_test(NAME kimodo-integration-cli-multiprompt-embedding-mix-test
     COMMAND kmd-generate ignored ignored --embedding x --text y --multi-prompt --num-frames 5)
   set_tests_properties(kimodo-integration-cli-multiprompt-embedding-mix-test PROPERTIES WILL_FAIL TRUE)
+
+  # P1-10/P2 CLI hardening: early numeric/float validation, output path
+  # conflict checks, atomic condition-out writes (failure preserves previous
+  # outputs and cleans staged temps), and --server path confinement.
+  kimodo_add_integration_test(kimodo-integration-cli-hardening-test
+    cli_hardening_test.cpp kimodo)
+  add_test(NAME kimodo-integration-cli-hardening-test
+    COMMAND kimodo-integration-cli-hardening-test "$<TARGET_FILE:kmd-generate>")
+  set_tests_properties(kimodo-integration-cli-hardening-test PROPERTIES TIMEOUT 300)
 
   # Real-weight multi-prompt end-to-end (gated on the SOMA motion GGUF; the
   # test returns 77 = SKIP when it is missing).  The SMPLX model enables the

@@ -10,6 +10,15 @@ in [FEATURE_PARITY.md](FEATURE_PARITY.md); this file is about *evidence*.
 - Baseline: kimodo.cpp commit `75ed52d`, plus the kimodo.cpp-plus work committed as
   functional snapshot `006da64` (T1–T12) and this release-validation commit (final
   numbers, DDIM/schedule golden update, docs).
+
+> **Audit-fix note (2026-12-20).** The multi-agent audit fixes
+> (constraint finiteness/overlap/FMA flags, Python safe I/O + asset integrity,
+> CFG/mask regression tests, masked graph cache, C API/CLI hardening, evidence
+> chain v2) were committed to `main` on 2026-12-20 on top of `74d63db`, together
+> with the legal/attribution completion (copyright headers, ggml fork provenance,
+> full MIT license texts). Sections §3–§13 below are retained as historical
+> measurements for the trees they name. The latest verification is in
+> [§14](#14-final-audit-fix-verification-2026-12-20).
 - Verified host: aarch64 (ARM64), 8 cores, 11 GB RAM, **no GPU** (CPU-only), Ubuntu 24.04
   userland (glibc 2.39) running on a Linux 5.15 Android kernel — the parity report
   records the kernel version and the userland separately — GCC 13.3, CMake 4.5.1,
@@ -151,20 +160,32 @@ PARITY_REQUIRE_MODELS=1 tests/parity/run_parity.sh   # exit 0
 python3 tests/parity/check_report.py                 # exit 0
 ```
 
-The committed evidence is [tests/parity/REPORT.md](../tests/parity/REPORT.md) with the
+The evidence is [tests/parity/REPORT.md](../tests/parity/REPORT.md) with the
 machine-readable [tests/parity/results.json](../tests/parity/results.json) (slim,
-host-path-free). The report is regenerated on a clean working tree; its `Git` line
-names the tested revision, and the commit that adds the two evidence files is the
-direct child of that revision and changes nothing else. `check_report.py` verifies this
-chain: the tested revision is `HEAD` or an ancestor of `HEAD` followed only by commits
-that touch the two evidence files, the working tree was clean, the overall result is
-PASS with zero failed and zero skipped checks, and the tested-CLI and
-reference-manifest sha256 values are identical in both files.
+host-path-free, public format v2).  **Evidence-chain v2 (P0-2):** the report
+records the tested commit, the working-tree state and a SHA-256 **source-tree
+fingerprint** over every tracked/untracked non-ignored file except the two
+evidence files (submodules represented by their checked-out commit); results v2
+records the same fingerprint, file count, exclusion list and the filtered
+dirty-file list.  Evidence is therefore valid either on a clean checkout or on
+a working tree with uncommitted changes, but any subsequent edit to a source,
+test, generator, input or documentation file changes the fingerprint and makes
+`check_report.py` fail as stale until the parity harness is re-run.  The current
+report was regenerated on the committed audit-fix + legal-files tree (an
+evidence-only follow-up commit); the earlier committed clean-tree evidence
+(`1a8ea6d`) is superseded.
+`check_report.py` verifies: tested commit exists and is `HEAD` or an ancestor of
+`HEAD` followed only by commits touching the two evidence files; explicit commit,
+branch, describe and working-tree state agree between report and results and
+match the current non-evidence tree; dirty-file list and tracked-diff hash match
+git; the source-tree fingerprint matches a fresh computation; Overall is PASS
+with zero failed and zero skipped checks; the reported counts agree; and the
+tested-CLI and reference-manifest sha256 values are identical in both files.
 
 Result on the issue #1 audit-fix tree (2026-12-18; aarch64 CPU host, Python 3.12.3,
 numpy 1.26.4, torch 2.2.0, scipy 1.14.1): **PASS — 86 top-level checks, 0 failed,
 0 skipped, 1410 individual assertions in 7 sections** (about 4 minutes wall clock).
-Counting definitions: a *section* is one of the seven top-level groups below, a
+The current committed-tree re-run is recorded in §14.  Counting definitions: a *section* is one of the seven top-level groups below, a
 *top-level check* is one aggregated result, and an *individual assertion* is one
 atomic comparison inside a result.
 
@@ -665,3 +686,177 @@ defect to the vendored Python post-processing layer.
   individual assertions, 7 sections, including the real-GGUF feature pipeline);
   committed evidence is `tests/parity/REPORT.md` and `tests/parity/results.json`,
   and `/usr/bin/python3 tests/parity/check_report.py` reports **PASS**.
+
+## 14. Final audit-fix verification (2026-12-20)
+
+All changes from the five serial audit-fix agents and this final verification
+pass, together with the legal/attribution completion (copyright headers, ggml
+fork provenance, full MIT license texts), were committed to `main` on top of
+`74d63db` on 2026-12-20; the parity evidence was regenerated on that committed
+tree (an evidence-only follow-up commit).  Host and local artifacts are the same aarch64 CPU-only
+environment described in §1: 8 cores, 11 GiB RAM + swap, no GPU/Vulkan; Linux
+5.15.197-android13 kernel / Ubuntu 24.04.5 userland, glibc 2.39; GCC 13.3,
+CMake 4.5.1, Ninja 1.13.2; GGML 0.20.2 @ `84fc743`; Python 3.12.3, numpy
+1.26.4, torch 2.2.0 CPU, scipy 1.14.1.  Real artifacts: SMPLX-RP v1,
+SOMA-RP v1.1 and G1-RP v1 f32 motion GGUFs; the Q4_K text bundle with its
+sibling `tokenizer.gguf`; and the 51-file `smplx-zero-embedding` reference
+fixture.  The following audit items remain intentionally **skipped/unverified**
+per scope: all build/environment work (Vulkan default, CMake presets,
+`GGML_NATIVE`/ARM flags, install/RPATH, Dockerfile, CI workflows, Python
+sdist/packaging); GGUF parser hardening (P1-5 text GGUF bounds, P2
+alignment/fuzz); and supply-chain pin sync.  The copyright-header and
+legal-file completion was applied after this verification pass (documentation,
+headers, notice and license files only; it does not change the test results
+above).  Vulkan/GPU and x86_64 execution were unavailable here.
+
+### 14.1 Builds and test suites
+
+| Check | Command (abridged) | Result |
+|---|---|---|
+| Isolated Release CPU build | `cmake -S . -B build/final-verify -G Ninja -DCMAKE_BUILD_TYPE=Release -DKIMODO_ENABLE_VULKAN=OFF -DKIMODO_BUILD_TESTS=ON -DKIMODO_ROOT_PARITY_MODEL=…smplx… -DKIMODO_ROOT_PARITY_FIXTURE=…/smplx-zero-embedding -DKIMODO_LLM_TEXT_BUNDLE=…Q4_K.gguf -DKIMODO_LLM_TEXT_FIXTURE=…/llm2vec-real-prompt -DKIMODO_MULTIPROMPT_E2E_MODEL=…soma…` + `cmake --build build/final-verify -j2` | configure and build exit 0 |
+| Full ctest, real weights/fixture | `KIMODO_BACKEND=cpu KIMODO_THREADS=4 KIMODO_TEXT_LAYER_CHUNK=4 KIMODO_TEXT_RESIDENT_LIMIT_MIB=1024 ctest --test-dir build/final-verify --output-on-failure -j1` | **67 passed, 0 failed, 1 skipped of 68**, 171.70 s; the skip is the host-blocked `kimodo-llm-text-session-cpu` (needs the captured 8B fixture).  Selected durations: capi-test 10.28 s (real Q4_K text path), capi-features 26.45 s, multiplier E2E 40.43 s, cache-invalidation 25.52 s, synthetic cache parity 28.15 s, runtime cfg/sample/cache 4.12/4.29/2.86 s, CLI hardening 4.19 s, cfg-dedup 0.01 s, text-embedding-sparse 0.02 s, generator checks vendor-manifest 0.20 s / skeleton 2.93 s / FK golden 7.06 s |
+| Constraint-only build (no GGML) | `cmake -S . -B build/final-verify-constraint … -DKIMODO_GGML_SOURCE_DIR=/tmp/final-verify-no-ggml` + `cmake --build … -j2` + `ctest … -j2` | configure/build exit 0; **22 passed, 1 skipped of 23**, 6.93 s; skip is `kimodo-capi-test` (no model configured) |
+| Default-config build and ctest (no model/fixture/text overrides) | `cmake -S . -B build/final-verify-default -G Ninja -DCMAKE_BUILD_TYPE=Release -DKIMODO_ENABLE_VULKAN=OFF -DKIMODO_BUILD_TESTS=ON` + build + `ctest --output-on-failure -j1` | build and ctest exit 0; **50 passed, 0 failed, 18 skipped of 68**, 44.87 s.  The 18 skips are exactly the designed SKIP-77 artifact tests: capi-test; llm-tokenizer-test; llm-text-session-cpu; root/body parity; fixture-sampler parity; ggml-weights-test; denoiser-runtime-{root,body,full,cfg,sample,cache}; cache-invalidation-test; decode-test; generate-smoke; sampler2-test; multiprompt-e2e.  Model-free, synthetic-cache and CLI tests ran and passed |
+| Python suite | `python3 -m pytest python/tests -q` | **279 passed, 5 skipped in 74.32 s** (exit 0); skips are the optional `motion_correction` RuntimeError-degradation case and the four opt-in real-binary/real-weights tests whose env vars are unset |
+| Evidence-guard unit tests | `python3 -m pytest tests/parity/test_evidence_guards.py -q` | **30 passed, 10 subtests** in ~12 s (stale-edit, untracked-file, tampered-results/report, evidence-commit and non-ancestor cases; T5 documented-adaptation negative cases) |
+| Generator gates | `tools/gen_vendor_manifest.py --check`; `tools/gen_fk_golden.py --check`; `tools/gen_skeleton_data.py --check` | all PASS (89 manifest entries; FK goldens verified byte-identical before regenerating provenance via the generator) |
+
+Constraint/integration subset on the full real build:
+`ctest -R 'constraint|integration'` -> **45/45 passed** (7 constraint-module
+tests + 38 integration tests, including the new cfg-dedup, text-embedding,
+backend-environment, masked-cache and CLI-hardening regressions and the three
+real-model parity legs).
+
+### 14.2 Parity harness and evidence chain (P0-2)
+
+Command:
+
+```sh
+KIMODO_BACKEND=cpu KIMODO_THREADS=4 \
+KMD_GENERATE=$PWD/build/final-verify/kmd-generate \
+PARITY_REQUIRE_MODELS=1 PARITY_BUILD_JOBS=4 \
+tests/parity/run_parity.sh --regen
+python3 tests/parity/check_report.py
+```
+
+Result: **Overall PASS — 86/86 top-level checks, 0 failed, 0 skipped, 1410
+individual assertions in 7 sections** (elapsed ~98 s on this host including
+reference regeneration and real-GGUF section 6; the first diagnostic pass with
+a cold constraint-CLI build took ~137 s).  Key measurements: 30 conditioning cases raw max_abs 4.77e-07,
+normalized 7.75e-07, FK 4.77e-07, CLI-vs-oracle 5.96e-07, mask mismatches 0;
+`crop_move` 120 cropped segments + 4 cross-skeleton rejections, raw/norm
+≤ 4.77e-07/7.75e-07, mask bit-identical; T5 21 fixtures recomputed vs committed
+max_abs 0.0 (raw/norm) with mask 0 mismatches, plus 21 CLI evaluations
+≤ 8.05e-07/1.49e-06; 30/30 CLI error/edge paths; Python pipeline 83/83;
+phase-2 static 31/31; phase-2 C++ real-GGUF pipeline 85/85 across SOMA, SMPLX
+and G1 (`--condition-out` bit-identical to `kmd-constraint-dump`, independent
+GGUF stats, features determinism/post-processing/exports).
+
+Evidence chain v2 (new in this pass): `tests/parity/evidence_tree.py` computes
+a SHA-256 fingerprint over the sorted path/content digests of every tracked
+and untracked non-ignored file except `REPORT.md`/`results.json`, with
+submodules represented by their checked-out commit (`git -c safe.directory=*`
+for deterministic submodule queries).  `results.json` is public format v2 and
+records commit, branch, describe, working-tree state, filtered dirty-file list,
+tracked-diff hash, source-tree algorithm/fingerprint/file count/exclusions.
+The evidence was regenerated on the committed audit-fix + legal-files tree; **any later edit
+to a source, test, generator, input or doc changes the fingerprint and makes
+`check_report.py` fail as stale** (negative tests cover this, tampered results,
+tampered report, untracked additions, allowed evidence-only follow-up commits,
+and non-ancestor tested commits).  The earlier committed clean-tree evidence
+(`1a8ea6d`) is superseded by this v2 evidence.
+
+The FK-golden provenance manifest was resolved without hand edits: all 82
+golden binary files were first regenerated to a scratch directory and compared
+byte-for-byte (identical), then `tools/gen_fk_golden.py` was run to update the
+manifest's vendored-file hashes after the security-only I/O hardening; T5
+provenance now accepts exactly the documented torch<2.3 shim plus the two
+security `safe_io` hunks (any third hunk fails).
+
+### 14.3 Constraint stack and real-weight constraint paths
+
+* Unit/integration coverage (both full and constraint-only builds): all seven
+  constraint types (`root2d`, `fullbody`, `left-hand`, `right-hand`,
+  `left-foot`, `right-foot`, `end-effector`) on all four skeletons in the
+  parity matrix (`synthetic_all7_{smplx22,somaskel30,somaskel77,g1skel34}`
+  each carry all seven types); SOMA 30↔77 conversion goldens and cross-session
+  cases; FK and math goldens with FMA contraction disabled
+  (`-ffp-contract=off`); observed/mask conditioning vs vendored upstream and
+  independent oracle; 3-component `smooth_root_2d` quirk; duplicate-frame
+  last-wins; canonical/custom normalization; negative/out-of-range/conflict
+  error paths; overlap warnings (`conditioning_test`: EE+fullbody,
+  root2d+fullbody, swapped order, batched propagation, disjoint/duplicate
+  no-false-warning cases); finiteness rejection (JSON `1e39`, `1e400`,
+  NaN/Inf literals, programmatic non-finite fields, post-FK/local-subtraction/
+  normalization overflow paths, legitimate near-FLT_MAX controls).
+* Real-weight condition-out bit-identity vs `kmd-constraint-dump` verified on
+  all three checkpoints with demo/custom constraints:
+  * SOMA `04_ee_constraint`, 151 frames: observed sha256
+    `8da2eb83634d63be0399b96824e3ecdea1578682de161e52a4e4f8f1830f284d`,
+    mask `bfd26165f8c9ff62192b94fd9e9b8c4a3e05c9c3d46b26474897eaa3087930ca`
+    (both `cmp`-identical between CLI and dump; the mask hash matches the
+    historical §5 value, while the historical observed hash is not reproduced
+    byte-for-byte on this working tree/run — the in-tree `--condition-out` vs
+    `kmd-constraint-dump` bit-identity claim is re-verified here with current
+    inputs and model statistics).
+  * SMPLX root2d 60 frames: observed `45f2a55d…`, mask `f2cbebf0…` identical.
+  * G1 `04_ee_constraint`, 130 frames: observed `085e4387…`, mask `0b3f0adc…`
+    identical.
+  * Parity section 6 additionally verifies full constrained generation
+    (`--features-out` + `--constraints` + post-processing/exports) for all
+    three models; the C API real-weight path (including
+    `kimodo_generate_constraints` and heading merge) passes in
+    `kimodo-integration-capi-features-test` (26.45 s).
+
+### 14.4 Masked graph-cache verification and CPU benchmark
+
+* Invalidation stress passed bit-exactly (cached vs `KIMODO_MOTION_GRAPH_CACHE=0`)
+  for every required transition on **all three released checkpoints** with
+  `kimodo-cache-invalidation-test` (SMPLX 23.4 s, SOMA 24.2 s, G1 24.3 s with
+  `KIMODO_THREADS=4`; two-handle SMPLX+SOMA 28.9 s), and on synthetic weights
+  (`kimodo-integration-motion-cache-parity-test`, ~27 s, including a
+  G1-shaped second model).  Cases: batch/frames/layer-chunk changes, A→B→A
+  single-slot eviction, mask-active toggle, pad-mask validity-fingerprint
+  change, equivalent float-validity masks (0.6 vs 1.0), per-call
+  motion/timestep/heading/embedding updates (plus invalid-input error paths),
+  cache disable clears / re-enable rebuilds, root/body/shared cache and
+  two-stage reuse, packed-vs-reference attention bit-exactness (unmasked),
+  packed-off masked rejection, independent model handles and reload.
+  No stale-cache or lifetime defect was found; no production cache code
+  required fixing.
+* Benchmark (SMPLX+SOMA, configs B=2/T=16 `[8,16]` and B=3/T=18 `[6,12,18]`,
+  5 steps, 2 replicates, `KIMODO_THREADS=4`): all `features_XX.f32` outputs
+  were byte-identical cached vs cache-disabled; the cache built 8 stage graphs
+  on the first step and 0 on warm steps versus 8 stage graphs per step when
+  disabled.  On this CPU host compute dominates (>99% of ~1.4–2.6 s/step) and
+  the measured median step-time differences were within -3.4%..-0.1% with
+  material run-to-run variance; the cache is therefore a structural overhead
+  removal here rather than a large CPU speedup.  Full numbers, commands,
+  scratch-memory figures, outlier discussion and the unmeasured-Vulkan caveat
+  are in [docs/PROFILING.md](PROFILING.md).
+
+### 14.5 Scope notes and residual risks
+
+* Files owned/changed by this final verification pass: new
+  `tests/parity/evidence_tree.py`, `tests/cache_invalidation_test.cpp`,
+  `tests/integration/{cfg_dedup_test,text_embedding_sparse_test}.cpp`,
+  `src/cfg_dedup.hpp` (pure factoring of the existing CFG dedup helpers out of
+  `src/denoiser.cpp` so model-free tests can call them; no arithmetic change);
+  extended `tests/parity/{check_report,compare,gen_reference,parity_common,
+  verify_cpp_pipeline,test_evidence_guards,README}`; updated
+  `tests/{denoiser_runtime_test,generate_smoke,ggml_weights_test}.cpp`,
+  `tests/constraint/{golden_io.hpp,conditioning_golden_test.cpp,constraint_dump_test.cpp}`,
+  `tests/integration/CMakeLists.txt`, root `CMakeLists.txt` (test + SKIP-77
+  registration only), `tools/gen_fk_golden.py` provenance wording,
+  `tests/constraint/data/{README.md,manifest.json}` (via generator), and
+  test/evidence sections of `docs/{ACCEPTANCE,PROFILING,IMPLEMENTATION,BUILD,
+  CONSTRAINT_INPUT_SPEC}.md` and `README.md`.
+* Out-of-scope build/environment files, `src/gguf.*`,
+  `src/llm_text_encoder.*`, packaging and CI files were not modified.
+* Residual/unverified: Vulkan/GPU (including masked-cache GPU timing and
+  one-time backend env under Vulkan), x86_64, ARM build flags/benchmarks,
+  captured 8B text-encoder reference parity, text-GGUF bounds/alignment/fuzz
+  hardening, install/RPATH and packaging, concurrent inference stress on one
+  shared model handle, Debug assert-build re-run, and the deliberately skipped
+  supply-chain/docs-pin items (legal/attribution completion applied separately
+  after this pass).

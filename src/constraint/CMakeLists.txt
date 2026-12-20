@@ -49,10 +49,24 @@ target_include_directories(kimodo_constraint INTERFACE
 target_include_directories(kimodo_constraint PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party")
 
+# Numerical parity on aarch64: GCC/Clang default to -ffp-contract=fast and fuse
+# a*b+c into fmadd/fmla, which differs by ulps from the upstream torch separate
+# operations (FK, Rodrigues, cont6d). The root CMakeLists.txt applies the same
+# option to diffusion.cpp/motion_rep.cpp/sequence.cpp (MSVC defaults to
+# /fp:precise, but pass it explicitly to match the root target style). Apply
+# it to every target that compiles constraint sources or includes the inline
+# math3d.hpp helpers, including the CLI and unit tests.
+if(MSVC)
+  set(_kimodo_constraint_fp_options /fp:precise)
+else()
+  set(_kimodo_constraint_fp_options -ffp-contract=off)
+endif()
+
 if(NOT MSVC)
   # Same warning surface as the main kimodo target (root CMakeLists.txt).
   target_compile_options(kimodo_constraint PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 endif()
+target_compile_options(kimodo_constraint PRIVATE ${_kimodo_constraint_fp_options})
 
 # ---------------------------------------------------------------------------
 # kmd-constraint-dump (T5): parity/inspection CLI for the constraint
@@ -63,6 +77,7 @@ target_link_libraries(kmd-constraint-dump PRIVATE kimodo_constraint)
 if(NOT MSVC)
   target_compile_options(kmd-constraint-dump PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
 endif()
+target_compile_options(kmd-constraint-dump PRIVATE ${_kimodo_constraint_fp_options})
 install(TARGETS kmd-constraint-dump RUNTIME DESTINATION bin)
 
 # ---------------------------------------------------------------------------
@@ -101,6 +116,9 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
     if(NOT MSVC)
       target_compile_options("${test_name}" PRIVATE -Wall -Wextra -Wpedantic)
     endif()
+    # Tests include the inline math3d.hpp helpers directly, so they need the
+    # same no-contraction guarantee as the library they link.
+    target_compile_options("${test_name}" PRIVATE ${_kimodo_constraint_fp_options})
     add_test(NAME "${test_name}"
       COMMAND "${test_name}" "${KIMODO_CONSTRAINT_TEST_DATA_DIR}")
   endforeach()
@@ -115,6 +133,7 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   if(NOT MSVC)
     target_compile_options(kimodo-constraint-conditioning-golden-test PRIVATE -Wall -Wextra -Wpedantic)
   endif()
+  target_compile_options(kimodo-constraint-conditioning-golden-test PRIVATE ${_kimodo_constraint_fp_options})
   add_test(NAME kimodo-constraint-conditioning-golden-test
     COMMAND kimodo-constraint-conditioning-golden-test
       "${KIMODO_CONSTRAINT_TEST_DATA_DIR}/conditioning")
@@ -129,6 +148,7 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
     target_include_directories(kimodo-constraint-dump-test
       PRIVATE "${KIMODO_CONSTRAINT_TEST_INCLUDE_DIR}")
     target_compile_options(kimodo-constraint-dump-test PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(kimodo-constraint-dump-test PRIVATE ${_kimodo_constraint_fp_options})
     add_test(NAME kimodo-constraint-dump-test
       COMMAND kimodo-constraint-dump-test
         "${KIMODO_CONSTRAINT_TEST_DATA_DIR}/conditioning"

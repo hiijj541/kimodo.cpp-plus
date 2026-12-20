@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Golden tests for src/constraint/math3d.hpp against upstream kimodo/geometry.py
@@ -184,6 +184,111 @@ void test_algebra_and_heading(test_reporter& reporter) {
                    "heading_cos_sin: pi heading gives (cos,sin) = (-1,0)");
 }
 
+// Separate-rounding reference for the FMA-contraction regression test below.
+// Every operation is forced through a volatile store so the compiler cannot
+// fuse a*b+c even in a translation unit compiled without -ffp-contract=off.
+// On aarch64 these values differ from the contracted fmadd/fmla result by one
+// or more ulps, so the comparison pins the constraint module's compile flags.
+float separate_dot3(float a0, float b0, float a1, float b1, float a2, float b2) {
+    volatile float p0 = a0 * b0;
+    volatile float p1 = a1 * b1;
+    volatile float p2 = a2 * b2;
+    volatile float sum01 = static_cast<float>(p0) + static_cast<float>(p1);
+    volatile float total = static_cast<float>(sum01) + static_cast<float>(p2);
+    return static_cast<float>(total);
+}
+
+mat3 separate_mat3_mul(const mat3& a, const mat3& b) {
+    mat3 result{};
+    for (std::size_t row = 0; row < 3; ++row) {
+        for (std::size_t col = 0; col < 3; ++col) {
+            result(row, col) = separate_dot3(a(row, 0), b(0, col), a(row, 1), b(1, col), a(row, 2), b(2, col));
+        }
+    }
+    return result;
+}
+
+mat3 separate_axis_angle_to_matrix(const vec3& axis_angle) {
+    constexpr float kEps = 1e-6F;
+    const float angle =
+        std::sqrt(separate_dot3(axis_angle.x, axis_angle.x, axis_angle.y, axis_angle.y, axis_angle.z, axis_angle.z));
+    volatile float scale_value = angle + kEps;
+    const float scale = static_cast<float>(scale_value);
+    volatile float axis_x = axis_angle.x / scale;
+    volatile float axis_y = axis_angle.y / scale;
+    volatile float axis_z = axis_angle.z / scale;
+    const float x = static_cast<float>(axis_x);
+    const float y = static_cast<float>(axis_y);
+    const float z = static_cast<float>(axis_z);
+
+    mat3 skew{};
+    skew(0, 0) = 0.0F;
+    skew(0, 1) = -z;
+    skew(0, 2) = y;
+    skew(1, 0) = z;
+    skew(1, 1) = 0.0F;
+    skew(1, 2) = -x;
+    skew(2, 0) = -y;
+    skew(2, 1) = x;
+    skew(2, 2) = 0.0F;
+    const mat3 skew_squared = separate_mat3_mul(skew, skew);
+
+    const float sin_angle = std::sin(angle);
+    volatile float cos_angle = std::cos(angle);
+    volatile float one_minus_cos = 1.0F - static_cast<float>(cos_angle);
+
+    mat3 rotation = mat3::identity();
+    for (std::size_t index = 0; index < 9; ++index) {
+        volatile float term1 = sin_angle * skew.m[index];
+        volatile float term2 = static_cast<float>(one_minus_cos) * skew_squared.m[index];
+        volatile float partial = rotation.m[index] + static_cast<float>(term1);
+        volatile float total = static_cast<float>(partial) + static_cast<float>(term2);
+        rotation.m[index] = static_cast<float>(total);
+    }
+    return rotation;
+}
+
+void test_no_fma_contraction(test_reporter& reporter) {
+    const vec3 a{0.3F, 0.7F, -1.1F};
+    const vec3 b{0.11F, -0.9F, 0.37F};
+    const vec3 aa_a{0.3F, 0.7F, -1.1F};
+    const vec3 aa_b{-0.9F, 0.2F, 0.5F};
+    const mat3 m1 = kimodo::detail::axis_angle_to_matrix(aa_a);
+    const mat3 expected_m1 = separate_axis_angle_to_matrix(aa_a);
+    bool axis_angle_bits = true;
+    for (std::size_t index = 0; index < 9; ++index) {
+        if (std::bit_cast<std::uint32_t>(m1.m[index]) != std::bit_cast<std::uint32_t>(expected_m1.m[index])) {
+            axis_angle_bits = false;
+        }
+    }
+    reporter.check(axis_angle_bits,
+                   "axis_angle_to_matrix is bit-exact with separately-rounded f32 ops (no FMA contraction)");
+
+    const mat3 m2 = kimodo::detail::axis_angle_to_matrix(aa_b);
+    const mat3 product = kimodo::detail::mat3_mul(m1, m2);
+    const mat3 expected_product = separate_mat3_mul(m1, m2);
+    bool mat3_mul_bits = true;
+    for (std::size_t index = 0; index < 9; ++index) {
+        if (std::bit_cast<std::uint32_t>(product.m[index]) !=
+            std::bit_cast<std::uint32_t>(expected_product.m[index])) {
+            mat3_mul_bits = false;
+        }
+    }
+    reporter.check(mat3_mul_bits, "mat3_mul is bit-exact with separately-rounded f32 ops (no FMA contraction)");
+
+    const vec3 transformed = kimodo::detail::mat3_vec3_mul(m1, a);
+    const float expected_x = separate_dot3(m1(0, 0), a.x, m1(0, 1), a.y, m1(0, 2), a.z);
+    const float expected_y = separate_dot3(m1(1, 0), a.x, m1(1, 1), a.y, m1(1, 2), a.z);
+    const float expected_z = separate_dot3(m1(2, 0), a.x, m1(2, 1), a.y, m1(2, 2), a.z);
+    reporter.check(std::bit_cast<std::uint32_t>(transformed.x) == std::bit_cast<std::uint32_t>(expected_x) &&
+                       std::bit_cast<std::uint32_t>(transformed.y) == std::bit_cast<std::uint32_t>(expected_y) &&
+                       std::bit_cast<std::uint32_t>(transformed.z) == std::bit_cast<std::uint32_t>(expected_z),
+                   "mat3_vec3_mul is bit-exact with separately-rounded f32 ops");
+    reporter.check(std::bit_cast<std::uint32_t>(kimodo::detail::dot(a, b)) ==
+                       std::bit_cast<std::uint32_t>(separate_dot3(a.x, b.x, a.y, b.y, a.z, b.z)),
+                   "dot is bit-exact with separately-rounded f32 ops");
+}
+
 void test_precision_and_nan(test_reporter& reporter) {
     // L-012: cont6d_to_matrix uses direct division (not a precomputed
     // reciprocal multiply), matching upstream torch bit-for-bit.
@@ -222,6 +327,7 @@ int main(int argc, char** argv) {
     test_quaternion(data, reporter);
     test_y_rotation(data, reporter);
     test_algebra_and_heading(reporter);
+    test_no_fma_contraction(reporter);
     test_precision_and_nan(reporter);
 
     return reporter.finish("kimodo-constraint-math-test");

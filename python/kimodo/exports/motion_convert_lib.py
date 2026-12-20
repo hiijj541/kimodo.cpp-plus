@@ -6,8 +6,6 @@ from __future__ import annotations
 
 import warnings
 
-import numpy as np
-
 from kimodo.exports.bvh import bvh_to_kimodo_motion, save_motion_bvh
 from kimodo.exports.motion_formats import (
     infer_source_format_from_path,
@@ -22,6 +20,7 @@ from kimodo.exports.motion_io import (
 )
 from kimodo.exports.mujoco import MujocoQposConverter
 from kimodo.exports.smplx import AMASSConverter
+from kimodo.safe_io import open_safe_npz
 from kimodo.skeleton.registry import build_skeleton
 
 
@@ -68,7 +67,7 @@ def convert_motion_files(
         sk = build_skeleton(22)
         effective_source = source_fps
         if effective_source is None:
-            with np.load(input_path, allow_pickle=True) as z:
+            with open_safe_npz(input_path, description="AMASS NPZ") as z:
                 effective_source = float(z["mocap_frame_rate"]) if "mocap_frame_rate" in z.files else 30.0
         motion = load_amass_npz(input_path, source_fps=effective_source, z_up=z_up)
         save_kimodo_npz_at_target_fps(motion, sk, effective_source, output_path)

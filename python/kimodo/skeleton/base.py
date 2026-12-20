@@ -7,7 +7,8 @@ from typing import Optional
 
 import torch
 
-from kimodo.assets import require_skeleton_asset
+from kimodo.assets import require_skeleton_asset, verify_skeleton_asset
+from kimodo.safe_io import load_torch_weights
 
 from .kinematics import fk
 from .transforms import (
@@ -15,6 +16,17 @@ from .transforms import (
     global_rots_to_local_rots,
     to_standard_tpose,
 )
+
+
+def _load_skeleton_tensor(path: Path, expected_key: str, description: str) -> torch.Tensor:
+    """Verify the pinned asset hash, then load it with torch.load(weights_only=True)."""
+    verified_path = verify_skeleton_asset(path, expected_key=expected_key)
+    tensor = load_torch_weights(verified_path, description=description)
+    if not isinstance(tensor, torch.Tensor):
+        raise ValueError(
+            f"Skeleton asset {path} must contain a torch.Tensor; got {type(tensor).__name__}."
+        )
+    return tensor
 
 
 class SkeletonBase(torch.nn.Module):
@@ -52,6 +64,9 @@ class SkeletonBase(torch.nn.Module):
             **kwargs: Unused extra config keys kept for config compatibility.
         """
         super().__init__()
+        # Keep the declared upstream skeleton name for asset-manifest lookups even
+        # if the runtime `name` argument overrides self.name below.
+        declared_name = type(self).name
 
         if name is not None:
             # Check that the name is not too far from the actual skeleton class name
@@ -69,21 +84,37 @@ class SkeletonBase(torch.nn.Module):
 
         if load and folder is not None:
             pfolder = Path(folder)
-            neutral_joints = torch.load(pfolder / "joints.p").squeeze()
+            neutral_joints = _load_skeleton_tensor(
+                pfolder / "joints.p",
+                f"{declared_name}/joints.p",
+                "skeleton neutral joints",
+            ).squeeze()
             self.register_buffer("neutral_joints", neutral_joints, persistent=False)
 
             if (pfolder / "bvh_joints.p").exists():
-                bvh_neutral_joints = torch.load(pfolder / "bvh_joints.p").squeeze()
+                bvh_neutral_joints = _load_skeleton_tensor(
+                    pfolder / "bvh_joints.p",
+                    f"{declared_name}/bvh_joints.p",
+                    "skeleton BVH neutral joints",
+                ).squeeze()
                 self.register_buffer("bvh_neutral_joints", bvh_neutral_joints, persistent=False)
 
             global_offset_path = pfolder / "standard_t_pose_global_offsets_rots.p"
             if global_offset_path.exists():
-                global_rot_offsets = torch.load(global_offset_path).squeeze()
+                global_rot_offsets = _load_skeleton_tensor(
+                    global_offset_path,
+                    f"{declared_name}/standard_t_pose_global_offsets_rots.p",
+                    "standard T-pose global offsets/rotations",
+                ).squeeze()
                 self.register_buffer("global_rot_offsets", global_rot_offsets, persistent=False)
             # Usefull for g1, where the rest pose is not zero
             baked_rest_path = pfolder / "rest_pose_local_rot.p"
             if baked_rest_path.exists():
-                rest_pose_local_rot = torch.load(baked_rest_path).squeeze()
+                rest_pose_local_rot = _load_skeleton_tensor(
+                    baked_rest_path,
+                    f"{declared_name}/rest_pose_local_rot.p",
+                    "baked rest-pose local rotations",
+                ).squeeze()
                 self.register_buffer("rest_pose_local_rot", rest_pose_local_rot, persistent=False)
 
         self.bone_order_names = [x for x, y in self.bone_order_names_with_parents]

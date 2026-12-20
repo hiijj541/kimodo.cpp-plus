@@ -1,4 +1,5 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
+// SPDX-FileCopyrightText: Portions derived from NVIDIA Kimodo, Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Constraints-JSON parsing + upstream from_dict resolution. See
@@ -25,6 +26,7 @@
 #include <nlohmann/json.hpp>
 
 #include "fk.hpp"
+#include "finite_check.hpp"
 #include "math3d.hpp"
 #include "skeleton_data.hpp"
 
@@ -268,6 +270,16 @@ apply_smooth_root_quirk(numeric_tensor tensor, std::size_t frames, const std::st
         return std::unexpected(prefix + "field 'smooth_root_2d' has " + std::to_string(tensor.shape[0]) +
                                " rows but frame_indices has " + std::to_string(frames) + " entries");
     }
+    if (tensor.shape[1] != 1 && tensor.shape[1] != 2 && tensor.shape[1] != 3) {
+        return std::unexpected(prefix + "field 'smooth_root_2d' must have 1, 2 or 3 columns (got " +
+                               std::to_string(tensor.shape[1]) + ")");
+    }
+    // Validate every raw value before the 3-component quirk slices columns
+    // away (a non-finite dropped column must still be rejected).
+    if (auto finite = finite_check::validate_span(tensor.data, "smooth_root_2d", prefix, tensor.shape[1]);
+        !finite) {
+        return std::unexpected(finite.error());
+    }
     if (tensor.shape[1] == 1) {
         // Upstream assigns a [K, 1] tensor into the two smooth-root columns and
         // therefore broadcasts the single value to both columns.
@@ -282,10 +294,6 @@ apply_smooth_root_quirk(numeric_tensor tensor, std::size_t frames, const std::st
     if (tensor.shape[1] == 2) {
         was_3d = false;
         return std::move(tensor.data);
-    }
-    if (tensor.shape[1] != 3) {
-        return std::unexpected(prefix + "field 'smooth_root_2d' must have 1, 2 or 3 columns (got " +
-                               std::to_string(tensor.shape[1]) + ")");
     }
     was_3d = true;
     std::vector<float> sliced(frames * 2);
@@ -305,6 +313,10 @@ apply_heading_shape(numeric_tensor tensor, std::size_t frames, const std::string
     if (tensor.shape[0] != frames) {
         return std::unexpected(prefix + "field 'global_root_heading' has " + std::to_string(tensor.shape[0]) +
                                " rows but frame_indices has " + std::to_string(frames) + " entries");
+    }
+    if (auto finite = finite_check::validate_span(tensor.data, "global_root_heading", prefix, tensor.shape[1]);
+        !finite) {
+        return std::unexpected(finite.error());
     }
     if (tensor.shape[1] == 1) {
         // Upstream writes a [K, 1] heading into two columns and broadcasts it.
@@ -464,6 +476,11 @@ apply_heading_shape(numeric_tensor tensor, std::size_t frames, const std::string
             return std::unexpected(joints.error());
         }
         constraint.json_joints = *joints;
+        if (auto finite = finite_check::validate_span(local->data, "local_joints_rot", prefix,
+                                                      *joints * kAxes, kAxes);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
         constraint.local_joints_rot = std::move(local->data);
         constraint.has_local_joints_rot = true;
 
@@ -474,6 +491,9 @@ apply_heading_shape(numeric_tensor tensor, std::size_t frames, const std::string
         std::expected<void, std::string> roots_shape = check_root_positions_shape(*roots, frame_count, prefix);
         if (!roots_shape) {
             return std::unexpected(roots_shape.error());
+        }
+        if (auto finite = finite_check::validate_span(roots->data, "root_positions", prefix, kAxes); !finite) {
+            return std::unexpected(finite.error());
         }
         constraint.root_positions = std::move(roots->data);
         constraint.has_root_positions = true;
@@ -755,6 +775,7 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
     clear_resolved_state(constraint);
     const std::size_t frame_count = constraint.frames();
     const std::size_t joint_count = skeleton.joints();
+    const std::string type_context = std::string(constraint.type_name()) + " constraint: ";
 
     // ------------------------------------------------------------------
     // root2d: no FK. Upstream Root2DConstraintSet stores the JSON smooth root
@@ -779,6 +800,19 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
                                                 constraint.json_global_root_heading.size(),
                                                 *expected_per_frame); !valid) {
                 return valid;
+            }
+        }
+        // Root2DConstraintSet reads the JSON arrays directly, so validate
+        // finiteness before they enter conditioning (hand-built sets included).
+        if (auto finite = finite_check::validate_span(constraint.smooth_root_2d, "smooth_root_2d", type_context, 2);
+            !finite) {
+            return finite;
+        }
+        if (constraint.has_json_global_root_heading) {
+            if (auto finite = finite_check::validate_span(constraint.json_global_root_heading,
+                                                          "global_root_heading", type_context, 2);
+                !finite) {
+                return finite;
             }
         }
         constraint.resolved_smooth_root_2d = constraint.smooth_root_2d;
@@ -868,14 +902,54 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
     }
 
     // ------------------------------------------------------------------
-    // 1. axis-angle -> rotation matrix (upstream axis_angle_to_matrix).
+    // 0b. Finiteness validation of every raw numeric payload before it enters
+    //     FK / conditioning.  The JSON parser already checks these, but
+    //     constraint_set is a public API type that callers can build directly;
+    //     finite values that overflow float32 (e.g. a JSON literal 1e39) must
+    //     produce a structured error instead of NaN observations.
     // ------------------------------------------------------------------
     const std::size_t json_joints = constraint.json_joints;
+    if (auto finite = finite_check::validate_span(constraint.local_joints_rot, "local_joints_rot", type_context,
+                                                  json_joints * kAxes, kAxes);
+        !finite) {
+        return finite;
+    }
+    if (auto finite =
+            finite_check::validate_span(constraint.root_positions, "root_positions", type_context, kAxes);
+        !finite) {
+        return finite;
+    }
+    if (constraint.has_smooth_root_2d) {
+        if (auto finite =
+                finite_check::validate_span(constraint.smooth_root_2d, "smooth_root_2d", type_context, 2);
+            !finite) {
+            return finite;
+        }
+    }
+    if (constraint.has_json_global_root_heading) {
+        if (auto finite = finite_check::validate_span(constraint.json_global_root_heading,
+                                                      "global_root_heading", type_context, 2);
+            !finite) {
+            return finite;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 1. axis-angle -> rotation matrix (upstream axis_angle_to_matrix).
+    // ------------------------------------------------------------------
     std::vector<float> local_rotations(frame_count * json_joints * kRotationElements);
     for (std::size_t joint_entry = 0; joint_entry < frame_count * json_joints; ++joint_entry) {
         const float* axis_angle = constraint.local_joints_rot.data() + joint_entry * kAxes;
         const mat3 rotation = axis_angle_to_matrix(vec3{axis_angle[0], axis_angle[1], axis_angle[2]});
         rotation.store_row_major(local_rotations.data() + joint_entry * kRotationElements);
+    }
+    // Finite axis-angle values can still overflow the norm/square in float32
+    // (e.g. 1e30) and turn into a NaN rotation matrix: reject before FK.
+    if (auto finite = finite_check::validate_span(local_rotations, "local_joints_rot", type_context,
+                                                  json_joints * kRotationElements, kRotationElements,
+                                                  "axis-angle conversion overflowed float32");
+        !finite) {
+        return finite;
     }
 
     // ------------------------------------------------------------------
@@ -912,6 +986,12 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
         return std::unexpected("internal error: SOMA conversion produced " + std::to_string(effective_joints) +
                                " joints for a " + std::to_string(joint_count) + "-joint skeleton");
     }
+    if (auto finite = finite_check::validate_span(local_rotations, "local_joints_rot", type_context,
+                                                  joint_count * kRotationElements, kRotationElements,
+                                                  "rotation conversion produced a non-finite value");
+        !finite) {
+        return finite;
+    }
 
     // ------------------------------------------------------------------
     // 3. Forward kinematics (upstream SkeletonBase.fk with
@@ -922,6 +1002,21 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
         kinematics = forward_kinematics(skeleton, local_rotations, constraint.root_positions);
     } catch (const std::invalid_argument& error) {
         return std::unexpected(std::string("forward kinematics failed: ") + error.what());
+    }
+    // Never propagate a non-finite FK result into resolved state/observed:
+    // a finite root position near FLT_MAX can overflow during FK addition.
+    if (auto finite = finite_check::validate_span(kinematics.posed_joints, "global_joints_positions",
+                                                  type_context, joint_count * kAxes, kAxes,
+                                                  "forward kinematics produced a non-finite value");
+        !finite) {
+        return finite;
+    }
+    if (auto finite = finite_check::validate_span(kinematics.global_joint_rots, "global_joints_rots",
+                                                  type_context, joint_count * kRotationElements,
+                                                  kRotationElements,
+                                                  "forward kinematics produced a non-finite value");
+        !finite) {
+        return finite;
     }
     constraint.global_joints_rots = std::move(kinematics.global_joint_rots);
     constraint.global_joints_positions = std::move(kinematics.posed_joints);
@@ -958,6 +1053,20 @@ std::expected<void, std::string> resolve_constraint(const skeleton_data& skeleto
     // ------------------------------------------------------------------
     constraint.heading_cos_sin = compute_global_root_headings(skeleton, constraint.global_joints_positions);
     constraint.has_heading = true;
+    if (auto finite =
+            finite_check::validate_span(constraint.resolved_smooth_root_2d, "resolved_smooth_root_2d",
+                                        type_context, 2);
+        !finite) {
+        return finite;
+    }
+    if (auto finite = finite_check::validate_span(constraint.root_y_pos, "root_y_pos", type_context, 1); !finite) {
+        return finite;
+    }
+    if (auto finite = finite_check::validate_span(constraint.heading_cos_sin, "heading_cos_sin", type_context, 2,
+                                                  0, "heading computation produced a non-finite value");
+        !finite) {
+        return finite;
+    }
 
     // ------------------------------------------------------------------
     // 7. End-effector expansion (upstream expand_joint_names + bone_index
@@ -1045,6 +1154,20 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
             return std::unexpected("crop_move: " + valid.error());
         }
     }
+    // Defensive: a manually assembled resolved constraint must not propagate
+    // non-finite targets into the cropped set (which later conditions writes).
+    if (auto finite = finite_check::validate_span(constraint.resolved_smooth_root_2d,
+                                                  "resolved_smooth_root_2d", "crop_move: ", 2);
+        !finite) {
+        return std::unexpected(finite.error());
+    }
+    if (constraint.type == constraint_type::root2d && constraint.has_heading) {
+        if (auto finite = finite_check::validate_span(constraint.heading_cos_sin, "heading_cos_sin",
+                                                      "crop_move: ", 2);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+    }
     std::size_t joint_count = 0;
     if (constraint.type != constraint_type::root2d) {
         joint_count = constraint.resolved_joint_count;
@@ -1080,6 +1203,22 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
         if (auto valid = require_array_size("root_y_pos", constraint.root_y_pos.size(),
                                             frame_count); !valid) {
             return std::unexpected("crop_move: " + valid.error());
+        }
+        if (auto finite = finite_check::validate_span(constraint.global_joints_positions,
+                                                      "global_joints_positions", "crop_move: ",
+                                                      joint_count * kAxes, kAxes);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+        if (auto finite = finite_check::validate_span(constraint.global_joints_rots, "global_joints_rots",
+                                                      "crop_move: ", joint_count * kRotationElements,
+                                                      kRotationElements);
+            !finite) {
+            return std::unexpected(finite.error());
+        }
+        if (auto finite = finite_check::validate_span(constraint.root_y_pos, "root_y_pos", "crop_move: ", 1);
+            !finite) {
+            return std::unexpected(finite.error());
         }
     }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 # SPDX-License-Identifier: Apache-2.0
 """T9 parity driver: C++ kmd-constraint-dump vs upstream Python references.
 
@@ -1669,6 +1669,13 @@ def render_report(results: Mapping[str, Any]) -> str:
         f"- Git: {git.get('commit')} ({git.get('branch')}, {git.get('describe')}); "
         f"working tree {git.get('working_tree')}"
     )
+    source_tree = env.get("source_tree", {})
+    if source_tree:
+        lines.append(
+            f"- Source tree fingerprint: sha256 {source_tree.get('fingerprint')} "
+            f"({source_tree.get('file_count')} files; algorithm {source_tree.get('algorithm')}; "
+            "evidence files excluded)"
+        )
     if git.get("status_lines"):
         lines.append(
             f"- Dirty files: {len(git['status_lines'])} (tracked diff sha256 {git.get('tracked_diff_sha256')})"
@@ -1828,7 +1835,7 @@ def render_report(results: Mapping[str, Any]) -> str:
             adaptation = entry.get("documented_adaptation", {})
             adaptation_text = "n/a"
             if adaptation:
-                adaptation_text = "exact" if adaptation.get("ok") else f"MISMATCH: {adaptation.get('reason')}"
+                adaptation_text = ("exact documented hunks: " + str(adaptation.get("note"))) if adaptation.get("ok") else f"MISMATCH: {adaptation.get('reason')}"
             lines.append(f"| {module} | {str(entry.get('identical_to_recorded'))} | {adaptation_text} |")
         lines.append("")
     lines.append("### 2b. C++ CLI vs committed T5 fixtures")
@@ -1987,7 +1994,7 @@ def render_report(results: Mapping[str, Any]) -> str:
         lines.append("tests/parity/run_parity.sh")
     lines.append(FENCE)
     lines.append("")
-    lines.append("Machine-readable results: `tests/parity/results.json` (committed slim public evidence) "
+    lines.append("Machine-readable results: `tests/parity/results.json` (slim public evidence, v2) "
                  "and `tests/parity/out/results.json` (full local run output).")
     lines.append("")
     if summary["failures"]:
@@ -2062,7 +2069,7 @@ def build_public_results(results: Mapping[str, Any]) -> dict[str, Any]:
     environment = results.get("environment", {})
     git = environment.get("git", {})
     public: dict[str, Any] = {
-        "format": "kimodo-parity-results-public-v1",
+        "format": "kimodo-parity-results-public-v2",
         "generated_utc": results.get("generated_utc"),
         "elapsed_seconds": results.get("elapsed_seconds"),
         "environment": {
@@ -2078,7 +2085,9 @@ def build_public_results(results: Mapping[str, Any]) -> dict[str, Any]:
                 "describe": git.get("describe"),
                 "working_tree": git.get("working_tree"),
                 "tracked_diff_sha256": git.get("tracked_diff_sha256"),
+                "dirty_files": git.get("dirty_files", git.get("status_lines", [])),
             },
+            "source_tree": environment.get("source_tree"),
         },
         "reference": {
             "manifest_path": _display_path((results.get("reference") or {}).get("manifest_path")),
@@ -2155,13 +2164,16 @@ def build_public_results(results: Mapping[str, Any]) -> dict[str, Any]:
     provenance = verification.get("provenance") or {}
     modules_compact = {}
     for name, entry in (provenance.get("modules") or {}).items():
+        adaptation = entry.get("documented_adaptation") or {}
         modules_compact[name] = {
             "recorded": entry.get("recorded"),
             "vendored": entry.get("vendored"),
             "identical_to_recorded": entry.get("identical_to_recorded"),
             "upstream_fixture": entry.get("upstream_fixture"),
             "upstream_fixture_sha256": entry.get("upstream_fixture_sha256"),
-            "documented_adaptation_ok": (entry.get("documented_adaptation") or {}).get("ok"),
+            "documented_adaptation_ok": adaptation.get("ok"),
+            "documented_adaptation_kinds": [h.get("kind") for h in adaptation.get("hunks", [])],
+            "documented_adaptation_note": adaptation.get("note"),
         }
     public["t5"] = {
         "verification": {

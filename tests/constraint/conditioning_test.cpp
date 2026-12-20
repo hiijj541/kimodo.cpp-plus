@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-FileCopyrightText: Copyright (c) 2026 LocalAI authors.
 // SPDX-License-Identifier: Apache-2.0
 //
 // Unit tests for src/constraint/conditioning.{hpp,cpp}: feature layout,
@@ -672,6 +672,308 @@ void test_build_api(test_reporter& reporter) {
                    "build API: plain build with canonical name, normalized, mask_true = 95 + 26");
 }
 
+void test_overlap_warnings(test_reporter& reporter) {
+    const feature_stats stats = kimodo::detail::canonical_feature_stats(kSoma30Dim);
+
+    auto find_warning = [](const condition_tensors& tensors, std::string_view feature,
+                           std::string_view field) -> const kimodo::detail::constraint_warning* {
+        for (const kimodo::detail::constraint_warning& warning : tensors.warnings) {
+            if (warning.feature == feature && warning.field == field) {
+                return &warning;
+            }
+        }
+        return nullptr;
+    };
+
+    // EE + fullbody on the same frame with deliberately different root, smooth
+    // root, heading and limb pose.  Conditioning keeps JSON last-wins (the EE
+    // constraint), while Python post-processing would pick fullbody; the
+    // conflict must produce warnings without changing observed/mask.
+    json fullbody = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({2})},
+        {"local_joints_rot", axis_angle_zeros(1, kSoma30Joints)},
+        {"root_positions", json::array({json::array({0.0, 0.9, 0.0})})},
+        {"smooth_root_2d", json::array({json::array({1.0, 2.0})})},
+    }});
+    json left_hand = json::array({{
+        {"type", "left-hand"},
+        {"frame_indices", json::array({2})},
+        {"local_joints_rot", axis_angle_zeros(1, kSoma30Joints)},
+        {"root_positions", json::array({json::array({5.0, 1.0, 5.0})})},
+        {"smooth_root_2d", json::array({json::array({3.0, 4.0})})},
+    }});
+    left_hand[0]["local_joints_rot"][0][0] = json::array({0.0, 1.0, 0.0});
+
+    auto build = [&](const json& constraints) {
+        return kimodo::detail::build_constraint_condition_detailed(
+            "somaskel30", constraints.dump(), 4, stats.mean, stats.std, false);
+    };
+
+    const auto forward = build(json::array({fullbody[0], left_hand[0]}));
+    reporter.check(forward.has_value(), "overlap: EE + fullbody build succeeds");
+    if (forward) {
+        const condition_tensors& tensors = forward->tensors;
+        reporter.check(!tensors.warnings.empty(),
+                       "overlap: conflicting EE + fullbody emits structured warnings");
+        const auto* smooth_warning = find_warning(tensors, "smooth_root_pos", "smooth_root_2d");
+        const auto* root_y_warning = find_warning(tensors, "smooth_root_pos", "root_y_pos");
+        const auto* heading_warning = find_warning(tensors, "global_root_heading", "global_root_heading");
+        const auto* position_warning =
+            find_warning(tensors, "local_joints_positions", "global_joints_positions");
+        reporter.check(smooth_warning != nullptr && root_y_warning != nullptr && heading_warning != nullptr &&
+                           position_warning != nullptr,
+                       "overlap: warnings cover smooth root, root y, heading and local positions");
+        if (smooth_warning != nullptr) {
+            reporter.check(smooth_warning->code == "overlapping_constraint_targets" && smooth_warning->frame == 2 &&
+                               smooth_warning->winning_constraint == 1 &&
+                               smooth_warning->constraint_indices == std::vector<std::size_t>{0, 1} &&
+                               text_contains(smooth_warning->message, "constraint[0] (fullbody)") &&
+                               text_contains(smooth_warning->message, "constraint[1] (left-hand)") &&
+                               text_contains(smooth_warning->message, "last JSON entry") &&
+                               text_contains(smooth_warning->message, "end-effector < root2d < fullbody"),
+                           "overlap: smooth-root warning is structured and explains both paths");
+        }
+        if (position_warning != nullptr) {
+            reporter.check(position_warning->joints == std::vector<std::int64_t>{13, 15},
+                           "overlap: local-position warning lists the conflicting left-hand chain joints");
+        }
+        // Numerical last-wins behavior is unchanged: frame 2 smooth root,
+        // root y and heading come from the second (EE) constraint.
+        const std::size_t frame = 2 * kSoma30Dim;
+        const auto& resolved_ee = forward->constraints[1];
+        check_value(reporter, tensors.observed[frame + 0], resolved_ee.resolved_smooth_root_2d[0], 0.0F,
+                    "overlap: smooth root x uses last JSON entry (EE)");
+        check_value(reporter, tensors.observed[frame + 1], resolved_ee.root_y_pos[0], 0.0F,
+                    "overlap: root y uses last JSON entry (EE)");
+        check_value(reporter, tensors.observed[frame + 2], resolved_ee.resolved_smooth_root_2d[1], 0.0F,
+                    "overlap: smooth root z uses last JSON entry (EE)");
+        const std::size_t local_begin = 5;
+        const std::size_t joint13_global = 13 * 3;
+        check_value(reporter, tensors.observed[frame + local_begin + 13 * 3 + 0],
+                    resolved_ee.global_joints_positions[joint13_global + 0] -
+                        resolved_ee.resolved_smooth_root_2d[0],
+                    0.0F, "overlap: local position x uses last JSON entry (EE)");
+        check_value(reporter, tensors.observed[frame + local_begin + 13 * 3 + 2],
+                    resolved_ee.global_joints_positions[joint13_global + 2] -
+                        resolved_ee.resolved_smooth_root_2d[1],
+                    0.0F, "overlap: local position z uses last JSON entry (EE)");
+    }
+
+    const auto reverse = build(json::array({left_hand[0], fullbody[0]}));
+    reporter.check(reverse.has_value(), "overlap: reversed EE + fullbody build succeeds");
+    if (reverse) {
+        reporter.check(reverse->tensors.warnings.size() == forward->tensors.warnings.size() &&
+                           !reverse->tensors.warnings.empty(),
+                       "overlap: swapped order keeps the same conflict set");
+        const auto* smooth_warning = find_warning(reverse->tensors, "smooth_root_pos", "smooth_root_2d");
+        reporter.check(smooth_warning != nullptr && smooth_warning->winning_constraint == 1 &&
+                           text_contains(smooth_warning->message, "constraint[1] (fullbody)"),
+                       "overlap: swapped order reports fullbody as the conditioning winner");
+        const std::size_t frame = 2 * kSoma30Dim;
+        const auto& resolved_fullbody = reverse->constraints[1];
+        check_value(reporter, reverse->tensors.observed[frame + 0],
+                    resolved_fullbody.resolved_smooth_root_2d[0], 0.0F,
+                    "overlap: swapped order writes fullbody smooth root x (last JSON entry)");
+        check_value(reporter, reverse->tensors.observed[frame + 1], resolved_fullbody.root_y_pos[0], 0.0F,
+                    "overlap: swapped order writes fullbody root y (last JSON entry)");
+    }
+
+    // Batched shared conditioning copies the warnings.
+    if (forward) {
+        const std::vector<std::uint32_t> lengths{2, 4};
+        const std::expected<kimodo::detail::condition_batch, std::string> batch =
+            kimodo::detail::create_conditions_batched_shared(soma30(), forward->constraints, lengths, false, {},
+                                                             {});
+        reporter.check(batch.has_value() && batch->warnings.size() == forward->tensors.warnings.size() &&
+                           !batch->warnings.empty(),
+                       "overlap: batched shared conditioning propagates warnings");
+    }
+
+    // root2d + fullbody conflicting smooth root on the same frame.
+    json fullbody_root = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0})},
+        {"local_joints_rot", axis_angle_zeros(1, kSoma30Joints)},
+        {"root_positions", json::array({json::array({0.0, 0.9, 0.0})})},
+        {"smooth_root_2d", json::array({json::array({0.0, 0.0})})},
+    }});
+    json root_path = json::array({{
+        {"type", "root2d"},
+        {"frame_indices", json::array({0})},
+        {"smooth_root_2d", json::array({json::array({2.0, 3.0})})},
+    }});
+    const auto mixed = build(json::array({fullbody_root[0], root_path[0]}));
+    reporter.check(mixed.has_value(), "overlap: root2d + fullbody build succeeds");
+    if (mixed) {
+        const auto* smooth_warning = find_warning(mixed->tensors, "smooth_root_pos", "smooth_root_2d");
+        reporter.check(smooth_warning != nullptr && smooth_warning->frame == 0 &&
+                           smooth_warning->winning_constraint == 1 &&
+                           smooth_warning->constraint_indices == std::vector<std::size_t>{0, 1},
+                       "overlap: root2d + fullbody conflicting root warns with the last JSON winner");
+        check_value(reporter, mixed->tensors.observed[0], 2.0F, 0.0F,
+                    "overlap: root2d + fullbody smooth root x follows last JSON entry");
+        check_value(reporter, mixed->tensors.observed[1], 0.9F, 0.0F,
+                    "overlap: root2d + fullbody root y still comes from fullbody");
+        check_value(reporter, mixed->tensors.observed[2], 3.0F, 0.0F,
+                    "overlap: root2d + fullbody smooth root z follows last JSON entry");
+    }
+
+    // Non-conflicting overlap: two EEs on the same frame with identical shared
+    // root/smooth-root/heading and disjoint limb chains must not warn.
+    json left_pose = json::array({{
+        {"type", "left-hand"},
+        {"frame_indices", json::array({3})},
+        {"local_joints_rot", axis_angle_zeros(1, kSoma30Joints)},
+        {"root_positions", json::array({json::array({0.0, 0.9, 0.0})})},
+        {"smooth_root_2d", json::array({json::array({0.1, 0.2})})},
+    }});
+    json right_pose = json::array({{
+        {"type", "right-hand"},
+        {"frame_indices", json::array({3})},
+        {"local_joints_rot", axis_angle_zeros(1, kSoma30Joints)},
+        {"root_positions", json::array({json::array({0.0, 0.9, 0.0})})},
+        {"smooth_root_2d", json::array({json::array({0.1, 0.2})})},
+    }});
+    left_pose[0]["local_joints_rot"][0][12] = json::array({0.0, 0.4, 0.0});
+    right_pose[0]["local_joints_rot"][0][18] = json::array({0.0, -0.4, 0.0});
+    const auto disjoint = build(json::array({left_pose[0], right_pose[0]}));
+    reporter.check(disjoint.has_value() && disjoint->tensors.warnings.empty(),
+                   "overlap: disjoint EE limbs with identical shared root/heading emit no false warnings");
+
+    // Same disjoint limb chains but different root rotation (different heading):
+    // conditioning and post-processing disagree on the shared heading target.
+    json right_pose_rotated = right_pose[0];
+    right_pose_rotated["local_joints_rot"][0][0] = json::array({0.0, 0.6, 0.0});
+    const auto ee_heading_conflict = build(json::array({left_pose[0], right_pose_rotated}));
+    reporter.check(ee_heading_conflict.has_value(), "overlap: rotated-EE pair build succeeds");
+    if (ee_heading_conflict) {
+        const auto* heading_warning =
+            find_warning(ee_heading_conflict->tensors, "global_root_heading", "global_root_heading");
+        const auto* smooth_warning =
+            find_warning(ee_heading_conflict->tensors, "smooth_root_pos", "smooth_root_2d");
+        reporter.check(heading_warning != nullptr && smooth_warning == nullptr &&
+                           heading_warning->frame == 3 &&
+                           heading_warning->constraint_indices == std::vector<std::size_t>{0, 1} &&
+                           text_contains(heading_warning->message, "left-hand") &&
+                           text_contains(heading_warning->message, "right-hand"),
+                       "overlap: two EEs with different shared heading warn even when limb chains are disjoint");
+    }
+
+    // Two identical fullbody constraints write identical values: no warning.
+    const auto duplicate = build(json::array({fullbody[0], fullbody[0]}));
+    reporter.check(duplicate.has_value() && duplicate->tensors.warnings.empty(),
+                   "overlap: identical duplicate constraints emit no warnings");
+}
+
+void test_non_finite_conditioning(test_reporter& reporter) {
+    const feature_stats stats = kimodo::detail::canonical_feature_stats(kSoma30Dim);
+    const kimodo::detail::skeleton_data& skeleton = soma30();
+
+    json fullbody_doc = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({1})},
+        {"local_joints_rot", axis_angle_zeros(1, kSoma30Joints)},
+        {"root_positions", json::array({json::array({0.1, 0.9, 0.2})})},
+        {"smooth_root_2d", json::array({json::array({0.1, 0.2})})},
+    }});
+    std::expected<std::vector<kimodo::detail::constraint_set>, std::string> loaded =
+        kimodo::detail::load_constraints_lst(skeleton, fullbody_doc.dump());
+    reporter.check(loaded.has_value() && loaded->size() == 1, "non-finite conditioning: setup load");
+    if (loaded && loaded->size() == 1) {
+        auto expect_create_error = [&](const kimodo::detail::constraint_set& constraint,
+                                       std::initializer_list<std::string_view> needles,
+                                       const std::string& label) {
+            const std::array<kimodo::detail::constraint_set, 1> one{constraint};
+            const std::expected<condition_tensors, std::string> result =
+                kimodo::detail::create_conditions(skeleton, one, 4, false, {}, {});
+            bool ok = !result.has_value();
+            if (ok) {
+                for (const std::string_view needle : needles) {
+                    ok = ok && text_contains(result.error(), needle);
+                }
+            }
+            reporter.check(ok, label + " (error: " + (result ? std::string("<none>") : result.error()) + ")");
+        };
+
+        {
+            kimodo::detail::constraint_set mutated = (*loaded)[0];
+            mutated.resolved_smooth_root_2d[0] = std::numeric_limits<float>::infinity();
+            expect_create_error(mutated,
+                                {"constraint[0]", "fullbody", "resolved_smooth_root_2d", "frame 0",
+                                 "not finite"},
+                                "non-finite conditioning: smooth root is rejected before writing");
+        }
+        {
+            kimodo::detail::constraint_set mutated = (*loaded)[0];
+            mutated.root_y_pos[0] = std::numeric_limits<float>::quiet_NaN();
+            expect_create_error(mutated, {"constraint[0]", "fullbody", "root_y_pos", "frame 0", "not finite"},
+                                "non-finite conditioning: root y is rejected");
+        }
+        {
+            kimodo::detail::constraint_set mutated = (*loaded)[0];
+            mutated.heading_cos_sin[1] = std::numeric_limits<float>::infinity();
+            expect_create_error(mutated,
+                                {"constraint[0]", "fullbody", "heading_cos_sin", "frame 0", "component 1",
+                                 "not finite"},
+                                "non-finite conditioning: heading is rejected");
+        }
+        {
+            kimodo::detail::constraint_set mutated = (*loaded)[0];
+            mutated.global_joints_positions[2] = std::numeric_limits<float>::quiet_NaN();
+            expect_create_error(mutated,
+                                {"constraint[0]", "fullbody", "global_joints_positions", "frame 0",
+                                 "joint 0", "component 2", "not finite"},
+                                "non-finite conditioning: global positions are rejected");
+        }
+        {
+            kimodo::detail::constraint_set mutated = (*loaded)[0];
+            mutated.global_joints_rots[1] = std::numeric_limits<float>::infinity();
+            expect_create_error(mutated,
+                                {"constraint[0]", "fullbody", "global_joints_rots", "frame 0", "joint 0",
+                                 "component 1", "not finite"},
+                                "non-finite conditioning: global rotations are rejected");
+        }
+    }
+
+    // Control-flow paths that overflow float32 only when combining finite
+    // values: local position subtraction and normalization.
+    json overflow_local_doc = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({0})},
+        {"local_joints_rot", axis_angle_zeros(1, kSoma30Joints)},
+        {"root_positions", json::array({json::array({3.0e38, 0.9, -3.0e38})})},
+        {"smooth_root_2d", json::array({json::array({-3.0e38, 3.0e38})})},
+    }});
+    const std::expected<condition_tensors, std::string> local_overflow =
+        kimodo::detail::build_constraint_condition("somaskel30", stats.mean, stats.std, overflow_local_doc.dump(),
+                                                   2, false);
+    reporter.check(!local_overflow &&
+                       text_contains(local_overflow.error(), "constraint[0]") &&
+                       text_contains(local_overflow.error(), "local_joints_positions") &&
+                       text_contains(local_overflow.error(), "frame 0") &&
+                       text_contains(local_overflow.error(), "joint 0") &&
+                       text_contains(local_overflow.error(), "not finite"),
+                   "non-finite conditioning: local position subtraction overflow is rejected "
+                   "(error: " +
+                       (local_overflow ? std::string("<none>") : local_overflow.error()) + ")");
+
+    json normalization_doc = json::array({{
+        {"type", "root2d"},
+        {"frame_indices", json::array({0})},
+        {"smooth_root_2d", json::array({json::array({3.0e38, 0.0})})},
+    }});
+    const std::expected<condition_tensors, std::string> normalize_overflow =
+        kimodo::detail::build_constraint_condition("somaskel30", stats.mean, stats.std, normalization_doc.dump(),
+                                                   2, true);
+    reporter.check(!normalize_overflow &&
+                       text_contains(normalize_overflow.error(), "normalize_observed") &&
+                       text_contains(normalize_overflow.error(), "not finite"),
+                   "non-finite conditioning: normalization overflow is rejected "
+                   "(error: " +
+                       (normalize_overflow ? std::string("<none>") : normalize_overflow.error()) + ")");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -693,6 +995,8 @@ int main(int argc, char** argv) {
         test_batched_shared(reporter);
         test_request_limits(reporter);
         test_build_api(reporter);
+        test_overlap_warnings(reporter);
+        test_non_finite_conditioning(reporter);
     } catch (const std::exception& exception) {
         std::printf("[FAIL] unexpected exception: %s\n", exception.what());
         return 1;
