@@ -85,6 +85,12 @@ add_test(NAME kimodo-integration-features-json-test COMMAND kimodo-integration-f
 kimodo_add_integration_test(kimodo-integration-cli-options-test cli_options_test.cpp kimodo)
 add_test(NAME kimodo-integration-cli-options-test COMMAND kimodo-integration-cli-options-test)
 
+# Denoising progress reporter / option resolution unit tests (model-free):
+# TTY vs non-TTY, forced on/off, flag/env precedence, width fitting, redraw and
+# finish/error cleanup.
+kimodo_add_integration_test(kimodo-integration-progress-test progress_test.cpp kimodo)
+add_test(NAME kimodo-integration-progress-test COMMAND kimodo-integration-progress-test)
+
 kimodo_add_integration_test(kimodo-integration-gguf-metadata-test gguf_metadata_test.cpp kimodo)
 target_sources(kimodo-integration-gguf-metadata-test PRIVATE
   "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/gguf.cpp")
@@ -247,6 +253,15 @@ if(KIMODO_HAVE_GGML)
   add_test(NAME kimodo-integration-cli-hardening-test
     COMMAND kimodo-integration-cli-hardening-test "$<TARGET_FILE:kmd-generate>")
   set_tests_properties(kimodo-integration-cli-hardening-test PROPERTIES TIMEOUT 300)
+
+  # Synthetic-model end-to-end progress tests: non-TTY auto-off, flag/env
+  # precedence, forced-on progress lines, steps=1 / multi-sample / multi-prompt
+  # sequences, and byte-identical outputs/stdout with progress off vs forced on.
+  kimodo_add_integration_test(kimodo-integration-progress-cli-test
+    progress_cli_test.cpp kimodo)
+  add_test(NAME kimodo-integration-progress-cli-test
+    COMMAND kimodo-integration-progress-cli-test "$<TARGET_FILE:kmd-generate>")
+  set_tests_properties(kimodo-integration-progress-cli-test PROPERTIES TIMEOUT 600)
 
   # Real-weight multi-prompt end-to-end (gated on the SOMA motion GGUF; the
   # test returns 77 = SKIP when it is missing).  The SMPLX model enables the

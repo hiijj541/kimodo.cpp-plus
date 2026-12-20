@@ -208,3 +208,98 @@ KIMODO_BACKEND=vulkan KIMODO_TEXT_LAYER_CHUNK=32 KIMODO_PROFILE=1 \
   build/debug/kmd-encode generated/llm2vec-text-q8_0 \
   benchmarks/quantization/prompts/seed-train/03-jump.txt out/jump.f32 3
 ```
+
+## Denoising progress reporting overhead (CPU, aarch64, 2026-12-20)
+
+The DDIM progress display added to `kmd-generate` updates only at denoising
+step boundaries.  The sampler checks one reporter pointer per step; when the
+display is disabled (explicit off, or `auto` with a non-TTY stderr) the pointer
+is null, so there is no formatting, allocation, clock query, or write.  When
+enabled, each step formats into a fixed stack buffer (no `iostream`, no
+allocation, no locks) and issues one `write(2)` to stderr (plus one 0% start
+frame/line and one final 100% line/clear).  It does not touch GGML graphs,
+threading, RNG, or numerical code; the reporter is invoked after the DDIM
+`state.swap(next)` boundary only.  The hook is in
+`src/denoiser.cpp`/`src/sequence.cpp`/`src/model.cpp`; the reporter and option
+logic are in `src/progress.hpp` and `src/progress.cpp` (documented in
+[docs/USAGE.md](USAGE.md#92-denoising-progress-display)).
+
+Direct reporter microbenchmark (`progress_test`-style fixed-width 80-column
+formatting plus `write(2)` to `/dev/null`, 200,000 updates in one session,
+GCC 13.3 `-O2`): **452 ns/step** for forced-on plain non-TTY lines and
+**653 ns/step** for TTY-style `\r` redraw frames.  This excludes terminal-device
+latency and depends on the destination (a real TTY write can block/slow), but
+shows the per-step work is small O(1) work at the step boundary: five steps
+cost roughly 3 microseconds of CPU/syscall time, versus seconds of model
+compute below.
+
+### Real-model progress on/off wall-time comparison
+
+Host and build: aarch64, 8 cores, 11 GiB RAM + swap, no GPU/Vulkan; Linux
+5.15.197-android13 kernel / Ubuntu 24.04.5 userland, glibc 2.39; GCC 13.3,
+CMake 4.5.1, Ninja 1.13.2; GGML 0.20.2 @ `84fc743`.  Build:
+`cmake -S . -B build/agent-progress -G Ninja -DCMAKE_BUILD_TYPE=Release
+-DKIMODO_ENABLE_VULKAN=OFF` then `cmake --build build/agent-progress -j4
+--target kmd-generate`.  Runtime environment: `KIMODO_BACKEND=cpu
+KIMODO_THREADS=4`; the pre-change baseline was `build/final-verify/kmd-generate`
+(HEAD `593d9d5`).  One process per run (cold model load; piped stderr captured
+by the harness), 16 frames, 5 DDIM steps, seed 42, separated CFG (default), no
+constraints, embedding path.  Exact command per mode/model:
+
+```sh
+KIMODO_BACKEND=cpu KIMODO_THREADS=4 build/agent-progress/kmd-generate MODEL.gguf - \
+  --embedding tests/integration/data/multiprompt_embedding.f32 \
+  --frames 16 --steps 5 --seed 42 \
+  --features-out OUTDIR/features --out OUTDIR/out MODE_FLAG
+# MODE_FLAG: "--no-progress" or "--progress on" (stderr was a captured pipe,
+# i.e. forced-on even on a non-TTY; --progress on emitted 6 plain lines:
+# 0/5 start plus one per step, no carriage returns).
+```
+
+Five interleaved replicates per model/mode (alternating on/off order per
+replicate, after one warm-up run per cell).  Times are wall-clock seconds for
+the whole process (model load + graph setup + 5 steps + writes):
+
+| Model | Progress OFF runs | OFF median | Progress ON runs | ON median | Median delta | Paired deltas (ON vs OFF) |
+|---|---|---:|---|---:|---:|---|
+| SMPLX-RP v1 f32 (273) | 6.262, 7.595, 6.974, 6.744, 6.893 | 6.893 | 5.880, 7.360, 6.453, 8.164, 7.528 | 7.360 | +6.77% | -6.10%, -3.09%, -7.47%, +21.06%, +9.21% |
+| SOMA-RP v1.1 f32 (369) | 6.728, 6.580, 6.801, 8.214, 8.114 | 6.801 | 6.952, 6.980, 7.104, 7.274, 7.685 | 7.104 | +4.46% | +3.33%, +6.07%, +4.46%, -11.44%, -5.30% |
+| G1-RP v1 f32 (417) | 7.161, 7.563, 8.180, 6.940, 7.697 | 7.563 | 7.365, 6.596, 7.762, 6.871, 9.440 | 7.365 | -2.62% | +2.85%, -12.80%, -5.10%, -1.00%, +22.65% |
+
+Honest reading: the deltas change sign across models and replicates (paired
+medians -3.09%, +3.33%, -0.99%; paired ranges span -12.8%..+22.7%), matching
+the ~1.3-2.8 s spread of the individual runs on this shared 8-core host.  The
+progress display has no repeatable measurable wall-time cost at this step
+count; the variation is host/run noise, as expected from ~0.5 µs per step
+formatting/write versus ~0.9-1.1 s per transformer step.  The benchmark's
+per-step progress `elapsed` (denoising-only) at 5 steps was 5.4 s (SMPLX) and
+4.4 s (SOMA, G1) in the baseline comparison below.
+
+### Bit-exactness (real weights and synthetic)
+
+Progress goes only to stderr.  All output files and stdout were compared:
+
+* Synthetic-model CLI test (`kimodo-integration-progress-cli-test`, nonzero
+  sparse synthetic GGUF): progress off, forced `--progress on` (piped), env
+  `KIMODO_PROGRESS=on/off/auto`, and flag/env precedence combinations produce
+  byte-identical stdout and every output file for single, batched multi-sample,
+  multi-prompt sequence (2 samples × 2 segments), and steps=1 constrained
+  `--features-out`/`--condition-out`/`--stats-out`/`--out` runs.
+* Real weights, all three released F32 checkpoints, `--frames 16 --steps 5
+  --seed 42` (same command shape above), baseline
+  `build/final-verify/kmd-generate` (sha256
+  `d71b2aedab13ed345c42b71ed70fd2a74eddd264fd9c4db2294fa18d1b5b2626`) vs new
+  `--no-progress` vs new `--progress on`: stdout (64 bytes) and all four
+  artifacts byte-identical (`cmp`/sha256); baseline stderr == new off stderr.
+  Hashes verified identical across baseline/off/on and all benchmark runs:
+
+  | Model | features.f32 | meta.json | root_positions.f32 | local_rotations_xyzw.f32 |
+  |---|---|---|---|---|
+  | SMPLX | `e51b14ccda5de67bf8288b349977687f05bbcd3a1672634048c8ab7a71f87189` | `c25259742d6a30028cbee9e077811241f08184919067472580b7b5d92a98e894` | `38c9b34886cf162313f17220dc1c6d00c626c9347f2dce6e9fa3f97303436dc8` | `600cf394120cc073deca5b5624a6a68ea3ce9c3b35d31f4e5d7346f3ef747ba9` |
+  | SOMA | `2911594c94c6470f09e0576f03253f8c6e902ba8abf883d16b746dacc3a07d0c` | `c79b2a61960b08b5a8d4b81d247730fcd4fa6e6bbaa04061d27d55e29ec12d8d` | `7a94e15a285651e5d82ebef3ae6d4de368aa2adf805f59c976f1d4a2b37bdf44` | `265c71119807653207e8752cc1fde581e7aa54e734cbe349b8058dad8a3614d9` |
+  | G1 | `b0391fe97728386fe998e75fc52ee7869295e17a0d750c77da70bbacb49c280d` | `c16ab43213ae6b2d02a50834e8293d95d2ee7c692bf433f03707663326adf37e` | `48927524f61cd3caf6ced8bd9c5db3d8567fd1a7551b4d804651336fc20bc9a1` | `2306c06e160cd52047f2b4145e3dc4057f68fb11a2512683c2c0cd3af9200d17` |
+
+* Library opt-in check: `kimodo::model::generate_embedding` with the internal
+  thread-local reporter installed vs absent produced bit-identical
+  `root_positions`/`local_rotations_xyzw`; the reporter wrote only to its test
+  pipe.  The C/C++ APIs leave the hook null by default; no public ABI changed.

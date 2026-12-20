@@ -78,7 +78,7 @@ sample_motion_from_noise(const ggml_motion_weights &weights,
                          std::span<const float> initial_noise,
                          std::span<const float>,
                          std::size_t frames, unsigned,
-                         float, float) {
+                         float, float, progress_reporter *) {
     ++stub_sampler_calls;
     if (initial_noise.size() != frames * weights.motion_dim())
         return std::unexpected("stub sampler noise size mismatch");
@@ -91,7 +91,7 @@ sample_motion_from_noise_conditioned_batch(
     std::span<const float>, std::span<const float> observed,
     std::span<const float> observed_mask, std::span<const float> headings,
     std::span<const float>, std::size_t batch, std::size_t frames, unsigned,
-    cfg_type, float, float) {
+    cfg_type, float, float, progress_reporter *) {
     ++stub_sampler_calls;
     if (batch == 0 || initial_noise.size() != batch * frames * weights.motion_dim())
         return std::unexpected("stub sampler noise size mismatch");

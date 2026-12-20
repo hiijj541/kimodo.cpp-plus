@@ -620,6 +620,10 @@ feature generation options:
   --features-out DIR     write features_XX.f32 + meta_XX.json
   --stats-out FILE       write normalization statistics JSON
   --out DIR              write legacy root_positions/local_rotations_xyzw
+  --progress[=auto|on|off]  real-time DDIM denoising progress on stderr
+  --no-progress          disable the progress display
+                         (default auto: on for a TTY stderr; KIMODO_PROGRESS=auto|on|off
+                          env is overridden by --progress/--no-progress)
 ```
 
 Flag notes:
@@ -702,6 +706,11 @@ Flag notes:
   the previous outputs untouched).
 - `--stats-out` writes the checkpoint's `global_root`/`local_root`/`body`
   mean/std JSON (the prefix expected by `kmd-constraint-dump --stats`).
+- `--progress[=auto|on|off]` / `--no-progress` control the real-time DDIM
+  denoising display on **stderr** (default `auto`: on when stderr is a TTY, off
+  for pipes/CI/server; `KIMODO_PROGRESS=auto|on|off` provides the same setting
+  and is overridden by an explicit CLI flag). Progress is display-only: stdout
+  and every generated file stay byte-identical. See §9.2.
 - `--server MOTION.gguf TEXT_BUNDLE` reads one tab-separated request per line
   (`TRANSITION STEPS SEED OUTPUT_DIR [FRAMES PROMPT.txt ...]`) and replies with
   `OK\t...` or `ERR\t...` (`TEXT_BUNDLE` may be `-` for a motion-only server,
@@ -800,6 +809,79 @@ Verified on the aarch64 CPU host (T11 acceptance): a 2×30-frame SOMA run at
 multi-prompt meta fields, a smooth seam (root step 0.011 m vs 0.039 m median)
 and bit-identical output for a 1-segment multi-prompt run vs the equivalent
 single-prompt constrained run.
+
+### 9.2 Denoising progress display
+
+`kmd-generate` can display DDIM denoising progress while a generation is
+running. Progress is written only to **stderr**; stdout and all output files
+(`features*.f32`, `meta*.json`, legacy decoded motion, `--condition-out`
+buffers, `--stats-out`) are unaffected and byte-identical with the display on
+or off.
+
+```sh
+# Interactive terminal: live carriage-return progress bar by default.
+build/kmd-generate MODEL.gguf - --embedding emb.f32 --frames 16 --steps 5 \
+  --seed 42 --features-out out/features
+
+# Force progress on for a piped/logged run (plain newline-terminated lines),
+# or force it off regardless of TTY / environment.
+build/kmd-generate MODEL.gguf - --embedding emb.f32 --frames 16 --steps 5 \
+  --progress on --features-out out/features 2> progress.log
+build/kmd-generate MODEL.gguf - --embedding emb.f32 --frames 16 --steps 5 \
+  --no-progress --features-out out/features
+KIMODO_PROGRESS=off build/kmd-generate MODEL.gguf - --embedding emb.f32 \
+  --frames 16 --steps 5 --features-out out/features
+```
+
+Selection rules and behaviour:
+
+| Setting | Effect |
+|---|---|
+| default / `auto` | Enabled only when stderr is a TTY; silent for pipes, CI logs and background/server processes. |
+| `on` | Always enabled. On a TTY: live `\r` redraw bar. On a non-TTY (forced on, piped): simple `progress denoise ...` lines terminated by `\n`, never carriage-return spam. |
+| `off` | Disabled; no progress formatting, allocation or writes. |
+
+- **Controls and precedence:** CLI flag (`--progress`, `--progress=on`,
+  `--progress auto`, `--no-progress`, …) > `KIMODO_PROGRESS=auto|on|off` >
+  default `auto`. Unset, empty or unrecognised environment values fall back to
+  `auto`; an invalid explicit `--progress=...` value is rejected during option
+  parsing before any model load. The flag form applies to the flag-mode CLI
+  (single prompt, batched `--num-samples`/`--num-frames`, and multi-prompt
+  sequences). Legacy positional and `--sequence` invocations honour
+  `KIMODO_PROGRESS` (and TTY auto-detection), since they do not parse feature
+  flags.
+- **Displayed fields:** global denoising step / total steps, percentage,
+  elapsed time and ETA (unknown ETA shown as `--` until the first step
+  completes). For sequential sequences the line also shows the current
+  sample/segment index and the loop-local step, e.g.
+  `progress denoise 3/8 (37%) elapsed=2.0s eta=3.4s sample=2/2 segment=1/2 step=1/2`.
+  A batched single DDIM loop reports the batch size (`samples=N`).
+- **Updates:** one O(1) update at each DDIM step boundary (after the step
+  update succeeds; never inside tensor ops or per-frame/per-element loops),
+  plus a 0% start frame/line and a final 100% line. On success the live line is
+  replaced by the complete 100% line and a newline; on an error the live TTY
+  line is cleared so the error message is readable, while forced-on non-TTY
+  lines already end with newlines. `--steps 1` draws the 0/1 start line and the
+  1/1 100% line.
+- **Terminal widths:** the width is queried once with `TIOCGWINSZ` (fallback
+  80 columns when unknown, capped at 120 columns). Wide terminals keep the bar
+  bounded; narrow terminals shrink the bar and then drop the label/context,
+  falling back to a compact/truncated single line that does not wrap. Frames
+  are space-padded when a later frame is shorter than the previous one.
+- **Scope:** progress is a CLI generation feature. The library/C++/C APIs do
+  not emit progress by default (the internal thread-local hook is null). The
+  `--server` protocol writes no progress to stderr in its default `auto` mode
+  (server `auto` maps to off) and its stdout `OK`/`ERR` protocol is unchanged;
+  setting `KIMODO_PROGRESS=on` explicitly opts the server into stderr progress
+  lines for its generation requests.
+- **Bit-exactness and overhead:** the reporter is called only after the DDIM
+  state swap; it does not touch GGML graphs, threading, RNG, or numerical code.
+  Synthetic-model tests compare all outputs and stdout byte-for-byte with
+  progress off vs forced on (single, batched, multi-sample, multi-prompt,
+  steps=1, constrained `--condition-out`); real-weight runs against the
+  pre-change binary are byte-identical on SMPLX/SOMA/G1 (see
+  [docs/PROFILING.md](PROFILING.md) for exact commands, hashes, and the
+  measured progress-on/off overhead).
 
 ## 10. Motion conversion
 

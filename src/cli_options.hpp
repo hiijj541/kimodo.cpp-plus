@@ -9,6 +9,7 @@
 #include <kimodo/kimodo.hpp>
 
 #include "parse_count.hpp"
+#include "progress.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -62,6 +63,8 @@ struct cli_options {
     bool observed_raw = false;
     bool observed_normalized = false;
     bool run_observed = false;
+    bool progress_given = false;
+    kimodo::detail::progress_mode progress = kimodo::detail::progress_mode::automatic;
     bool help = false;
 };
 
@@ -212,6 +215,28 @@ struct resolved_cfg {
             options.out_dir = need_value(index, "--out");
         } else if (flag == "--condition-out") {
             options.condition_out = need_value(index, "--condition-out");
+        } else if (flag == "--progress") {
+            kimodo::detail::progress_mode mode = kimodo::detail::progress_mode::on;
+            if (index + 1 < argc) {
+                kimodo::detail::progress_mode candidate = mode;
+                if (kimodo::detail::parse_progress_mode_value(argv[index + 1], candidate)) {
+                    mode = candidate;
+                    ++index;
+                }
+            }
+            options.progress = mode;
+            options.progress_given = true;
+        } else if (flag == "--no-progress") {
+            options.progress = kimodo::detail::progress_mode::off;
+            options.progress_given = true;
+        } else if (flag.starts_with("--progress=")) {
+            const std::string_view value = flag.substr(std::string_view("--progress=").size());
+            kimodo::detail::progress_mode mode = kimodo::detail::progress_mode::automatic;
+            if (!kimodo::detail::parse_progress_mode_value(value, mode))
+                throw std::runtime_error("invalid --progress value: " + std::string(value) +
+                                         " (expected auto, on or off)");
+            options.progress = mode;
+            options.progress_given = true;
         } else if (flag == "--sequence" || flag == "--server") {
             throw std::runtime_error("use the positional form for --sequence/--server");
         } else {
@@ -316,6 +341,17 @@ struct resolved_cfg {
     result.text = 2.f;
     result.constraint = 2.f;
     return result;
+}
+
+// Progress mode precedence: an explicit CLI flag overrides KIMODO_PROGRESS;
+// otherwise the environment value applies (default auto).  Server and legacy
+// positional modes do not parse CLI progress flags and use the environment
+// directly; server mode maps auto to off so a TTY-attached server stays quiet
+// unless KIMODO_PROGRESS=on is given explicitly.
+[[nodiscard]] inline kimodo::detail::progress_mode resolve_progress_mode(
+    const cli_options &options, bool server_mode = false) {
+    if (options.progress_given) return options.progress;
+    return kimodo::detail::progress_mode_from_env(std::getenv("KIMODO_PROGRESS"), server_mode);
 }
 
 namespace detail {

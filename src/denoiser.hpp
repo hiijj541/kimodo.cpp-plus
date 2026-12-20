@@ -10,6 +10,7 @@
 
 namespace kimodo::detail {
 class ggml_motion_weights;
+class progress_reporter;
 
 // One sequence segment with an already-encoded text condition and caller-
 // supplied initial noise. Continuation noise includes its transition prefix.
@@ -105,7 +106,7 @@ std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser_condit
 std::expected<std::vector<float>, std::string> sample_motion_from_noise(
     const ggml_motion_weights &weights, std::span<const float> initial_noise,
     std::span<const float> embedding, std::size_t frames, unsigned steps,
-    float text_weight, float constraint_weight);
+    float text_weight, float constraint_weight, progress_reporter *progress = nullptr);
 
 // Legacy single-sample conditioned sampler. observed and observed_mask are
 // [T,motion_dim] normalized motion-representation values/masks.
@@ -113,19 +114,23 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
     const ggml_motion_weights &weights, std::span<const float> initial_noise,
     std::span<const float> embedding, std::span<const float> observed,
     std::span<const float> observed_mask, float first_heading, std::size_t frames,
-    unsigned steps, float text_weight, float constraint_weight);
+    unsigned steps, float text_weight, float constraint_weight,
+    progress_reporter *progress = nullptr);
 
 // Batched eta=0 DDIM sampler over per-sample lengths.  Inputs are row-major:
 // initial_noise [B,T,D], embeddings [B,4096], observed/observed_mask [B,T,D]
 // (empty = no conditioning), headings [B], pad_mask [B,T] (empty = all valid;
 // per-sample valid frames must be a contiguous prefix).  Returns the normalized
-// [B,T,D] final state.  The CFG mode follows upstream cfg.py exactly.
+// [B,T,D] final state.  The CFG mode follows upstream cfg.py exactly.  The
+// optional progress reporter is invoked once per executed DDIM step, after the
+// state update; when null no progress work is done.
 std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned_batch(
     const ggml_motion_weights &weights, std::span<const float> initial_noise,
     std::span<const float> embeddings, std::span<const float> observed,
     std::span<const float> observed_mask, std::span<const float> headings,
     std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
-    unsigned steps, cfg_type mode, float text_weight, float constraint_weight);
+    unsigned steps, cfg_type mode, float text_weight, float constraint_weight,
+    progress_reporter *progress = nullptr);
 
 // End-to-end upstream _multiprompt orchestration for one sample (batch = 1;
 // callers that need num_samples > 1 run independent sequences and stack them).
@@ -138,7 +143,8 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
 std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise(
     const ggml_motion_weights &weights, std::span<const sampled_sequence_segment> segments,
     unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
-    cfg_type mode = cfg_type::separated, float first_heading_angle = 0.f);
+    cfg_type mode = cfg_type::separated, float first_heading_angle = 0.f,
+    progress_reporter *progress = nullptr);
 
 // Build the exact condition consumed by the next _multiprompt DDIM run.
 // Exposed for the raw fixture test as well as the runtime orchestrator.

@@ -11,6 +11,7 @@
 #include "motion_decode.hpp"
 #include "motion_rep.hpp"
 #include "profile.hpp"
+#include "progress.hpp"
 #endif
 
 #include <algorithm>
@@ -268,8 +269,14 @@ std::expected<motion_data, std::string> model::generate_embedding(
     std::vector<float> noise(static_cast<size_t>(frames)*motion_dim);
     for (float &value : noise) value = normal(rng);
     const auto sampling_started = std::chrono::steady_clock::now();
-    auto sampled = detail::sample_motion_from_noise(*impl_->weights, noise, embedding, frames, steps, text_cfg, constraint_cfg);
-    if (!sampled) return std::unexpected(sampled.error());
+    detail::progress_reporter *progress = detail::active_progress_reporter();
+    if (progress) progress->begin_session(steps, steps, 1, 1, 1, false);
+    auto sampled = detail::sample_motion_from_noise(*impl_->weights, noise, embedding, frames, steps, text_cfg, constraint_cfg, progress);
+    if (!sampled) {
+        if (progress) progress->finish(false);
+        return std::unexpected(sampled.error());
+    }
+    if (progress) progress->finish(true);
     const double sampling_ms = detail::profile_elapsed_ms(sampling_started);
     auto global_mean=impl_->weights->f32_values("stats.global_root.mean"), global_std=impl_->weights->f32_values("stats.global_root.std");
     auto body_mean=impl_->weights->f32_values("stats.body.mean"), body_std=impl_->weights->f32_values("stats.body.std");
@@ -337,8 +344,19 @@ std::expected<motion_data, std::string> model::generate_text_sequence(
         for (float &value : noise.back()) value=normal(rng);
         sampled.push_back({embeddings[index], noise.back(), segment.frames});
     }
-    auto joined=detail::sample_motion_sequence_from_noise(*impl_->weights,sampled,transition_frames,steps,text_cfg,constraint_cfg);
-    if (!joined) return std::unexpected(joined.error());
+    detail::progress_reporter *progress = detail::active_progress_reporter();
+    if (progress) {
+        progress->begin_session(
+            static_cast<std::uint64_t>(steps) * static_cast<std::uint64_t>(segments.size()),
+            steps, segments.size(), 1, static_cast<unsigned>(segments.size()), true);
+        progress->set_sample_position(0, 1);
+    }
+    auto joined=detail::sample_motion_sequence_from_noise(*impl_->weights,sampled,transition_frames,steps,text_cfg,constraint_cfg,detail::cfg_type::separated,0.f,progress);
+    if (!joined) {
+        if (progress) progress->finish(false);
+        return std::unexpected(joined.error());
+    }
+    if (progress) progress->finish(true);
     const size_t motion_dim=impl_->skeleton->motion_dim(), body_dim=impl_->skeleton->body_dim();
     const auto frames=static_cast<unsigned>(joined->size()/motion_dim);
     auto normalized=*joined;
@@ -479,14 +497,22 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
     std::copy_n(global_std->begin(), 5, stddev.begin());
     std::copy_n(body_mean->begin(), body_dim, mean.begin() + 5);
     std::copy_n(body_std->begin(), body_dim, stddev.begin() + 5);
+    detail::progress_reporter *progress = detail::active_progress_reporter();
+    if (progress)
+        progress->begin_session(options.diffusion_steps, options.diffusion_steps, 1,
+                                num_samples, 1, false);
     const auto sampled = detail::sample_motion_from_noise_conditioned_batch(
         *impl_->weights, noise,
         std::span<const float>(reinterpret_cast<const float *>(embeddings.data()),
                                embeddings.size() * embedding_width),
         observed, observed_mask, headings, pad_mask, num_samples, max_frames,
         options.diffusion_steps, static_cast<detail::cfg_type>(static_cast<int>(options.cfg)),
-        options.text_cfg_weight, options.constraint_cfg_weight);
-    if (!sampled) return std::unexpected(sampled.error());
+        options.text_cfg_weight, options.constraint_cfg_weight, progress);
+    if (!sampled) {
+        if (progress) progress->finish(false);
+        return std::unexpected(sampled.error());
+    }
+    if (progress) progress->finish(true);
     auto raw = detail::unnormalize_features(*sampled, static_cast<std::size_t>(num_samples) * max_frames,
                                             mean, stddev, impl_->info.normalization_epsilon);
     if (!raw) return std::unexpected(raw.error());
@@ -657,8 +683,17 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
         impl_->weights = std::move(*loaded);
     }
     const auto cfg_mode = static_cast<detail::cfg_type>(static_cast<int>(options.cfg));
+    detail::progress_reporter *progress = detail::active_progress_reporter();
+    if (progress) {
+        const std::uint64_t tasks = static_cast<std::uint64_t>(segment_count) *
+                                    static_cast<std::uint64_t>(num_samples);
+        progress->begin_session(tasks * options.diffusion_steps, options.diffusion_steps,
+                                tasks, num_samples, static_cast<unsigned>(segment_count),
+                                true);
+    }
     std::vector<float> joined_all(static_cast<std::size_t>(num_samples) * total_frames * motion_dim);
     for (unsigned sample = 0; sample < num_samples; ++sample) {
+        if (progress) progress->set_sample_position(sample, num_samples);
         std::vector<detail::sampled_sequence_segment> segments(segment_count);
         for (std::size_t index = 0; index < segment_count; ++index) {
             auto &segment = segments[index];
@@ -673,14 +708,18 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
         auto joined = detail::sample_motion_sequence_from_noise(
             *impl_->weights, segments, transition_frames, options.diffusion_steps,
             options.text_cfg_weight, options.constraint_cfg_weight, cfg_mode,
-            effective_first_heading_angle);
-        if (!joined) return std::unexpected(joined.error());
+            effective_first_heading_angle, progress);
+        if (!joined) {
+            if (progress) progress->finish(false);
+            return std::unexpected(joined.error());
+        }
         if (joined->size() != static_cast<std::size_t>(total_frames) * motion_dim)
             return std::unexpected("sequence sampler returned an unexpected frame count");
         std::copy(joined->begin(), joined->end(),
                   joined_all.begin() + static_cast<std::ptrdiff_t>(
                       static_cast<std::size_t>(sample) * total_frames * motion_dim));
     }
+    if (progress) progress->finish(true);
     motion_features result;
     result.num_samples = num_samples;
     result.max_frames = total_frames;

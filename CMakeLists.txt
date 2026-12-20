@@ -33,7 +33,7 @@ endif()
 set_source_files_properties(
   src/diffusion.cpp src/motion_rep.cpp src/sequence.cpp
   PROPERTIES COMPILE_OPTIONS "${_kimodo_diffusion_fp_options}")
-add_library(kimodo src/capi.cpp src/model.cpp src/gguf.cpp src/diffusion.cpp src/motion_rep.cpp src/motion_decode.cpp)
+add_library(kimodo src/capi.cpp src/model.cpp src/gguf.cpp src/diffusion.cpp src/motion_rep.cpp src/motion_decode.cpp src/progress.cpp)
 add_library(kimodo::kimodo ALIAS kimodo)
 target_include_directories(kimodo PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"

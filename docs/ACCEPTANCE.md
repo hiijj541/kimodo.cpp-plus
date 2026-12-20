@@ -860,3 +860,56 @@ security `safe_io` hunks (any third hunk fails).
   shared model handle, Debug assert-build re-run, and the deliberately skipped
   supply-chain/docs-pin items (legal/attribution completion applied separately
   after this pass).
+
+## 15. Denoising progress display (2026-12-20, committed on top of `593d9d5`)
+
+Added an optional real-time DDIM denoising progress display to `kmd-generate`
+(documented in [docs/USAGE.md](USAGE.md#92-denoising-progress-display)):
+
+* **Implementation:** `src/progress.hpp` / `src/progress.cpp` provide a
+  fixed-buffer, allocation-free, single-`write(2)` stderr reporter and
+  `--progress[=auto|on|off]` / `--no-progress` / `KIMODO_PROGRESS=auto|on|off`
+  resolution (flag > env > default `auto`; TTY auto-on, non-TTY auto-off;
+  server `auto` maps to off, explicit `on` opts in).  `src/denoiser.cpp` calls
+  the reporter once after each DDIM `state.swap(next)` step boundary;
+  `src/sequence.cpp` and `src/model.cpp` supply sample/segment/task context
+  for multi-prompt and batched paths.  Only stderr is written; GGML graphs,
+  threading, RNG and numerical code are untouched.  Library/C/C++ APIs leave
+  the internal thread-local hook null (opt-in only; no public ABI change).
+* **New tests:** `tests/integration/progress_test.cpp` (model-free reporter /
+  option / width / cleanup unit tests; PASS, 0.03 s) and
+  `tests/integration/progress_cli_test.cpp` (synthetic sparse GGUF end-to-end:
+  auto-off piped, flag/env precedence, forced-on plain lines, steps=1 +
+  `--condition-out`/`--stats-out`, batched multi-sample, 2-sample × 2-segment
+  multi-prompt, byte-identical output files + stdout, library opt-in hook,
+  quiet server; PASS, 57.2 s).  `tests/integration/sequence_test.cpp` stub
+  signatures were updated for the optional reporter parameter.
+* **Existing suites:** `ctest --test-dir build/agent-progress --output-on-failure
+  -R 'progress|integration|constraint|diffusion|converter|quantization' -j1`
+  -> **49 passed, 0 failed, 1 skipped of 50** in 130.16 s (skip:
+  `kimodo-integration-multiprompt-e2e`, missing default SOMA model path).
+  Constraint-only build (`-DKIMODO_GGML_SOURCE_DIR=/tmp/.../no-ggml`) ctest
+  -> **23 passed, 0 failed, 1 skipped of 24** in 32.91 s (skip:
+  `kimodo-capi-test`, no model).  Both the new progress tests pass in the
+  constraint-only build.
+* **Real-weight bit-exactness:** SMPLX-RP v1, SOMA-RP v1.1 and G1-RP v1 F32
+  motion GGUFs, `--frames 16 --steps 5 --seed 42` embedding path, CPU
+  4-thread runtime: pre-change `build/final-verify/kmd-generate` (HEAD
+  `593d9d5`, sha256 `d71b2aed…`) vs new `--no-progress` vs new `--progress on`
+  produced byte-identical `features.f32`, `meta.json`, `root_positions.f32`,
+  `local_rotations_xyzw.f32` and stdout on all three models; new off stderr
+  equalled baseline stderr, and forced-on stderr added exactly the six
+  `progress denoise 0/5..5/5` lines.  Exact hashes and commands are in
+  [docs/PROFILING.md](PROFILING.md#denoising-progress-reporting-overhead-cpu-aarch64-2026-12-20).
+* **Overhead:** 5 interleaved real-model replicates per mode gave paired
+  median wall-time deltas of -3.09% / +3.33% / -0.99% (SMPLX / SOMA / G1) with
+  run-to-run spreads of -12.8%..+22.7%; the reporter microbenchmark measured
+  452 ns/step (plain) and 653 ns/step (TTY redraw) to `/dev/null`, i.e. O(1)
+  work at step boundaries only and no repeatable real-model overhead.  Details,
+  all replicate times and caveats are in
+  [docs/PROFILING.md](PROFILING.md#denoising-progress-reporting-overhead-cpu-aarch64-2026-12-20).
+* **Evidence chain:** after all source/test/doc edits were committed, parity
+  evidence v2 was regenerated on the committed tree with the documented command
+  (`KIMODO_BACKEND=cpu KIMODO_THREADS=4 KMD_GENERATE=$PWD/build/agent-progress/kmd-generate
+  PARITY_REQUIRE_MODELS=1 PARITY_BUILD_JOBS=4 tests/parity/run_parity.sh --regen`)
+  and `python3 tests/parity/check_report.py` passed.

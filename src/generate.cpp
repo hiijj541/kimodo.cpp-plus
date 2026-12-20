@@ -5,6 +5,7 @@
 
 #include "cli_options.hpp"
 #include "json_util.hpp"
+#include "progress.hpp"
 
 using namespace kimodo_cli;
 
@@ -38,6 +39,29 @@ using namespace kimodo_cli;
 #endif
 
 namespace {
+
+// Installs a progress reporter as the thread-local active reporter for the
+// duration of a generation call.  Null (disabled progress) means the library
+// does no progress work at all.
+class active_progress_scope {
+public:
+    explicit active_progress_scope(kimodo::detail::progress_reporter *reporter) noexcept
+        : previous_(kimodo::detail::active_progress_reporter()) {
+        kimodo::detail::set_active_progress_reporter(reporter);
+    }
+    ~active_progress_scope() {
+        kimodo::detail::set_active_progress_reporter(previous_);
+    }
+    active_progress_scope(const active_progress_scope &) = delete;
+    active_progress_scope &operator=(const active_progress_scope &) = delete;
+
+private:
+    kimodo::detail::progress_reporter *previous_;
+};
+
+[[nodiscard]] kimodo::detail::progress_mode environment_progress_mode(bool server_mode) noexcept {
+    return kimodo::detail::progress_mode_from_env(std::getenv("KIMODO_PROGRESS"), server_mode);
+}
 
 std::string sample_suffix(unsigned sample, bool multi) {
     if (!multi) return {};
@@ -498,7 +522,11 @@ void print_usage(const char *program) {
         << "  --condition-out DIR    write the normalized observed.f32/mask.f32/meta.json\n"
         << "  --features-out DIR     write features_XX.f32 + meta_XX.json\n"
         << "  --stats-out FILE       write normalization statistics JSON\n"
-        << "  --out DIR              write legacy root_positions/local_rotations_xyzw\n";
+        << "  --out DIR              write legacy root_positions/local_rotations_xyzw\n"
+        << "  --progress[=auto|on|off]  real-time DDIM denoising progress on stderr\n"
+        << "  --no-progress          disable the progress display\n"
+        << "                         (default auto: on for a TTY stderr; KIMODO_PROGRESS=auto|on|off\n"
+        << "                          env is overridden by --progress/--no-progress)\n";
 }
 
 } // namespace
@@ -1154,23 +1182,28 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
         feature_options.first_heading_angle = *options.first_heading;
     }
     kimodo::motion_features features;
-    if (plan.embedding_mode) {
-        const std::vector<std::array<float, kimodo::embedding_width>> embeddings(
-            plan.segment_frames.size(), *embedding);
-        auto generated = model.generate_embedding_features_sequence(
-            embeddings, plan.segment_frames, plan.transition_frames, feature_options,
-            constraints_json);
-        if (!generated) throw std::runtime_error(generated.error());
-        features = std::move(*generated);
-    } else {
-        std::vector<kimodo::prompt_segment> segments;
-        segments.reserve(plan.prompts.size());
-        for (std::size_t index = 0; index < plan.prompts.size(); ++index)
-            segments.push_back({plan.prompts[index], plan.segment_frames[index]});
-        auto generated = model.generate_text_features_sequence(
-            segments, plan.transition_frames, feature_options, constraints_json);
-        if (!generated) throw std::runtime_error(generated.error());
-        features = std::move(*generated);
+    {
+        kimodo::detail::progress_reporter progress(resolve_progress_mode(options));
+        active_progress_scope progress_scope(progress.enabled() ? &progress : nullptr);
+        if (plan.embedding_mode) {
+            const std::vector<std::array<float, kimodo::embedding_width>> embeddings(
+                plan.segment_frames.size(), *embedding);
+            auto generated = model.generate_embedding_features_sequence(
+                embeddings, plan.segment_frames, plan.transition_frames, feature_options,
+                constraints_json);
+            if (!generated) throw std::runtime_error(generated.error());
+            features = std::move(*generated);
+        } else {
+            std::vector<kimodo::prompt_segment> segments;
+            segments.reserve(plan.prompts.size());
+            for (std::size_t index = 0; index < plan.prompts.size(); ++index)
+                segments.push_back({plan.prompts[index], plan.segment_frames[index]});
+            auto generated = model.generate_text_features_sequence(
+                segments, plan.transition_frames, feature_options, constraints_json);
+            if (!generated) throw std::runtime_error(generated.error());
+            features = std::move(*generated);
+        }
+        progress.finish(true);
     }
     std::optional<kimodo::motion_stats> stats;
     if (!options.stats_out.empty() || !options.features_out.empty()) {
@@ -1325,19 +1358,24 @@ void run_flag_mode(int argc, char **argv) {
     }
     if (!noise_values.empty()) feature_options.initial_noise = std::move(noise_values);
     kimodo::motion_features features;
-    if (embedding) {
-        const std::vector<std::array<float, kimodo::embedding_width>> embeddings(num_samples,
-                                                                                 *embedding);
-        auto generated = model.generate_embedding_features(
-            embeddings, feature_options, condition ? &*condition : nullptr);
-        if (!generated) throw std::runtime_error(generated.error());
-        features = std::move(*generated);
-    } else {
-        const std::string prompts[] = {prompt};
-        auto generated = model.generate_text_features(
-            prompts, feature_options, condition ? &*condition : nullptr);
-        if (!generated) throw std::runtime_error(generated.error());
-        features = std::move(*generated);
+    {
+        kimodo::detail::progress_reporter progress(resolve_progress_mode(options));
+        active_progress_scope progress_scope(progress.enabled() ? &progress : nullptr);
+        if (embedding) {
+            const std::vector<std::array<float, kimodo::embedding_width>> embeddings(
+                num_samples, *embedding);
+            auto generated = model.generate_embedding_features(
+                embeddings, feature_options, condition ? &*condition : nullptr);
+            if (!generated) throw std::runtime_error(generated.error());
+            features = std::move(*generated);
+        } else {
+            const std::string prompts[] = {prompt};
+            auto generated = model.generate_text_features(
+                prompts, feature_options, condition ? &*condition : nullptr);
+            if (!generated) throw std::runtime_error(generated.error());
+            features = std::move(*generated);
+        }
+        progress.finish(true);
     }
     if (!options.features_out.empty()) {
         feature_output_context context;
@@ -1386,6 +1424,9 @@ int main(int argc, char **argv) try {
                                   : normalize_for_conflict(text_argument);
         auto model = kimodo::model::load(argv[2], text_argument);
         if (!model) throw std::runtime_error(model.error());
+        // Server mode keeps stderr quiet by default (auto -> off); only an
+        // explicit KIMODO_PROGRESS=on enables denoising progress here.
+        const auto server_progress_mode = environment_progress_mode(true);
         std::string line;
         while (std::getline(std::cin, line)) {
             try {
@@ -1433,8 +1474,14 @@ int main(int argc, char **argv) try {
                         throw std::runtime_error("cannot read sequence prompt");
                     segments.push_back({prompt, item.frames});
                 }
-                auto motion = (*model)->generate_text_sequence(segments, transition, steps, seed,
-                                                               2.F, 2.F);
+                auto motion = [&]() {
+                    kimodo::detail::progress_reporter progress(server_progress_mode);
+                    active_progress_scope progress_scope(progress.enabled() ? &progress : nullptr);
+                    auto generated = (*model)->generate_text_sequence(segments, transition, steps,
+                                                                      seed, 2.F, 2.F);
+                    progress.finish(generated.has_value());
+                    return generated;
+                }();
                 if (!motion) throw std::runtime_error(motion.error());
                 write_motion(output_directory, *motion);
                 std::cout << "OK\t" << motion->frames << '\t' << motion->joints << '\n' << std::flush;
@@ -1486,7 +1533,14 @@ int main(int argc, char **argv) try {
         }
         auto model = kimodo::model::load(argv[1], argv[2]);
         if (!model) throw std::runtime_error(model.error());
-        auto motion = (*model)->generate_text_sequence(segments, transition, steps, seed, 2.F, 2.F);
+        auto motion = [&]() {
+            kimodo::detail::progress_reporter progress(environment_progress_mode(false));
+            active_progress_scope progress_scope(progress.enabled() ? &progress : nullptr);
+            auto generated = (*model)->generate_text_sequence(segments, transition, steps, seed,
+                                                             2.F, 2.F);
+            progress.finish(generated.has_value());
+            return generated;
+        }();
         if (!motion) throw std::runtime_error(motion.error());
         write_motion(argv[7], *motion);
         std::cout << "generated " << motion->frames << " frames with " << motion->joints << " joints\n";
@@ -1515,7 +1569,13 @@ int main(int argc, char **argv) try {
     if (!prompt_file && prompt.empty()) throw std::runtime_error("cannot read prompt");
     auto model = kimodo::model::load(argv[1], argv[2]);
     if (!model) throw std::runtime_error(model.error());
-    auto motion = (*model)->generate_text(prompt, frames, steps, seed, 2.F, 2.F);
+    auto motion = [&]() {
+        kimodo::detail::progress_reporter progress(environment_progress_mode(false));
+        active_progress_scope progress_scope(progress.enabled() ? &progress : nullptr);
+        auto generated = (*model)->generate_text(prompt, frames, steps, seed, 2.F, 2.F);
+        progress.finish(generated.has_value());
+        return generated;
+    }();
     if (!motion) throw std::runtime_error(motion.error());
     write_motion(argv[7], *motion);
     std::cout << "generated " << motion->frames << " frames with " << motion->joints << " joints\n";

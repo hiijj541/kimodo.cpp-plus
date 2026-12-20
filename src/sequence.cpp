@@ -1,6 +1,7 @@
 #include "denoiser.hpp"
 #include "ggml_weights.hpp"
 #include "motion_rep.hpp"
+#include "progress.hpp"
 #include "skeleton.hpp"
 
 #include <algorithm>
@@ -94,7 +95,7 @@ std::expected<sequence_transition, std::string> prepare_sequence_transition(
 std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise(
     const ggml_motion_weights &weights, std::span<const sampled_sequence_segment> segments,
     unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
-    cfg_type mode, float first_heading_angle) {
+    cfg_type mode, float first_heading_angle, progress_reporter *progress) {
     const size_t D=weights.motion_dim(),body=D-5;
     if(segments.empty()||!D)return std::unexpected("sequence requires at least one segment");
     if(segments.size()>1&&!transition_frames)
@@ -123,11 +124,14 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
         const std::array<float,1> headings{heading};
         return sample_motion_from_noise_conditioned_batch(weights, segment.initial_noise,
             segment.embedding, observed, mask, headings, {}, 1, frames, steps, mode,
-            text_weight, constraint_weight);
+            text_weight, constraint_weight, progress);
     };
     std::vector<float> joined,previous;
     for(size_t index=0;index<segments.size();++index){
         const auto&segment=segments[index];
+        if (progress)
+            progress->set_segment_position(static_cast<unsigned>(index),
+                                           static_cast<unsigned>(segments.size()));
         if(auto valid=validate_segment(segment); !valid)return std::unexpected(valid.error());
         if(segments.size()>1&&transition_frames>=segment.frames)
             return std::unexpected("num_transition_frames must be shorter than every sequence segment");
@@ -139,7 +143,7 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
         if(!index){
             if(!has_user&&mode==cfg_type::separated&&first_heading_angle==0.f){
                 // Preserve the byte-identical legacy unconstrained path.
-                auto sampled=sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight);
+                auto sampled=sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight,progress);
                 if(!sampled)return std::unexpected(sampled.error());
                 current=std::move(*sampled);
                 if(auto applied=unnormalize(current);!applied)return std::unexpected(applied.error());

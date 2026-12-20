@@ -232,6 +232,12 @@ build/kmd-generate MODEL.gguf - --embedding emb.f32 --frames 95 \
 
 # Precomputed 4096-float LLM2Vec embedding instead of text ("-" = no text bundle)
 build/kmd-generate MODEL.gguf - --embedding embedding.f32 --frames 150 --features-out out/features
+
+# Real-time DDIM denoising progress on stderr (default auto: on for a TTY,
+# silent for pipes/CI; force with --progress[=auto|on|off] or --no-progress,
+# or KIMODO_PROGRESS=auto|on|off; stdout and all outputs stay byte-identical)
+build/kmd-generate MODEL.gguf - --embedding embedding.f32 --frames 150 --steps 100 \
+  --progress on --features-out out/features
 ```
 
 The Python bridge calls exactly this CLI (`--binary` or `$KIMODO_PLUS_CPP`).
@@ -439,6 +445,15 @@ Implemented and verified on this branch:
   designed SKIP-77 artifact tests).  Real-weight constrained generation
   (`--constraints --condition-out`, features, post-processing) is verified for
   SOMA, SMPLX and G1 in parity section 6.
+- Real-time DDIM denoising progress (stderr only): auto-on for TTY stderr,
+  auto-off for pipes/CI/server, explicit `--progress[=auto|on|off]` /
+  `--no-progress` / `KIMODO_PROGRESS=auto|on|off` with flag-over-env
+  precedence. One O(1) update per denoising step boundary (single, batched,
+  multi-sample, multi-prompt/sequence paths); stdout and all output artifacts
+  are byte-identical with progress off or on (synthetic CLI test plus
+  SMPLX/SOMA/G1 real-weight `cmp`/sha256 verification; overhead measurement in
+  [docs/PROFILING.md](docs/PROFILING.md), user guide in
+  [docs/USAGE.md](docs/USAGE.md#92-denoising-progress-display)).
 - C++ → Python feature contract: a C++ `--constraints --condition-out` run
   produced conditioning buffers **bit-identical** to `kmd-constraint-dump`
   for the same input on all three real models, and the Python bridge
