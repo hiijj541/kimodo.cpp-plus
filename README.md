@@ -324,6 +324,16 @@ The full field reference, per-type examples, skeleton keys, the 3-component
 JSON can be authored against the session skeleton (30/34/22) or the 77-joint
 SOMA presentation skeleton; 30↔77 conversion is handled by both sides.
 
+Overlapping constraints that write different values to the same frame/feature
+cell follow the upstream-compatible default `upstream_last_wins` (last JSON
+entry; bit-exact upstream conditioning) or the opt-in
+`deterministic_priority` policy (`--constraint-conflict-policy priority` /
+`KIMODO_CONSTRAINT_CONFLICT_POLICY=priority`), which applies the same
+rank/name/joint_names/payload-digest order as Python post-processing so both
+paths pick the same winner independent of JSON order.  Structured conflict
+diagnostics are available in C++/C APIs and CLI metadata; see USAGE §9.3 and
+CONSTRAINT_INPUT_SPEC §7.3/§9.4.
+
 ## C and C++ APIs
 
 - C++ API: [include/kimodo/kimodo.hpp](include/kimodo/kimodo.hpp) —

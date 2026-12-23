@@ -146,6 +146,33 @@ class T5GuardTests(unittest.TestCase):
             },
         )
 
+    def test_constraints_provenance_uses_pinned_adaptation_patch(self):
+        fixture = gen_reference.UPSTREAM_CONSTRAINTS_FIXTURE
+        self.assertTrue(fixture.is_file())
+        self.assertEqual(
+            parity_common.sha256_file(fixture),
+            "f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d",
+        )
+        diff = gen_reference._documented_constraints_adaptation_diff(
+            fixture, parity_common.VENDORED_KIMODO_DIR / "constraints.py"
+        )
+        self.assertTrue(diff["ok"], diff)
+        self.assertEqual({hunk["kind"] for hunk in diff["hunks"]}, {"canonical_digest_payload_v2"})
+        self.assertGreater(len(diff["added"]), 100)
+
+    def test_extra_constraints_edit_is_rejected(self):
+        vendored = parity_common.VENDORED_KIMODO_DIR / "constraints.py"
+        text = vendored.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temporary_root:
+            candidate = Path(temporary_root) / "constraints.py"
+            candidate.write_text(text.replace("def _canonical_frame_indices", "def _extra\n\n\ndef _canonical_frame_indices", 1),
+                                 encoding="utf-8")
+            diff = gen_reference._documented_constraints_adaptation_diff(
+                gen_reference.UPSTREAM_CONSTRAINTS_FIXTURE, candidate
+            )
+        self.assertFalse(diff["ok"], diff)
+        self.assertIn("pinned canonical-digest payload adaptation patch", diff["reason"])
+
     def test_identical_upstream_fixture_is_accepted(self):
         fixture = gen_reference.UPSTREAM_STATS_FIXTURE
         diff = gen_reference._documented_adaptation_diff(fixture, fixture)

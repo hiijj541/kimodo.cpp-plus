@@ -1,7 +1,7 @@
 {
   "format": "kimodo-parity-results-public-v2",
-  "generated_utc": "2026-12-20T13:56:56.389500+00:00",
-  "elapsed_seconds": 282.386933,
+  "generated_utc": "2026-12-23T12:28:09.127879+00:00",
+  "elapsed_seconds": 328.799986,
   "environment": {
     "host": {
       "kernel": "5.15.197-android13-8-g49765e7a6eea-dirty",
@@ -24,17 +24,62 @@
       "motion_correction": "python/MotionCorrection/python/motion_correction/__init__.py"
     },
     "git": {
-      "commit": "fd69524fa7866eab1393ab98757a2769d9ebf85a",
+      "commit": "91e487a1fbdcd10c647870a6efd4d348acbdc8b2",
       "branch": "main",
-      "describe": "fd69524",
-      "working_tree": "clean",
-      "tracked_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "dirty_files": []
+      "describe": "91e487a-dirty",
+      "working_tree": "dirty",
+      "tracked_diff_sha256": "950308e32ebdb1ee1e43cf154ab761ed37a35ef91702dc08edb6acffe529b1a7",
+      "dirty_files": [
+        " M README.md",
+        " M docs/ACCEPTANCE.md",
+        " M docs/CONSTRAINT_INPUT_SPEC.md",
+        " M docs/FEATURE_PARITY.md",
+        " M docs/PARITY.md",
+        " M docs/PARITY_VENDOR_LOG.md",
+        " M docs/USAGE.md",
+        " M include/kimodo/kimodo.hpp",
+        " M include/kimodo/kimodo_capi.h",
+        " M python/SMOKE_TEST.md",
+        " M python/VENDOR_MANIFEST.sha256",
+        " M python/kimodo/constraints.py",
+        " M python/kimodo/postprocess.py",
+        " M src/capi.cpp",
+        " M src/cli_options.hpp",
+        " M src/constraint/CMakeLists.txt",
+        " M src/constraint/conditioning.cpp",
+        " M src/constraint/conditioning.hpp",
+        " M src/constraint/constraint_dump.cpp",
+        " M src/constraint/constraints_json.cpp",
+        " M src/generate.cpp",
+        " M src/model.cpp",
+        " M tests/constraint/constraint_dump_test.cpp",
+        " M tests/integration/CMakeLists.txt",
+        " M tests/integration/capi_features_test.cpp",
+        " M tests/integration/cli_constraint_test.cpp",
+        " M tests/integration/cli_options_test.cpp",
+        " M tests/integration/constraint_features_test.cpp",
+        " M tests/integration/multiprompt_e2e_test.cpp",
+        " M tests/parity/README.md",
+        " M tests/parity/compare.py",
+        " M tests/parity/fixtures/upstream/MANIFEST.json",
+        " M tests/parity/gen_reference.py",
+        " M tests/parity/test_evidence_guards.py",
+        " M tests/parity/verify_cpp_pipeline.py",
+        " M tests/parity/verify_pipeline.py",
+        "?? include/kimodo/constraint_policy.h",
+        "?? include/kimodo/constraint_warning.hpp",
+        "?? python/tests/test_12_conflict_policy.py",
+        "?? src/constraint/constraint_priority.cpp",
+        "?? src/constraint/constraint_priority.hpp",
+        "?? tests/constraint/constraint_conflict_test.cpp",
+        "?? tests/parity/fixtures/upstream/kimodo/constraints.py",
+        "?? tests/parity/fixtures/upstream/kimodo/constraints.py.adaptation.patch"
+      ]
     },
     "source_tree": {
       "algorithm": "sha256-sorted-path-nul-content-sha256-lf-v1",
-      "fingerprint": "94a8b0fc3e820384eeef399ffdc7284b4d845401f9d0a33363fa83ead28008c4",
-      "file_count": 1174,
+      "fingerprint": "5a78914b1c2d6f7807744e3a2bb145f15a1789e0d8baa4db7e8638996aaf3440",
+      "file_count": 1182,
       "excluded": [
         "tests/parity/REPORT.md",
         "tests/parity/results.json"
@@ -44,10 +89,10 @@
   "reference": {
     "manifest_path": "tests/parity/out/reference/manifest.json",
     "generator": "tests/parity/gen_reference.py",
-    "generator_sha256": "4b7309b8a3cb23a3de1a33d4d9b0dc67f6c8c69c756877b718501c00f55f118a",
+    "generator_sha256": "ce6abc8b26d58c963ae793f4fe06c8753863a344bb82171d1a0ac2034177f019",
     "oracle_sha256": "99f1af772fefd69539af1a0702599558f9c6dedf6ce6c4ff01b4d76e7055f2cb",
     "case_count": 30,
-    "manifest_sha256": "f62d7c4e0c3ce75769e4d26f0abdb077e0ebd1ebec44b82b36593846d1cc3f43",
+    "manifest_sha256": "c2ec2f19902ca3555a98b1a6925e9ffba926f10d14c3b7bc66fe62537fd117d1",
     "tolerances": {
       "cpp_observed_max_abs": 1e-05,
       "cpp_fk_max_abs": 1e-05,
@@ -57,7 +102,7 @@
   },
   "cli": {
     "path": "tests/parity/out/build/src/constraint/kmd-constraint-dump",
-    "sha256": "b721e3d43dec04a49a4ee172b3300d518b3a4144797c71d11b27f9e059fa470f"
+    "sha256": "a24a48cca4f76c7ce7f309cd4e643975a13a5ae8cc9cc14ec6787e584af93249"
   },
   "summary": {
     "overall": "PASS",
@@ -71,7 +116,7 @@
     "external_artifact_skips": 0,
     "sections": 7,
     "top_level_checks": 86,
-    "individual_assertions": 1410,
+    "individual_assertions": 1431,
     "tolerances": {
       "observed_max_abs": 1e-05,
       "fk_max_abs": 1e-05,
@@ -507,7 +552,7 @@
     "probe": {
       "source": "crop_move_probe.cpp",
       "source_sha256": "4917e7edd9b92a38b0905506acb2bdf8cd20db9dc3608db9cfa0ae6ea512d795",
-      "binary_sha256": "60dc9f61b195f000f1a54a44418dd11b8d1f993e0326413a09a3ede3ea74743f"
+      "binary_sha256": "1a6fa5d1a001b9c03de1a1131dfdd0dfe46efbc011b6f5a98fa478834fce6afe"
     },
     "summary": {
       "cases": 30,
@@ -2359,13 +2404,15 @@
       "modules": {
         "constraints_py": {
           "recorded": "f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d",
-          "vendored": "f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d",
-          "identical_to_recorded": true,
-          "upstream_fixture": null,
-          "upstream_fixture_sha256": null,
-          "documented_adaptation_ok": null,
-          "documented_adaptation_kinds": [],
-          "documented_adaptation_note": null
+          "vendored": "7c559833f8d8e2fa1622603373698ba98a9d3cc1919f5c66b1710a0491c90780",
+          "identical_to_recorded": false,
+          "upstream_fixture": "tests/parity/fixtures/upstream/kimodo/constraints.py",
+          "upstream_fixture_sha256": "f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d",
+          "documented_adaptation_ok": true,
+          "documented_adaptation_kinds": [
+            "canonical_digest_payload_v2"
+          ],
+          "documented_adaptation_note": "documented canonical v2 payload digest adaptation (PARITY_VENDOR_LOG \u00a73.12)"
         },
         "kinematics_py": {
           "recorded": "887ad65341669f6c6ee24031529f2cb86c35020892aba255fa3f4bfd2265101e",
@@ -3313,10 +3360,10 @@
     "status": "PASS",
     "reason": null,
     "summary": {
-      "passed": 83,
+      "passed": 101,
       "failed": 0,
       "skipped": 0,
-      "total": 83
+      "total": 101
     },
     "checks": [
       {
@@ -3730,6 +3777,96 @@
         "measured": "exit=0 help_lines=141"
       },
       {
+        "name": "conflict_policy[fullbody+left-hand]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[left-hand+fullbody_reversed]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[fullbody+right-hand]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[fullbody+left-foot]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[fullbody+right-foot]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[fullbody+generic-ee]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[fullbody+root2d]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=0.000e+00"
+      },
+      {
+        "name": "conflict_policy[root2d+fullbody]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=0.000e+00"
+      },
+      {
+        "name": "conflict_policy[root2d+left-hand]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[fullbody+root2d+left-hand]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[left-hand+right-hand_disjoint]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[left-foot+right-foot_disjoint]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[left-hand+same-type]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=2.384e-07"
+      },
+      {
+        "name": "conflict_policy[fullbody+same-type]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=0.000e+00"
+      },
+      {
+        "name": "conflict_policy[root2d+same-type]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=0.000e+00 rot_max=0.000e+00"
+      },
+      {
+        "name": "conflict_policy[generic-ee+same-type]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy[four-way-fullbody-root2d-hands]",
+        "status": "PASS",
+        "measured": "root_max=0.000e+00 pos_max=1.192e-07 rot_max=5.960e-08"
+      },
+      {
+        "name": "conflict_policy_parity",
+        "status": "PASS",
+        "measured": "cases=17/17"
+      },
+      {
         "name": "required_checks_present",
         "status": "PASS",
         "measured": "missing=[]"
@@ -3933,7 +4070,7 @@
       {
         "name": "cli_flag_surface[cpp]",
         "status": "PASS",
-        "measured": "binary=build/agent-progress/kmd-generate exit=0 missing=[]"
+        "measured": "binary=build/agent-conflict/kmd-generate exit=0 missing=[]"
       }
     ]
   },
@@ -3942,12 +4079,12 @@
     "reason": null,
     "skip_kind": null,
     "summary": {
-      "passed": 85,
+      "passed": 88,
       "failed": 0,
       "skipped": 0,
-      "total": 85
+      "total": 88
     },
-    "binary_sha256": "f28297e6619627423800bee32d86e14142b3521d05fcbfb70b262187f8fd9f41",
+    "binary_sha256": "abcb699da9e62d7e31c3a6af41dc78b144c91a187691251b430fd3d5110311cf",
     "model_artifacts": [
       {
         "name": "kimodo-soma-rp-v1.1-f32.gguf",
@@ -3970,7 +4107,7 @@
       {
         "name": "kmd_generate_binary",
         "status": "PASS",
-        "measured": "build/agent-progress/kmd-generate sha256=f28297e661962742"
+        "measured": "build/agent-conflict/kmd-generate sha256=abcb699da9e62d7e"
       },
       {
         "name": "kmd_constraint_dump",
@@ -3990,7 +4127,7 @@
       {
         "name": "condition_out[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "skeleton=somaskel30 exit=0 elapsed=0.1s"
+        "measured": "skeleton=somaskel30 exit=0 elapsed=0.3s"
       },
       {
         "name": "condition_out_stats_from_gguf[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4018,6 +4155,11 @@
         "measured": "observed_max_abs=1.371e-06 mask_mismatch=0 invalid_mask=0"
       },
       {
+        "name": "condition_out_conflict_policy[kimodo-soma-rp-v1.1-f32.gguf]",
+        "status": "PASS",
+        "measured": "priority_warnings=0 upstream_warnings=1"
+      },
+      {
         "name": "condition_out_batch[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
         "measured": "batch=2 frames=8 observed_max_abs=0.000e+00 mask_mismatch=0"
@@ -4035,7 +4177,7 @@
       {
         "name": "features_run[kimodo-soma-rp-v1.1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=10.7s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
+        "measured": "exit=0 elapsed=10.2s stdout=generated 1 sample(s), frames 8, motion_dim 369, cfg separated"
       },
       {
         "name": "features_meta[kimodo-soma-rp-v1.1-f32.gguf]",
@@ -4208,6 +4350,11 @@
         "measured": "observed_max_abs=1.341e-06 mask_mismatch=0 invalid_mask=0"
       },
       {
+        "name": "condition_out_conflict_policy[kimodo-smplx-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "priority_warnings=0 upstream_warnings=1"
+      },
+      {
         "name": "condition_out_batch[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
         "measured": "batch=2 frames=8 observed_max_abs=0.000e+00 mask_mismatch=0"
@@ -4225,7 +4372,7 @@
       {
         "name": "features_run[kimodo-smplx-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=4.4s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
+        "measured": "exit=0 elapsed=6.7s stdout=generated 1 sample(s), frames 8, motion_dim 273, cfg separated"
       },
       {
         "name": "features_meta[kimodo-smplx-rp-v1-f32.gguf]",
@@ -4285,7 +4432,7 @@
       {
         "name": "condition_out[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "skeleton=g1skel34 exit=0 elapsed=0.1s"
+        "measured": "skeleton=g1skel34 exit=0 elapsed=0.2s"
       },
       {
         "name": "condition_out_stats_from_gguf[kimodo-g1-rp-v1-f32.gguf]",
@@ -4313,6 +4460,11 @@
         "measured": "observed_max_abs=9.537e-07 mask_mismatch=0 invalid_mask=0"
       },
       {
+        "name": "condition_out_conflict_policy[kimodo-g1-rp-v1-f32.gguf]",
+        "status": "PASS",
+        "measured": "priority_warnings=0 upstream_warnings=1"
+      },
+      {
         "name": "condition_out_batch[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
         "measured": "batch=2 frames=8 observed_max_abs=0.000e+00 mask_mismatch=0"
@@ -4330,7 +4482,7 @@
       {
         "name": "features_run[kimodo-g1-rp-v1-f32.gguf]",
         "status": "PASS",
-        "measured": "exit=0 elapsed=4.3s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
+        "measured": "exit=0 elapsed=6.5s stdout=generated 1 sample(s), frames 8, motion_dim 417, cfg separated"
       },
       {
         "name": "features_meta[kimodo-g1-rp-v1-f32.gguf]",

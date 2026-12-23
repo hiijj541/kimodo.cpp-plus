@@ -14,6 +14,8 @@
 
 #include <kimodo/kimodo.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include "constraint/conditioning.hpp"
 
 #include <algorithm>
@@ -157,6 +159,92 @@ int main() {
     assert(end_effector_cells > 0);
     assert(fullbody_cells != end_effector_cells);
 
+    // 2c. Conflict policy propagation through the model API: default
+    // upstream last-JSON-entry wins vs deterministic_priority Python order.
+    {
+        nlohmann::json local = nlohmann::json::array();
+        nlohmann::json row = nlohmann::json::array();
+        for (unsigned joint = 0; joint < model->info().joints; ++joint)
+            row.push_back(nlohmann::json::array({0.0, 0.0, 0.0}));
+        local.push_back(row);
+        const nlohmann::json fullbody_doc = nlohmann::json::array({{
+            {"type", "fullbody"},
+            {"frame_indices", nlohmann::json::array({0})},
+            {"local_joints_rot", local},
+            {"root_positions", nlohmann::json::array({nlohmann::json::array({0.1, 0.9, 0.2})})},
+            {"smooth_root_2d", nlohmann::json::array({nlohmann::json::array({0.1, 0.2})})},
+        }});
+        const nlohmann::json root2d_doc = nlohmann::json::array({{
+            {"type", "root2d"},
+            {"frame_indices", nlohmann::json::array({0})},
+            {"smooth_root_2d", nlohmann::json::array({nlohmann::json::array({0.6, 0.7})})},
+        }});
+        const std::string conflict_forward =
+            nlohmann::json::array({fullbody_doc[0], root2d_doc[0]}).dump();
+        const std::string conflict_reverse =
+            nlohmann::json::array({root2d_doc[0], fullbody_doc[0]}).dump();
+        for (const unsigned sample_count : {1u, 3u}) {
+            auto upstream = model->build_constraint_condition(
+                conflict_forward, frames, sample_count,
+                kimodo::constraint_conflict_policy::upstream_last_wins);
+            auto priority = model->build_constraint_condition(
+                conflict_forward, frames, sample_count,
+                kimodo::constraint_conflict_policy::deterministic_priority);
+            auto priority_reverse = model->build_constraint_condition(
+                conflict_reverse, frames, sample_count,
+                kimodo::constraint_conflict_policy::deterministic_priority);
+            assert(upstream && priority && priority_reverse);
+            assert(upstream->conflict_policy ==
+                   kimodo::constraint_conflict_policy::upstream_last_wins);
+            assert(priority->conflict_policy ==
+                   kimodo::constraint_conflict_policy::deterministic_priority);
+            assert(!upstream->warnings.empty());
+            assert(priority->warnings.empty());
+            assert(priority->observed == priority_reverse->observed);
+            assert(priority->mask == priority_reverse->mask);
+            assert(priority->mask == upstream->mask);
+            assert(priority->observed != upstream->observed);
+            // Both samples share the repeated condition.
+            const std::size_t per_sample = static_cast<std::size_t>(frames) * motion_dim;
+            for (unsigned sample = 1; sample < sample_count; ++sample) {
+                assert(std::memcmp(priority->observed.data() + sample * per_sample,
+                                   priority->observed.data(), per_sample * sizeof(float)) == 0);
+                assert(std::memcmp(priority->mask.data() + sample * per_sample,
+                                   priority->mask.data(), per_sample * sizeof(float)) == 0);
+            }
+            // The model-level condition must equal the direct T5 build for
+            // the same policy (normalized).
+            auto model_priority_direct = kimodo::detail::build_constraint_condition(
+                model->info().gguf_skeleton, mean, stddev, conflict_forward, frames, true,
+                kimodo::constraint_conflict_policy::deterministic_priority);
+            assert(model_priority_direct);
+            for (unsigned sample = 0; sample < sample_count; ++sample) {
+                assert(std::memcmp(model_priority_direct->observed.data(),
+                                   priority->observed.data() + sample * per_sample,
+                                   per_sample * sizeof(float)) == 0);
+                assert(std::memcmp(model_priority_direct->mask.data(),
+                                   priority->mask.data() + sample * per_sample,
+                                   per_sample * sizeof(float)) == 0);
+            }
+        }
+        // Frame 0 smooth root winner differs while mask stays identical.
+        auto upstream = model->build_constraint_condition(conflict_forward, frames, 1);
+        auto priority = model->build_constraint_condition(
+            conflict_forward, frames, 1,
+            kimodo::constraint_conflict_policy::deterministic_priority);
+        assert(upstream && priority);
+        // Raw values: normalized columns 0/2 differ; root y column 1 comes
+        // from fullbody in both and is therefore identical.
+        assert(priority->observed[1] == upstream->observed[1]);
+        assert(priority->observed[0] != upstream->observed[0]); // fullbody 0.1 vs root2d 0.6
+        // Invalid policy enum is rejected by the model API before weights.
+        auto bad_policy = model->build_constraint_condition(
+            conflict_forward, frames, 1,
+            static_cast<kimodo::constraint_conflict_policy>(9));
+        assert(!bad_policy);
+        assert(bad_policy.error().find("conflict policy") != std::string::npos);
+    }
+
     // 3. to_normalize=true normalizes the WHOLE buffer: cells no constraint
     // wrote become (0 - mean) / sqrt(std^2 + 1e-5), not zero (spec 7.2/7.5).
     auto empty = model->build_constraint_condition("[]", frames, 1);
@@ -256,6 +344,11 @@ int main() {
         auto opts = options;
         opts.diffusion_steps = 0;
         expect_error(opts, nullptr, "diffusion_steps");
+    }
+    {
+        auto opts = options;
+        opts.conflict_policy = static_cast<kimodo::constraint_conflict_policy>(7);
+        expect_error(opts, nullptr, "conflict policy");
     }
     {
         auto opts = options;

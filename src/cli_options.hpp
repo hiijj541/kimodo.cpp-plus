@@ -65,6 +65,9 @@ struct cli_options {
     bool run_observed = false;
     bool progress_given = false;
     kimodo::detail::progress_mode progress = kimodo::detail::progress_mode::automatic;
+    bool conflict_policy_given = false;
+    kimodo::constraint_conflict_policy conflict_policy =
+        kimodo::constraint_conflict_policy::upstream_last_wins;
     bool help = false;
 };
 
@@ -215,6 +218,20 @@ struct resolved_cfg {
             options.out_dir = need_value(index, "--out");
         } else if (flag == "--condition-out") {
             options.condition_out = need_value(index, "--condition-out");
+        } else if (flag == "--constraint-conflict-policy") {
+            const std::string value = need_value(index, "--constraint-conflict-policy");
+            auto parsed = kimodo::parse_constraint_conflict_policy(value);
+            if (!parsed) throw std::runtime_error(parsed.error());
+            options.conflict_policy = *parsed;
+            options.conflict_policy_given = true;
+        } else if (flag.starts_with("--constraint-conflict-policy=")) {
+            const std::string_view value =
+                flag.substr(std::string_view("--constraint-conflict-policy=").size());
+            auto parsed = kimodo::parse_constraint_conflict_policy(value);
+            if (!parsed)
+                throw std::runtime_error(parsed.error());
+            options.conflict_policy = *parsed;
+            options.conflict_policy_given = true;
         } else if (flag == "--progress") {
             kimodo::detail::progress_mode mode = kimodo::detail::progress_mode::on;
             if (index + 1 < argc) {
@@ -352,6 +369,23 @@ struct resolved_cfg {
     const cli_options &options, bool server_mode = false) {
     if (options.progress_given) return options.progress;
     return kimodo::detail::progress_mode_from_env(std::getenv("KIMODO_PROGRESS"), server_mode);
+}
+
+// Constraint conflict policy precedence: explicit CLI flag overrides
+// KIMODO_CONSTRAINT_CONFLICT_POLICY; otherwise upstream_last_wins (the
+// upstream-compatible default).  Resolved before any model load so an invalid
+// environment value fails early.
+[[nodiscard]] inline kimodo::constraint_conflict_policy
+resolve_conflict_policy(const cli_options &options) {
+    if (options.conflict_policy_given) return options.conflict_policy;
+    const char *environment = std::getenv("KIMODO_CONSTRAINT_CONFLICT_POLICY");
+    if (environment != nullptr && environment[0] != '\0') {
+        auto parsed = kimodo::parse_constraint_conflict_policy(environment);
+        if (!parsed)
+            throw std::runtime_error(std::string("KIMODO_CONSTRAINT_CONFLICT_POLICY: ") + parsed.error());
+        return *parsed;
+    }
+    return kimodo::constraint_conflict_policy::upstream_last_wins;
 }
 
 namespace detail {

@@ -72,6 +72,9 @@
 #include <string_view>
 #include <vector>
 
+#include <kimodo/constraint_policy.h>
+#include <kimodo/constraint_warning.hpp>
+
 #include "constraints_json.hpp"
 #include "skeleton_data.hpp"
 
@@ -109,32 +112,20 @@ struct motion_feature_layout {
 // ---------------------------------------------------------------------------
 // Conditioning diagnostics.
 //
-// Upstream conditioning applies JSON list order: when two constraints write
-// different values to the same feature cell, gather() keeps the last entry
-// (section 7.3 of docs/CONSTRAINT_INPUT_SPEC.md). Python post-processing
-// instead merges overlapping targets with deterministic priority
-// end-effector < root2d < fullbody (PARITY_VENDOR_LOG section 3.10), so a
-// conflicting constraints.json can make the two paths diverge.
-//
-// The numerical conditioning result is unchanged (parity with upstream), but
-// create_conditions() records one structured warning per conflicting feature/
-// frame group and prints it to stderr. Use non-conflicting targets, or make
-// overlapping constraints agree on shared cells (position/root/heading), when
-// both paths must match exactly.
+// The public kimodo::constraint_warning type (include/kimodo/constraint_warning.hpp)
+// is shared with the model feature API and the C ABI.  In the default
+// upstream_last_wins policy, overlapping constraints that write different
+// values to the same feature cell keep upstream gather semantics (last JSON
+// entry wins -> see section 7.3 of docs/CONSTRAINT_INPUT_SPEC.md) while
+// Python post-processing applies deterministic priority
+// end-effector < root2d < fullbody; create_conditions() records structured
+// warnings and prints them to stderr.  The deterministic_priority policy
+// processes writes in the exact Python total order so both paths select the
+// same winner; warnings are then emitted only for residual ambiguities or
+// representation-scope inconsistencies (for example fullbody rotation targets
+// that conditioning never writes).
 // ---------------------------------------------------------------------------
-struct constraint_warning {
-    std::string code;        // stable machine-readable code
-    std::string feature;     // feature block: smooth_root_pos, global_root_heading,
-                             // local_joints_positions, global_rot_data
-    std::string field;       // source field: smooth_root_2d, root_y_pos,
-                             // global_root_heading, global_joints_positions,
-                             // global_joints_rots
-    std::int64_t frame = 0;
-    std::vector<std::int64_t> joints; // sorted conflicting joints; empty for per-frame blocks
-    std::vector<std::size_t> constraint_indices; // participating constraints, ascending
-    std::size_t winning_constraint = 0; // last JSON entry (conditioning last-wins)
-    std::string message;     // complete human-readable diagnostic
-};
+using constraint_warning = ::kimodo::constraint_warning;
 
 // ---------------------------------------------------------------------------
 // Conditioning tensors.
@@ -146,6 +137,8 @@ struct condition_tensors {
     std::vector<float> observed;   // [frames * motion_dim] row-major f32
     std::vector<float> mask;       // [frames * motion_dim] 0.0f / 1.0f
     std::vector<constraint_warning> warnings; // overlapping-target diagnostics
+    constraint_conflict_policy conflict_policy =
+        constraint_conflict_policy::upstream_last_wins; // policy used for merge
 
     // Bounds-checked row views. Return an EMPTY span when frame >= frames (or
     // when the buffers are inconsistent), so a bad caller index can never
@@ -245,7 +238,9 @@ inline constexpr std::uint32_t kMaxConditionBatch = 256;
 [[nodiscard]] std::expected<condition_tensors, std::string>
 create_conditions(const skeleton_data& skeleton, std::span<const constraint_set> constraints,
                   std::uint32_t frames, bool to_normalize, std::span<const float> mean,
-                  std::span<const float> std_deviation);
+                  std::span<const float> std_deviation,
+                  constraint_conflict_policy conflict_policy =
+                      constraint_conflict_policy::upstream_last_wins);
 
 // Batched variant with constraints shared by every sample (upstream
 // create_conditions_from_constraints_batched when the constraint list is a
@@ -259,6 +254,8 @@ struct condition_batch {
     std::vector<float> observed; // [batch * frames * motion_dim]
     std::vector<float> mask;     // [batch * frames * motion_dim]
     std::vector<constraint_warning> warnings; // copied from the shared condition
+    constraint_conflict_policy conflict_policy =
+        constraint_conflict_policy::upstream_last_wins; // policy used for merge
 
     // Bounds-checked sample views; empty span when sample >= batch.
     [[nodiscard]] std::span<const float> observed_sample(std::size_t sample) const;
@@ -268,7 +265,9 @@ struct condition_batch {
 [[nodiscard]] std::expected<condition_batch, std::string>
 create_conditions_batched_shared(const skeleton_data& skeleton, std::span<const constraint_set> constraints,
                                  std::span<const std::uint32_t> lengths, bool to_normalize,
-                                 std::span<const float> mean, std::span<const float> std_deviation);
+                                 std::span<const float> mean, std::span<const float> std_deviation,
+                                 constraint_conflict_policy conflict_policy =
+                                     constraint_conflict_policy::upstream_last_wins);
 
 // ---------------------------------------------------------------------------
 // End-to-end convenience API (the T8 integration surface).
@@ -287,22 +286,30 @@ struct constraint_condition_build {
 [[nodiscard]] std::expected<constraint_condition_build, std::string>
 build_constraint_condition_detailed(std::string_view skeleton_key, std::string_view constraints_json,
                                     std::uint32_t frames, std::span<const float> mean,
-                                    std::span<const float> std_deviation, bool to_normalize);
+                                    std::span<const float> std_deviation, bool to_normalize,
+                                    constraint_conflict_policy conflict_policy =
+                                        constraint_conflict_policy::upstream_last_wins);
 
 [[nodiscard]] std::expected<constraint_condition_build, std::string>
 build_constraint_condition_detailed(const skeleton_data& skeleton, std::string_view constraints_json,
                                     std::uint32_t frames, std::span<const float> mean,
-                                    std::span<const float> std_deviation, bool to_normalize);
+                                    std::span<const float> std_deviation, bool to_normalize,
+                                    constraint_conflict_policy conflict_policy =
+                                        constraint_conflict_policy::upstream_last_wins);
 
 [[nodiscard]] std::expected<condition_tensors, std::string>
 build_constraint_condition(std::string_view skeleton_key, std::span<const float> feature_mean,
                            std::span<const float> feature_std, std::string_view constraints_json,
-                           std::uint32_t frames, bool to_normalize);
+                           std::uint32_t frames, bool to_normalize,
+                           constraint_conflict_policy conflict_policy =
+                               constraint_conflict_policy::upstream_last_wins);
 
 [[nodiscard]] std::expected<condition_tensors, std::string>
 build_constraint_condition(const skeleton_data& skeleton, std::span<const float> feature_mean,
                            std::span<const float> feature_std, std::string_view constraints_json,
-                           std::uint32_t frames, bool to_normalize);
+                           std::uint32_t frames, bool to_normalize,
+                           constraint_conflict_policy conflict_policy =
+                               constraint_conflict_policy::upstream_last_wins);
 
 // End-to-end batched convenience for num_samples > 1 (upstream
 // create_conditions_from_constraints_batched with one shared constraint list):
@@ -311,7 +318,9 @@ build_constraint_condition(const skeleton_data& skeleton, std::span<const float>
 [[nodiscard]] std::expected<condition_batch, std::string>
 build_constraint_condition_batched(std::string_view skeleton_key, std::span<const float> feature_mean,
                                    std::span<const float> feature_std, std::string_view constraints_json,
-                                   std::span<const std::uint32_t> lengths, bool to_normalize);
+                                   std::span<const std::uint32_t> lengths, bool to_normalize,
+                                   constraint_conflict_policy conflict_policy =
+                                       constraint_conflict_policy::upstream_last_wins);
 
 } // namespace kimodo::detail
 

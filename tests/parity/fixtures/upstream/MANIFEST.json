@@ -23,6 +23,11 @@
     "kimodo/scripts/generate.py": {
       "sha256": "b9e3395a495dff1af91d7ffd516c0a842b2145bf16a2f281c33a20960cd1be5e",
       "bytes": 20019
+    },
+    "kimodo/constraints.py": {
+      "sha256": "f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d",
+      "bytes": 25450,
+      "purpose": "pinned upstream constraints.py used to verify the documented canonical-digest payload adaptation (PARITY_VENDOR_LOG \u00a73.12)"
     }
   }
 }

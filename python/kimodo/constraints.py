@@ -14,6 +14,110 @@ from kimodo.tools import ensure_batched, load_json, save_json
 from .geometry import axis_angle_to_matrix, matrix_to_axis_angle
 
 
+# Canonical deterministic-priority payload digest fields (v2).  The C++
+# constraint module (src/constraint/constraint_priority.cpp) computes the exact
+# same SHA-256 input bytes from the parsed constraints JSON so both runtime
+# paths select the same winning constraint for conflicting files.  These fields
+# are attached to objects built by from_dict() (the load_constraints_lst path)
+# and preserved by crop_move(); programmatically constructed constraint sets
+# keep the legacy resolved-state digest in postprocess.py.
+def _canonical_digest_tensor(value, dtype: torch.dtype) -> torch.Tensor:
+    tensor = torch.as_tensor(value, dtype=dtype) if not isinstance(value, torch.Tensor) else value
+    return tensor.detach().to(device="cpu", dtype=dtype).contiguous()
+
+
+def _canonical_frame_indices(value) -> torch.Tensor:
+    return _canonical_digest_tensor(value, torch.int64).reshape(-1).contiguous()
+
+
+def _canonical_smooth_root_tensor(value, frames: int) -> torch.Tensor:
+    tensor = _canonical_digest_tensor(value, torch.float32)
+    if tensor.numel() == 0:
+        return tensor.reshape(frames, 2).contiguous()
+    tensor = tensor.reshape(frames, -1)
+    if tensor.shape[1] == 1:
+        tensor = tensor.repeat(1, 2)
+    elif tensor.shape[1] != 2:
+        tensor = tensor.reshape(frames, 2)
+    return tensor.contiguous()
+
+
+def _canonical_heading_tensor(value, frames: int) -> torch.Tensor:
+    tensor = _canonical_digest_tensor(value, torch.float32)
+    if tensor.numel() == 0:
+        return tensor.reshape(frames, 2).contiguous()
+    tensor = tensor.reshape(frames, -1)
+    if tensor.shape[1] == 1:
+        tensor = tensor.repeat(1, 2)
+    elif tensor.shape[1] != 2:
+        tensor = tensor.reshape(frames, 2)
+    return tensor.contiguous()
+
+
+def _canonical_local_rotation_tensor(value, frames: int) -> torch.Tensor:
+    tensor = _canonical_digest_tensor(value, torch.float32)
+    if tensor.numel() == 0:
+        return tensor.reshape(frames, 0, 3).contiguous()
+    if tensor.dim() != 3:
+        tensor = tensor.reshape(frames, -1, 3)
+    return tensor.contiguous()
+
+
+def _canonical_root_positions_tensor(value, frames: int) -> torch.Tensor:
+    tensor = _canonical_digest_tensor(value, torch.float32)
+    if tensor.numel() == 0:
+        return tensor.reshape(frames, 3).contiguous()
+    return tensor.reshape(frames, 3).contiguous()
+
+
+def _canonical_root_y_tensor(value, frames: int) -> torch.Tensor:
+    tensor = _canonical_digest_tensor(value, torch.float32).reshape(-1)
+    if tensor.numel() == 0:
+        return tensor.reshape(frames).contiguous()
+    return tensor.contiguous()
+
+
+def _attach_canonical_digest_payload(
+    constraint,
+    *,
+    frame_indices,
+    smooth_root_2d,
+    local_joints_rot=None,
+    root_positions=None,
+    root_y_pos=None,
+    heading=None,
+) -> None:
+    frames_tensor = _canonical_frame_indices(frame_indices)
+    frames = int(frames_tensor.numel())
+    fields = [("frame_indices", frames_tensor)]
+    if local_joints_rot is not None:
+        fields.append(("local_joints_rot", _canonical_local_rotation_tensor(local_joints_rot, frames)))
+    if root_positions is not None:
+        fields.append(("root_positions", _canonical_root_positions_tensor(root_positions, frames)))
+    fields.append(("smooth_root_2d", _canonical_smooth_root_tensor(smooth_root_2d, frames)))
+    if root_y_pos is not None:
+        fields.append(("root_y_pos", _canonical_root_y_tensor(root_y_pos, frames)))
+    if heading is not None:
+        fields.append(("global_root_heading", _canonical_heading_tensor(heading, frames)))
+    constraint._kimodo_canonical_digest_payload = tuple(fields)
+
+
+def _crop_canonical_digest_payload(source, cropped, start: int, end: int) -> None:
+    payload = getattr(source, "_kimodo_canonical_digest_payload", None)
+    if payload is None:
+        return
+    frames_tensor = dict(payload)["frame_indices"]
+    mask = (frames_tensor >= start) & (frames_tensor < end)
+    rows = torch.nonzero(mask, as_tuple=False).flatten()
+    fields = []
+    for field_name, tensor in payload:
+        selected = tensor[rows]
+        if field_name == "frame_indices":
+            selected = selected - start
+        fields.append((field_name, selected.contiguous()))
+    cropped._kimodo_canonical_digest_payload = tuple(fields)
+
+
 def _convert_constraint_local_rots_to_skeleton(local_rot_mats: Tensor, skeleton: SkeletonBase) -> Tensor:
     """Convert loaded local rotation matrices to match the skeleton's joint count.
 
@@ -129,12 +233,14 @@ class Root2DConstraintSet:
         else:
             masked_global_root_heading = None
 
-        return Root2DConstraintSet(
+        cropped = Root2DConstraintSet(
             self.skeleton,
             self.frame_indices[mask] - start,
             self.smooth_root_2d[mask],
             global_root_heading=masked_global_root_heading,
         )
+        _crop_canonical_digest_payload(self, cropped, start, end)
+        return cropped
 
     def get_save_info(self) -> dict:
         """Return a dict suitable for JSON serialization (frame_indices, smooth_root_2d, optional
@@ -171,12 +277,19 @@ class Root2DConstraintSet:
         else:
             global_root_heading = None
 
-        return cls(
+        constraint = cls(
             skeleton,
             frame_indices=torch.tensor(dico["frame_indices"]),
             smooth_root_2d=torch.tensor(dico["smooth_root_2d"], device=device),
             global_root_heading=global_root_heading,
         )
+        _attach_canonical_digest_payload(
+            constraint,
+            frame_indices=dico["frame_indices"],
+            smooth_root_2d=constraint.smooth_root_2d,
+            heading=constraint.global_root_heading,
+        )
+        return constraint
 
 
 class FullBodyConstraintSet:
@@ -261,13 +374,15 @@ class FullBodyConstraintSet:
     def crop_move(self, start: int, end: int) -> "FullBodyConstraintSet":
         """Return a new FullBodyConstraintSet for the cropped frame range [start, end)."""
         mask = (self.frame_indices >= start) & (self.frame_indices < end)
-        return FullBodyConstraintSet(
+        cropped = FullBodyConstraintSet(
             self.skeleton,
             self.frame_indices[mask] - start,
             self.global_joints_positions[mask],
             self.global_joints_rots[mask],
             self.smooth_root_2d[mask],
         )
+        _crop_canonical_digest_payload(self, cropped, start, end)
+        return cropped
 
     def get_save_info(self) -> dict:
         """Return a dict for JSON save: type, frame_indices, local_joints_rot, root_positions, smooth_root_2d."""
@@ -316,13 +431,22 @@ class FullBodyConstraintSet:
         if "smooth_root_2d" in dico:
             smooth_root_2d = torch.tensor(dico["smooth_root_2d"], device=device)
 
-        return cls(
+        constraint = cls(
             skeleton,
             frame_indices=frame_indices,
             global_joints_positions=global_joints_positions,
             global_joints_rots=global_joints_rots,
             smooth_root_2d=smooth_root_2d,
         )
+        _attach_canonical_digest_payload(
+            constraint,
+            frame_indices=dico["frame_indices"],
+            local_joints_rot=dico["local_joints_rot"],
+            root_positions=dico["root_positions"],
+            smooth_root_2d=constraint.smooth_root_2d,
+            root_y_pos=constraint.root_y_pos,
+        )
+        return constraint
 
 
 class EndEffectorConstraintSet:
@@ -435,7 +559,7 @@ class EndEffectorConstraintSet:
         if not hasattr(cls, "joint_names"):
             kwargs["joint_names"] = self.joint_names
 
-        return cls(
+        cropped = cls(
             self.skeleton,
             self.frame_indices[mask] - start,
             self.global_joints_positions[mask],
@@ -443,6 +567,8 @@ class EndEffectorConstraintSet:
             self.smooth_root_2d[mask],
             **kwargs,
         )
+        _crop_canonical_digest_payload(self, cropped, start, end)
+        return cropped
 
     def get_save_info(self) -> dict:
         """Return a dict for JSON save: type, frame_indices, local_joints_rot, root_positions, smooth_root_2d, joint_names."""
@@ -502,7 +628,7 @@ class EndEffectorConstraintSet:
         if not hasattr(cls, "joint_names"):
             kwargs["joint_names"] = dico["joint_names"]
 
-        return cls(
+        constraint = cls(
             skeleton,
             frame_indices=frame_indices,
             global_joints_positions=global_joints_positions,
@@ -510,6 +636,15 @@ class EndEffectorConstraintSet:
             smooth_root_2d=smooth_root_2d,
             **kwargs,
         )
+        _attach_canonical_digest_payload(
+            constraint,
+            frame_indices=dico["frame_indices"],
+            local_joints_rot=dico["local_joints_rot"],
+            root_positions=dico["root_positions"],
+            smooth_root_2d=constraint.smooth_root_2d,
+            root_y_pos=constraint.root_y_pos,
+        )
+        return constraint
 
 
 class LeftHandConstraintSet(EndEffectorConstraintSet):

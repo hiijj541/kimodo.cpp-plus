@@ -516,6 +516,10 @@ void print_usage(const char *program) {
         << "  --cfg-weight W[,W]   --text-cfg W   --constraint-cfg W\n"
         << "  --first-heading-angle RAD\n"
         << "  --constraints FILE   constraints JSON (constraint-conditioned generation)\n"
+        << "  --constraint-conflict-policy upstream|priority\n"
+        << "                         overlapping constraint target policy (default upstream; env\n"
+        << "                         KIMODO_CONSTRAINT_CONFLICT_POLICY overrides the default; priority\n"
+        << "                         applies the same order as Python post-processing)\n"
         << "  --observed FILE --mask FILE [--observed-normalized|--observed-raw]\n"
         << "  --headings-file FILE   per-sample F32 first-heading angles\n"
         << "  --noise-file FILE      deterministic [num_samples,max_frames,motion_dim] F32 noise\n"
@@ -819,7 +823,8 @@ external_condition_inputs read_external_condition_inputs(
 
 std::optional<kimodo::motion_condition> build_external_condition(
     kimodo::model &model, const cli_options &options,
-    external_condition_inputs &inputs, const std::vector<unsigned> &frame_counts) {
+    external_condition_inputs &inputs, const std::vector<unsigned> &frame_counts,
+    kimodo::constraint_conflict_policy conflict_policy) {
     const unsigned num_samples = static_cast<unsigned>(frame_counts.size());
     const unsigned max_frames = *std::max_element(frame_counts.begin(), frame_counts.end());
     const unsigned dim = model.info().motion_dim;
@@ -827,7 +832,8 @@ std::optional<kimodo::motion_condition> build_external_condition(
     bool supplied = false;
     if (!options.constraints_file.empty()) {
         auto built = model.build_constraint_condition(inputs.constraints_json,
-                                                      frame_counts.front(), num_samples);
+                                                      frame_counts.front(), num_samples,
+                                                      conflict_policy);
         if (!built) throw std::runtime_error(built.error());
         condition = std::move(*built);
         supplied = true;
@@ -932,6 +938,37 @@ void write_condition_output(kimodo::model &model, const kimodo::motion_condition
         meta += "  \"constraints\": {\"path\": \"" + kimodo::detail::json_escape(options.constraints_file) +
                 "\", \"sha256\": \"" + sha256_file_hex(options.constraints_file) + "\"},\n";
     }
+    meta += "  \"conflict_policy\": \"" +
+            std::string(kimodo::constraint_conflict_policy_name(condition.conflict_policy)) +
+            "\",\n";
+    meta += "  \"constraint_warnings\": [";
+    for (std::size_t index = 0; index < condition.warnings.size(); ++index) {
+        const kimodo::constraint_warning &warning = condition.warnings[index];
+        if (index != 0) meta += ", ";
+        meta += "{\"code\": \"" + kimodo::detail::json_escape(warning.code) + "\", " +
+                "\"feature\": \"" + kimodo::detail::json_escape(warning.feature) + "\", " +
+                "\"field\": \"" + kimodo::detail::json_escape(warning.field) + "\", " +
+                "\"frame\": " + std::to_string(warning.frame) + ", " +
+                "\"winning_constraint\": " + std::to_string(warning.winning_constraint) + ", " +
+                "\"postprocess_winning_constraint\": " +
+                std::to_string(warning.postprocess_winning_constraint) + ", " +
+                "\"conflict_policy\": \"" + kimodo::detail::json_escape(warning.conflict_policy) +
+                "\", \"ambiguous\": " + (warning.ambiguous ? "true" : "false") + ", " +
+                "\"consistent_with_postprocess\": " +
+                (warning.consistent_with_postprocess ? "true" : "false") + ", " +
+                "\"joints\": [";
+        for (std::size_t joint = 0; joint < warning.joints.size(); ++joint) {
+            if (joint != 0) meta += ", ";
+            meta += std::to_string(warning.joints[joint]);
+        }
+        meta += "], \"constraint_indices\": [";
+        for (std::size_t position = 0; position < warning.constraint_indices.size(); ++position) {
+            if (position != 0) meta += ", ";
+            meta += std::to_string(warning.constraint_indices[position]);
+        }
+        meta += "], \"message\": \"" + kimodo::detail::json_escape(warning.message) + "\"}";
+    }
+    meta += "],\n";
     meta += "  \"observed_sha256\": \"" + observed_sha + "\",\n";
     meta += "  \"mask_sha256\": \"" + mask_sha + "\"\n";
     meta += "}\n";
@@ -1073,6 +1110,7 @@ struct feature_output_context {
     std::optional<float> first_heading;
     std::string constraints_path;
     std::string constraints_sha256;
+    std::string conflict_policy;
     const kimodo::motion_stats *stats = nullptr;
 };
 
@@ -1094,6 +1132,7 @@ kimodo::motion_features_meta make_feature_output_meta(const feature_output_conte
     meta.num_transition_frames = context.transition_frames;
     meta.constraints_path = context.constraints_path;
     meta.constraints_sha256 = context.constraints_sha256;
+    meta.conflict_policy = context.conflict_policy;
     if (context.stats) {
         meta.include_stats = true;
         meta.stats = *context.stats;
@@ -1155,6 +1194,7 @@ void write_motion_features_output(const std::filesystem::path &directory, kimodo
 // post_process_motion); per-segment postprocessing remains a Python option.
 void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) {
     const multi_prompt_plan plan = resolve_multi_prompt(options);
+    const kimodo::constraint_conflict_policy conflict_policy = resolve_conflict_policy(options);
     validate_planned_output_targets(options, plan.num_samples);
     std::optional<std::array<float, kimodo::embedding_width>> embedding;
     if (plan.embedding_mode) {
@@ -1177,6 +1217,7 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
     feature_options.cfg = cfg.type;
     feature_options.text_cfg_weight = cfg.text;
     feature_options.constraint_cfg_weight = cfg.constraint;
+    feature_options.conflict_policy = conflict_policy;
     if (options.first_heading) {
         feature_options.has_first_heading_angle = true;
         feature_options.first_heading_angle = *options.first_heading;
@@ -1229,6 +1270,9 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
         context.constraints_path = options.constraints_file;
         if (!options.constraints_file.empty())
             context.constraints_sha256 = sha256_file_hex(options.constraints_file);
+        if (!options.constraints_file.empty() || options.conflict_policy_given)
+            context.conflict_policy =
+                kimodo::constraint_conflict_policy_name(conflict_policy);
         context.stats = stats ? &*stats : nullptr;
         write_features_output(options.features_out, features, context);
     }
@@ -1267,6 +1311,7 @@ void run_flag_mode(int argc, char **argv) {
     if (options.first_heading && !options.headings_file.empty())
         throw std::runtime_error("--first-heading-angle and --headings-file are mutually exclusive");
     const resolved_cfg cfg = resolve_cfg(options);
+    const kimodo::constraint_conflict_policy conflict_policy = resolve_conflict_policy(options);
     // All numeric ranges/float finiteness were validated while parsing flags.
     // An empty/whitespace --text value is treated as no prompt source (upstream
     // zeroes an empty prompt; the C++ CLI keeps the legacy "missing prompt"
@@ -1327,7 +1372,8 @@ void run_flag_mode(int argc, char **argv) {
     if (!loaded) throw std::runtime_error(loaded.error());
     kimodo::model &model = **loaded;
     const unsigned num_samples = static_cast<unsigned>(frame_counts.size());
-    auto condition = build_external_condition(model, options, external_inputs, frame_counts);
+    auto condition =
+        build_external_condition(model, options, external_inputs, frame_counts, conflict_policy);
     if (!options.condition_out.empty()) {
         if (!condition || condition->observed.empty())
             throw std::runtime_error("--condition-out requires --constraints or --observed/--mask");
@@ -1352,6 +1398,7 @@ void run_flag_mode(int argc, char **argv) {
     feature_options.cfg = cfg.type;
     feature_options.text_cfg_weight = cfg.text;
     feature_options.constraint_cfg_weight = cfg.constraint;
+    feature_options.conflict_policy = conflict_policy;
     if (options.first_heading) {
         feature_options.has_first_heading_angle = true;
         feature_options.first_heading_angle = *options.first_heading;
@@ -1390,6 +1437,9 @@ void run_flag_mode(int argc, char **argv) {
         context.constraints_path = options.constraints_file;
         if (!options.constraints_file.empty())
             context.constraints_sha256 = sha256_file_hex(options.constraints_file);
+        if (!options.constraints_file.empty() || options.conflict_policy_given)
+            context.conflict_policy =
+                kimodo::constraint_conflict_policy_name(conflict_policy);
         context.stats = stats ? &*stats : nullptr;
         write_features_output(options.features_out, features, context);
     }

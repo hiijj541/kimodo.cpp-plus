@@ -207,3 +207,16 @@ hardening (`../docs/PARITY_VENDOR_LOG.md` §3.11) and the einops stub fix
 `test_12_security.py`; the five skips are unchanged). Normal Kimodo/AMASS NPZ
 round-trips and all skeleton asset loads remain unchanged; malicious pickle
 NPZ/NPY and tampered `.p`/`.npy` assets are rejected without executing payloads.
+
+## Update 2026-12-23 — shared canonical v2 conflict payload digest
+
+Re-run of the full suite after the canonical v2 conflict payload digest
+(`../docs/PARITY_VENDOR_LOG.md` §3.12; alongside the C++ deterministic
+constraint-conflict policy): `python -m pytest python/tests -q` ->
+**285 passed, 6 skipped in 156.74 s**.  The six new passes are in
+`test_12_conflict_policy.py` (pinned digest vectors shared with
+`constraint_conflict_test.cpp`, crop_move payload retention, order-independent
+winner selection for fullbody/left-hand, root2d/fullbody/EE/feet and same-type
+overlaps); the sixth skip is that file's opt-in C++ CLI order cross-check
+(`KMD_CONSTRAINT_DUMP` unset; the parity harness always runs it).
+Non-conflicting post-processing outputs remain bit-identical.

@@ -172,6 +172,13 @@ endif()
 if(KIMODO_HAVE_GGML)
   add_test(NAME kimodo-integration-cli-help-test
     COMMAND kmd-generate ignored ignored --help)
+  add_test(NAME kimodo-integration-cli-conflict-policy-help-test
+    COMMAND kmd-generate ignored ignored --help)
+  set_tests_properties(kimodo-integration-cli-conflict-policy-help-test PROPERTIES
+    PASS_REGULAR_EXPRESSION "--constraint-conflict-policy upstream\\|priority")
+  add_test(NAME kimodo-integration-cli-conflict-policy-invalid-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2 --constraint-conflict-policy bogus)
+  set_tests_properties(kimodo-integration-cli-conflict-policy-invalid-test PROPERTIES WILL_FAIL TRUE)
   add_test(NAME kimodo-integration-cli-root-help-test
     COMMAND kmd-generate --help)
   add_test(NAME kimodo-integration-cli-root-h-test

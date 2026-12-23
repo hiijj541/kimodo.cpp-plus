@@ -229,6 +229,129 @@ int main(int argc, char **argv) {
                escaped_constraints.string());
     }
 
+    // Constraint conflict policy propagation through the CLI + condition-out:
+    // default upstream last-wins vs deterministic priority, JSON-order
+    // invariance and structured metadata diagnostics.
+    {
+        const auto model = kimodo::model::load(model_path.string());
+        assert(model);
+        const unsigned joints = (*model)->info().joints;
+        nlohmann::json local = nlohmann::json::array();
+        nlohmann::json row = nlohmann::json::array();
+        for (unsigned joint = 0; joint < joints; ++joint) {
+            row.push_back(nlohmann::json::array({0.0, 0.0, 0.0}));
+        }
+        local.push_back(row);
+        nlohmann::json fullbody = nlohmann::json::array({{
+            {"type", "fullbody"},
+            {"frame_indices", nlohmann::json::array({0})},
+            {"local_joints_rot", local},
+            {"root_positions", nlohmann::json::array({nlohmann::json::array({0.1, 0.9, 0.2})})},
+            {"smooth_root_2d", nlohmann::json::array({nlohmann::json::array({0.1, 0.2})})},
+        }});
+        fullbody[0]["local_joints_rot"][0][0] = nlohmann::json::array({0.0, 0.2, 0.0});
+        nlohmann::json root2d = nlohmann::json::array({{
+            {"type", "root2d"},
+            {"frame_indices", nlohmann::json::array({0})},
+            {"smooth_root_2d", nlohmann::json::array({nlohmann::json::array({0.6, 0.7})})},
+        }});
+        const auto conflict_forward = temporary / "conflict_forward.json";
+        const auto conflict_reverse = temporary / "conflict_reverse.json";
+        write_text(conflict_forward, nlohmann::json::array({fullbody[0], root2d[0]}).dump());
+        write_text(conflict_reverse, nlohmann::json::array({root2d[0], fullbody[0]}).dump());
+
+        auto run_condition = [&](const std::filesystem::path &constraints,
+                                 const std::filesystem::path &output,
+                                 const std::string &extra) -> bool {
+            std::string flag_command = quote(argv[1]);
+            flag_command += " " + quote(model_path) + " - --constraints " + quote(constraints.string());
+            flag_command += " --frames 5 --condition-out " + quote(output.string()) + " " + extra;
+            return std::system(flag_command.c_str()) == 0;
+        };
+        const auto priority_forward = temporary / "condition-priority-forward";
+        const auto priority_reverse = temporary / "condition-priority-reverse";
+        const auto upstream_forward = temporary / "condition-upstream-forward";
+        assert(run_condition(conflict_forward, priority_forward,
+                             "--constraint-conflict-policy priority"));
+        assert(run_condition(conflict_reverse, priority_reverse,
+                             "--constraint-conflict-policy=priority"));
+        assert(run_condition(conflict_forward, upstream_forward,
+                             "--constraint-conflict-policy upstream"));
+
+        const auto priority_observed = read_f32(priority_forward / "observed.f32");
+        const auto priority_mask = read_f32(priority_forward / "mask.f32");
+        const auto reverse_observed = read_f32(priority_reverse / "observed.f32");
+        const auto reverse_mask = read_f32(priority_reverse / "mask.f32");
+        const auto upstream_observed = read_f32(upstream_forward / "observed.f32");
+        const auto upstream_mask = read_f32(upstream_forward / "mask.f32");
+        assert(priority_observed.size() == 5 * motion_dim);
+        assert(priority_observed == reverse_observed);
+        assert(priority_mask == reverse_mask);
+        assert(priority_mask == upstream_mask);
+        assert(priority_observed != upstream_observed);
+
+        auto direct_priority = (*model)->build_constraint_condition(
+            read_text(conflict_forward), 5, 1,
+            kimodo::constraint_conflict_policy::deterministic_priority);
+        assert(direct_priority);
+        assert(direct_priority->observed == priority_observed);
+        assert(direct_priority->mask == priority_mask);
+        assert(direct_priority->conflict_policy ==
+                   kimodo::constraint_conflict_policy::deterministic_priority);
+        assert(direct_priority->warnings.empty());
+        auto direct_upstream = (*model)->build_constraint_condition(
+            read_text(conflict_forward), 5, 1,
+            kimodo::constraint_conflict_policy::upstream_last_wins);
+        assert(direct_upstream);
+        assert(direct_upstream->observed == upstream_observed);
+        assert(direct_upstream->mask == upstream_mask);
+        assert(direct_upstream->conflict_policy ==
+                   kimodo::constraint_conflict_policy::upstream_last_wins);
+        assert(!direct_upstream->warnings.empty());
+
+        const auto priority_meta =
+            nlohmann::json::parse(read_text(priority_forward / "meta.json"));
+        const auto upstream_meta =
+            nlohmann::json::parse(read_text(upstream_forward / "meta.json"));
+        assert(priority_meta["conflict_policy"].get<std::string>() == "deterministic_priority");
+        assert(priority_meta["constraint_warnings"].is_array() &&
+               priority_meta["constraint_warnings"].empty());
+        assert(upstream_meta["conflict_policy"].get<std::string>() == "upstream_last_wins");
+        assert(upstream_meta["constraint_warnings"].is_array() &&
+               !upstream_meta["constraint_warnings"].empty());
+        bool warnings_ok = true;
+        for (const auto &warning : upstream_meta["constraint_warnings"]) {
+            warnings_ok = warnings_ok &&
+                          warning["code"].get<std::string>() == "overlapping_constraint_targets" &&
+                          warning["message"].get<std::string>().find("last JSON entry") !=
+                              std::string::npos &&
+                          warning["message"].get<std::string>().find(
+                              "--constraint-conflict-policy priority") != std::string::npos;
+        }
+        assert(warnings_ok);
+        // Frame 0 smooth root: upstream last entry root2d (0.6, 0.7), priority
+        // fullbody winner (0.1, 0.2); root y is fullbody (0.9) in both.  The
+        // condition-out buffers are normalized with the model statistics.
+        auto model_stats = (*model)->motion_statistics();
+        assert(model_stats);
+        const auto expected_normalized = [&](std::size_t dimension, float raw) {
+            const float mean = dimension < 5 ? model_stats->global_root_mean[dimension]
+                                             : model_stats->body_mean[dimension - 5];
+            const float deviation = dimension < 5 ? model_stats->global_root_std[dimension]
+                                                  : model_stats->body_std[dimension - 5];
+            volatile float squared = deviation * deviation;
+            return (raw - mean) / std::sqrt(static_cast<float>(squared) + 1e-5f);
+        };
+        const auto close = [](float left, float right) {
+            return std::fabs(left - right) <= 1e-6f * (1.0f + std::fabs(right));
+        };
+        assert(close(upstream_observed[0], expected_normalized(0, 0.6f)) &&
+               close(upstream_observed[2], expected_normalized(2, 0.7f)));
+        assert(close(priority_observed[0], expected_normalized(0, 0.1f)) &&
+               close(priority_observed[2], expected_normalized(2, 0.2f)) &&
+               close(priority_observed[1], expected_normalized(1, 0.9f)));
+    }
+
     // L-048/U-049: condition-only --stats-out writes even without generated
     // features and creates missing parent directories.
     {

@@ -366,6 +366,180 @@ void test_batch_frames_optional(const std::string& cli, test_reporter& reporter,
     }
 }
 
+void test_conflict_policy_cli(const std::string& cli, test_reporter& reporter, const temp_tree& temp) {
+    // --help advertises the policy surface; invalid values fail as usage errors
+    // before touching constraints files.
+    const fs::path help_path = temp.root() / "help.txt";
+    reporter.check(run_command(shell_quote(cli) + " --help > " + shell_quote(help_path.string()) + " 2>&1") == 0,
+                   "policy: --help exits 0");
+    const std::string help_text = read_text(help_path);
+    reporter.check(help_text.find("--constraint-conflict-policy upstream|priority") != std::string::npos &&
+                       help_text.find("KIMODO_CONSTRAINT_CONFLICT_POLICY") != std::string::npos,
+                   "policy: --help documents the flag, values and environment variable");
+    const fs::path empty_constraints = temp.root() / "empty_policy.json";
+    write_text(empty_constraints, "[]");
+    const fs::path error_path = temp.root() / "policy_error.txt";
+    const fs::path invalid_out = temp.root() / "invalid_policy_out";
+    reporter.check(run_command(shell_quote(cli) + " --skeleton soma30 --constraints " +
+                               shell_quote(empty_constraints.string()) + " --frames 2 --out " +
+                               shell_quote(invalid_out.string()) + " --constraint-conflict-policy bogus > /dev/null 2> " +
+                               shell_quote(error_path.string())) == 2,
+                   "policy: invalid --constraint-conflict-policy is a usage error (exit 2)");
+    reporter.check(read_text(error_path).find("expected upstream or priority") != std::string::npos,
+                   "policy: invalid value reports the expected choices");
+    reporter.check(!fs::exists(invalid_out), "policy: invalid value fails before creating output");
+    reporter.check(run_command("KIMODO_CONSTRAINT_CONFLICT_POLICY=bogus " + shell_quote(cli) +
+                               " --skeleton soma30 --constraints " + shell_quote(empty_constraints.string()) +
+                               " --frames 2 --out " + shell_quote((temp.root() / "env_bad").string()) +
+                               " > /dev/null 2> " + shell_quote(error_path.string())) == 2,
+                   "policy: invalid KIMODO_CONSTRAINT_CONFLICT_POLICY is a usage error");
+    reporter.check(read_text(error_path).find("KIMODO_CONSTRAINT_CONFLICT_POLICY") != std::string::npos,
+                   "policy: invalid environment value names the variable");
+
+    // Conflicting fullbody vs left-hand on frame 1, in both JSON orders.
+    const std::size_t joints = 30;
+    json local = json::array();
+    json row = json::array();
+    for (std::size_t joint = 0; joint < joints; ++joint) row.push_back(json::array({0.0, 0.0, 0.0}));
+    local.push_back(row);
+    json fullbody = json::array({{
+        {"type", "fullbody"},
+        {"frame_indices", json::array({1})},
+        {"local_joints_rot", local},
+        {"root_positions", json::array({json::array({0.1, 0.9, 0.2})})},
+        {"smooth_root_2d", json::array({json::array({0.1, 0.2})})},
+    }});
+    json left_hand = json::array({{
+        {"type", "left-hand"},
+        {"frame_indices", json::array({1})},
+        {"local_joints_rot", local},
+        {"root_positions", json::array({json::array({1.1, 1.0, 1.2})})},
+        {"smooth_root_2d", json::array({json::array({1.1, 1.2})})},
+    }});
+    fullbody[0]["local_joints_rot"][0][13] = json::array({0.0, 0.0, 0.3});
+    left_hand[0]["local_joints_rot"][0][13] = json::array({0.0, 0.0, -0.5});
+    const fs::path forward_path = temp.root() / "conflict_forward.json";
+    const fs::path reverse_path = temp.root() / "conflict_reverse.json";
+    write_text(forward_path, json::array({fullbody[0], left_hand[0]}).dump());
+    write_text(reverse_path, json::array({left_hand[0], fullbody[0]}).dump());
+
+    auto run_dump = [&](const fs::path& constraints, const fs::path& out, const std::string& extra,
+                        const std::string& env = "") -> bool {
+        const fs::path stderr_path = out.string() + ".stderr";
+        const int code = run_command(env + shell_quote(cli) + " --skeleton somaskel30 --constraints " +
+                                     shell_quote(constraints.string()) + " --frames 3 --stats-recipe canonical --out " +
+                                     shell_quote(out.string()) + " " + extra + " > /dev/null 2> " +
+                                     shell_quote(stderr_path.string()));
+        if (code != 0) {
+            return false;
+        }
+        // stderr is consumed by the conflict assertions below via meta; keep
+        // the file around for callers that need it.
+        return true;
+    };
+
+    const fs::path up_forward_dir = temp.root() / "policy_up_forward";
+    const fs::path up_reverse_dir = temp.root() / "policy_up_reverse";
+    const fs::path pr_forward_dir = temp.root() / "policy_pr_forward";
+    const fs::path pr_reverse_dir = temp.root() / "policy_pr_reverse";
+    reporter.check(run_dump(forward_path, up_forward_dir, ""), "policy CLI: upstream forward run exits 0");
+    reporter.check(run_dump(reverse_path, up_reverse_dir, ""), "policy CLI: upstream reverse run exits 0");
+    reporter.check(run_dump(forward_path, pr_forward_dir, "--constraint-conflict-policy priority"),
+                   "policy CLI: priority forward run exits 0");
+    reporter.check(run_dump(reverse_path, pr_reverse_dir, "--constraint-conflict-policy=priority"),
+                   "policy CLI: priority reverse run exits 0 (inline flag)");
+
+    auto read_values = [&](const fs::path& out, const std::string& name, std::size_t expected) {
+        return golden_dir(out).f32(name, expected);
+    };
+    constexpr std::size_t dim = 369;
+    constexpr std::size_t values = 3 * dim;
+    const std::vector<float> up_f = read_values(up_forward_dir, "observed.f32", values);
+    const std::vector<float> up_r = read_values(up_reverse_dir, "observed.f32", values);
+    const std::vector<float> pr_f = read_values(pr_forward_dir, "observed.f32", values);
+    const std::vector<float> pr_r = read_values(pr_reverse_dir, "observed.f32", values);
+    const std::vector<float> up_mask = read_values(up_forward_dir, "mask.f32", values);
+    const std::vector<float> pr_mask = read_values(pr_forward_dir, "mask.f32", values);
+    reporter.check(up_f != up_r, "policy CLI: upstream default remains JSON-order-sensitive");
+    reporter.check(pr_f == pr_r, "policy CLI: deterministic priority observed is bit-identical across JSON orders");
+    reporter.check(up_mask == pr_mask, "policy CLI: deterministic priority preserves the upstream mask");
+    // Frame 1 smooth root follows the winner: left-hand (1.1,1.2) upstream last;
+    // fullbody (0.1,0.2) in deterministic priority (rank 2 > end-effector).
+    const std::size_t base = 1 * dim;
+    reporter.check(up_f[base + 0] == 1.1F && up_f[base + 2] == 1.2F,
+                   "policy CLI: upstream smooth root follows the last JSON entry");
+    reporter.check(pr_f[base + 0] == 0.1F && pr_f[base + 2] == 0.2F && pr_f[base + 1] == 0.9F,
+                   "policy CLI: priority smooth root/root y follow the fullbody winner");
+
+    const json up_meta = read_json(up_forward_dir / "meta.json");
+    const json pr_meta = read_json(pr_forward_dir / "meta.json");
+    const json pr_meta_reverse = read_json(pr_reverse_dir / "meta.json");
+    reporter.check(up_meta["conflict_policy"].get<std::string>() == "upstream_last_wins" &&
+                       up_meta["conflict_warnings"].is_array() && !up_meta["conflict_warnings"].empty(),
+                   "policy CLI: upstream meta records policy and structured conflict warnings");
+    bool upstream_warning_ok = true;
+    for (const json& warning : up_meta["conflict_warnings"]) {
+        const std::string code = warning["code"].get<std::string>();
+        const std::string message = warning["message"].get<std::string>();
+        upstream_warning_ok = upstream_warning_ok && code == "overlapping_constraint_targets" &&
+                              warning["conflict_policy"].get<std::string>() == "upstream_last_wins" &&
+                              message.find("last JSON entry") != std::string::npos &&
+                              message.find("--constraint-conflict-policy priority") != std::string::npos;
+    }
+    reporter.check(upstream_warning_ok, "policy CLI: upstream warnings identify winner/Python rule/enable flag");
+    reporter.check(pr_meta["conflict_policy"].get<std::string>() == "deterministic_priority" &&
+                       pr_meta["conflict_warnings"].empty(),
+                   "policy CLI: priority meta records policy and emits no warning for a cleanly resolved conflict");
+    reporter.check(pr_meta.contains("constraint_order") && pr_meta["constraint_order"].size() == 2 &&
+                       pr_meta["constraint_order"][0]["index"].get<std::size_t>() == 1 &&
+                       pr_meta["constraint_order"][1]["index"].get<std::size_t>() == 0 &&
+                       pr_meta_reverse["constraint_order"][0]["index"].get<std::size_t>() == 0 &&
+                       pr_meta_reverse["constraint_order"][1]["index"].get<std::size_t>() == 1,
+                   "policy CLI: priority meta exposes the deterministic processing order");
+    reporter.check(pr_meta["constraint_order"][0]["digest"].get<std::string>() ==
+                           pr_meta_reverse["constraint_order"][0]["digest"].get<std::string>() &&
+                       pr_meta["constraint_order"][1]["digest"].get<std::string>() ==
+                           pr_meta_reverse["constraint_order"][1]["digest"].get<std::string>(),
+                   "policy CLI: constraint order digests are independent of JSON list order");
+
+    // Environment variable selects the policy when no flag is given, and an
+    // explicit CLI flag overrides it.
+    const fs::path env_dir = temp.root() / "policy_env";
+    const fs::path override_dir = temp.root() / "policy_env_override";
+    reporter.check(run_dump(forward_path, env_dir, "", "KIMODO_CONSTRAINT_CONFLICT_POLICY=priority "),
+                   "policy CLI: env priority run exits 0");
+    reporter.check(read_json(env_dir / "meta.json")["conflict_policy"].get<std::string>() ==
+                       "deterministic_priority",
+                   "policy CLI: KIMODO_CONSTRAINT_CONFLICT_POLICY=priority selects priority");
+    reporter.check(run_dump(forward_path, override_dir, "--constraint-conflict-policy upstream",
+                            "KIMODO_CONSTRAINT_CONFLICT_POLICY=priority "),
+                   "policy CLI: flag override run exits 0");
+    reporter.check(read_json(override_dir / "meta.json")["conflict_policy"].get<std::string>() ==
+                       "upstream_last_wins",
+                   "policy CLI: explicit upstream flag overrides the environment");
+
+    // Batch mode propagates the policy and reports it in meta.json.
+    const fs::path lengths_path = temp.root() / "policy_lengths.txt";
+    write_text(lengths_path, "3\n3\n");
+    const fs::path batch_dir = temp.root() / "policy_batch";
+    const int batch_code = run_command(shell_quote(cli) + " --skeleton somaskel30 --constraints " +
+                                       shell_quote(forward_path.string()) + " --stats-recipe canonical --out " +
+                                       shell_quote(batch_dir.string()) + " --constraint-conflict-policy priority --batch " +
+                                       shell_quote(lengths_path.string()) + " > /dev/null 2>&1");
+    reporter.check(batch_code == 0, "policy CLI: --batch with priority exits 0");
+    if (batch_code == 0) {
+        const json batch_meta = read_json(batch_dir / "meta.json");
+        const std::vector<float> batch_obs = read_values(batch_dir, "observed.f32", 2 * values);
+        reporter.check(batch_meta["conflict_policy"].get<std::string>() == "deterministic_priority" &&
+                           batch_meta.contains("constraint_order") &&
+                           batch_meta["conflict_warnings"].empty(),
+                       "policy CLI: --batch propagates policy/order/warnings");
+        reporter.check(std::equal(batch_obs.begin(), batch_obs.begin() + static_cast<std::ptrdiff_t>(values),
+                                  pr_f.begin()),
+                       "policy CLI: --batch priority condition matches the single-sample priority condition");
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -386,6 +560,7 @@ int main(int argc, char** argv) {
         test_frame_index_conversion(reporter);
         test_hardening_errors(cli, reporter, temp);
         test_batch_frames_optional(cli, reporter, temp, data_dir, manifest["cases"]);
+        test_conflict_policy_cli(cli, reporter, temp);
 
         std::size_t serial = 0;
         for (const json& manifest_case : cases) {

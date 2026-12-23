@@ -42,11 +42,15 @@ install(TARGETS kimodo_constraint
   RUNTIME DESTINATION bin)
 target_include_directories(kimodo_constraint INTERFACE
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>"
+  # Public C++ headers shared with the root library (constraint_policy.h,
+  # constraint_warning.hpp).
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../include>"
   # Vendored nlohmann/json single header (third_party/nlohmann/json.hpp), used by
   # the constraints-JSON layer (T5). Exposed transitively to consumers/tests.
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../third_party>")
 
 target_include_directories(kimodo_constraint PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../include"
   "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party")
 
 # Numerical parity on aarch64: GCC/Clang default to -ffp-contract=fast and fuse
@@ -104,6 +108,7 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
     "kimodo-constraint-fk-test:fk_test.cpp"
     "kimodo-constraint-json-test:constraints_json_test.cpp"
     "kimodo-constraint-conditioning-test:conditioning_test.cpp"
+    "kimodo-constraint-conflict-test:constraint_conflict_test.cpp"
 )
 
   foreach(test_entry IN LISTS KIMODO_CONSTRAINT_TESTS)

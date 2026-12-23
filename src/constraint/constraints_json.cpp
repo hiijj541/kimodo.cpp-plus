@@ -1295,6 +1295,38 @@ std::expected<constraint_set, std::string> crop_move(const skeleton_data& skelet
     out.has_heading = true;
     out.pos_indices = constraint.pos_indices;
     out.rot_indices = constraint.rot_indices;
+    // Preserve the raw JSON input payload across crop_move so the canonical
+    // deterministic-priority digest (constraint_priority.cpp) remains
+    // identical to the vendored Python crop payload.  resolve_constraint has
+    // already validated these arrays for resolved constraints built from raw
+    // input; re-check the extents defensively for hand-built public structs.
+    if (constraint.has_local_joints_rot) {
+        const std::optional<std::size_t> per_frame = checked_product(constraint.json_joints, kAxes);
+        const std::optional<std::size_t> expected_rows = checked_product(frame_count, per_frame.value_or(0));
+        if (per_frame && expected_rows && constraint.local_joints_rot.size() == *expected_rows) {
+            out.local_joints_rot.resize(selected.size() * *per_frame);
+            for (std::size_t row = 0; row < selected.size(); ++row) {
+                const std::size_t source = selected[row] * *per_frame;
+                std::copy_n(constraint.local_joints_rot.begin() + static_cast<std::ptrdiff_t>(source),
+                            static_cast<std::ptrdiff_t>(*per_frame),
+                            out.local_joints_rot.begin() + static_cast<std::ptrdiff_t>(row * *per_frame));
+            }
+            out.has_local_joints_rot = true;
+        }
+    }
+    if (constraint.has_root_positions) {
+        const std::optional<std::size_t> expected_rows = checked_product(frame_count, kAxes);
+        if (expected_rows && constraint.root_positions.size() == *expected_rows) {
+            out.root_positions.resize(selected.size() * kAxes);
+            for (std::size_t row = 0; row < selected.size(); ++row) {
+                const std::size_t source = selected[row] * kAxes;
+                std::copy_n(constraint.root_positions.begin() + static_cast<std::ptrdiff_t>(source),
+                            static_cast<std::ptrdiff_t>(kAxes),
+                            out.root_positions.begin() + static_cast<std::ptrdiff_t>(row * kAxes));
+            }
+            out.has_root_positions = true;
+        }
+    }
     out.resolved_skeleton_key = skeleton.key;
     out.resolved_joint_count = joint_count;
     out.resolved = true;

@@ -897,17 +897,71 @@ C++ reference implementation: sort the concatenated index list, stable-dedupe
 keeping the last source row per key, and emit in ascending key order. For pair
 indices, sort by (frame, joint) lexicographically.
 
-**Overlap diagnostics (C++).** The upstream last-occurrence-wins numerical
-semantics above are preserved byte-for-byte. When two or more constraints write
-different values to the same feature cell, `create_conditions` additionally
-records structured `constraint_warning` entries on
-`condition_tensors::warnings` / `condition_batch::warnings` (and prints
-`kimodo: warning: overlapping constraint targets: ...` to stderr). Each warning
-carries `code = "overlapping_constraint_targets"`, the feature block, source
-field, frame, conflicting joints, participating constraint indices and the
-conditioning winner (last JSON entry). This is a diagnostic only: observed and
-mask are unchanged. See section 9.4 for how this relates to Python
-post-processing priority and how to author conflicting files.
+**Conflict resolution policies and diagnostics (C++).** Upstream
+last-occurrence-wins (`constraint_conflict_policy::upstream_last_wins`) is the
+default and preserves the numerical semantics above byte-for-byte. The
+explicit `constraint_conflict_policy::deterministic_priority` policy applies
+the same total order as vendored Python post-processing target extraction:
+
+```
+rank:   end-effector (0) < root2d (1) < fullbody (2)
+key:    (rank, name, joint_names_tuple, canonical_payload_sha256)
+order:  stable sort ascending; exact key ties keep JSON list order
+```
+
+`name` is the upstream type string (`root2d`, `fullbody`, `left-hand`,
+`right-hand`, `left-foot`, `right-foot`, `end-effector`); `joint_names` is
+absent (empty tuple) for `root2d`/`fullbody`, the class list for the four
+end-effector subclasses, and the JSON list for the base `end-effector` type.
+The payload digest is canonical v2, shared byte-for-byte with
+`python/kimodo/constraints.py`/`postprocess.py`:
+`sha256("kimodo-constraint-content-v2\n" + name + "\0" + joint-names marker +
+for each field: field_name "\0" dtype ":" comma_dims ":" raw_le_bytes)`.
+JSON-loaded constraints hash the canonical input payload in this field order:
+`frame_indices` i64 `[K]`, `local_joints_rot` f32 `[K,J,3]`,
+`root_positions` f32 `[K,3]`, `smooth_root_2d` f32 `[K,2]` (post-quirk /
+broadcast / fallback), `root_y_pos` f32 `[K]`, and for `root2d` an optional
+`global_root_heading` f32 `[K,2]`.  Raw input values are used (not FK outputs)
+so C++ and Python produce identical digests despite ~1e-7 FK ulp differences;
+`crop_move` preserves the raw payload on both sides.  Programmatically built
+constraints without raw input use a deterministic resolved-state fallback
+digest (order-independent; not byte-compatible with Python's legacy digest).
+
+Processing writes in the deterministic order makes gather's last-occurrence
+winner equal the Python winner for every shared feature cell, and every
+permutation of a conflicting list yields bit-identical observed/mask.  The
+conditioning mask is unchanged from upstream.  Rotation write scope differs
+between the two implementations upstream (`fullbody` writes no rotations in
+conditioning; Python post-processing writes fullbody rotations for all joints
+and end-effector rotations over limb ancestors plus seeds), so in
+deterministic mode every rotation cell on the upstream mask (end-effector
+`rot_indices`) is filled with the Python rotation-scope winner's resolved
+global rotation; cells whose upstream writer is already the Python winner keep
+their exact value.  Position rows whose winning smooth root comes from a
+different constraint than the winning position writer (`root2d` +
+end-effector) are aligned to the Python hip target
+(`world = (G_writer - R_writer) + H_target`) before the local-reference
+subtraction, keeping the upstream mask and matching Python FK world positions.
+This makes, for example, `[{fullbody, hand:A}, {left_hand, hand:B}]` condition
+on and post-process to the same fullbody A target in both JSON orders.
+Residual representation limits are documented in section 9.4.
+
+Warnings are structured `constraint_warning` values on
+`condition_tensors::warnings`, `condition_batch::warnings`,
+`motion_condition::warnings`, `motion_features::constraint_warnings` and the C
+API (`kimodo_motion_features_constraint_warning*`).  In `upstream_last_wins`
+mode every conflicting target group produces
+`code = "overlapping_constraint_targets"` with the feature/field/frame/joints,
+participating constraint indices, conditioning winner (last JSON entry),
+`conflict_policy`, and a message naming the winner, the conflicting
+constraints, the Python priority rule and how to enable the unified policy;
+the same warning is printed to stderr.  In `deterministic_priority` mode
+cleanly resolved overlaps emit no warning; only residual ambiguity (two
+conflicting constraints with identical priority keys, where stable JSON order
+still decides) warns with `code = "ambiguous_constraint_priority_tie"`,
+`ambiguous = true`.  Structured diagnostics are always available
+programmatically regardless of stderr visibility.  See section 9.4 for
+authoring guidance and the Python relationship.
 
 ## 7.4 write_frames / write_joints (conditioning.py:61-76)
 
@@ -1877,21 +1931,27 @@ joint names are ordered by payload digest. Constraints with conflicting targets
 for shared ancestors/root from different source motions are not solved
 simultaneously; deterministic priority picks one.
 
-Relationship to C++ conditioning and authoring guidance. Changing the C++
-conditioning merge rule would break upstream conditioning parity (7.3), so the
-C++ module keeps last-JSON-entry-wins semantics. Instead, when two or more
-constraints write different values to the same feature cell, `create_conditions`
-records structured `constraint_warning` diagnostics on the returned
-`condition_tensors`/`condition_batch` (`code = "overlapping_constraint_targets"`,
-`feature`, `field`, `frame`, `joints`, `constraint_indices`,
-`winning_constraint`) and prints `kimodo: warning: overlapping constraint
-targets: ...` to stderr. The warning identifies the conditioning winner (last
-JSON entry) and states that Python post-processing uses the deterministic
-priority `end-effector` < `root2d` < `fullbody`; observed and mask remain
-byte-identical to upstream. A multi-constraint file with overlapping
-conflicting targets is therefore still order-sensitive for conditioning and
-order-independent for post-processing. To keep both paths consistent:
+Relationship to C++ conditioning and authoring guidance. Changing default
+C++ conditioning would break upstream conditioning parity (7.3), so the
+default `constraint_conflict_policy::upstream_last_wins` keeps last-JSON-entry
+semantics and reports structured warnings for every conflicting target group.
+The opt-in `deterministic_priority` policy (C++ API / C API / CLI
+`--constraint-conflict-policy priority` / env
+`KIMODO_CONSTRAINT_CONFLICT_POLICY=priority`) applies the same rank + name +
+joint_names + canonical payload digest order as Python, selects the same
+winning target for every shared cell (including the rotation-scope winner on
+the upstream rotation mask), is independent of JSON entry order, and keeps the
+upstream mask bit-identical.  Non-conflicting inputs and default/upstream mode
+remain bit-exact.  Structured conflict warnings are carried on
+`condition_tensors`/`condition_batch`, `motion_condition`, `motion_features`
+and the C API so services/GUIs can inspect conflicts without stderr; in
+unified mode only residual ambiguities (`ambiguous_constraint_priority_tie`)
+or scope-limited cases warn.
 
+To keep both paths consistent:
+
+- prefer `--constraint-conflict-policy priority` / `deterministic_priority`
+  whenever conflicting constraints may be present and post-processing will run;
 - prefer disjoint frame indices or disjoint limb chains;
 - if constraints must overlap on the same frame, make every shared target cell
   agree: identical `smooth_root_2d`, root y, heading, and overlapping joint
@@ -1902,7 +1962,27 @@ order-independent for post-processing. To keep both paths consistent:
 - two end-effector constraints on the same frame derived from the same root pose
   and targeting disjoint chains (e.g. `left-hand` + `right-hand`) do not warn
   when their shared root/heading/smooth-root values match; different source
-  poses conflict on those shared cells and do warn.
+  poses conflict on those shared cells and warn when post-processing would mix
+  ancestor rotations.
+
+Position alignment in deterministic mode: when the winning smooth root comes
+from a different constraint than the winning position writer (the `root2d` +
+end-effector case), the writer's root-relative pose is placed at the merged
+hip/smooth-root target (`world = (G_writer - R_writer) + H_target`) before the
+usual local-reference subtraction, so decoded world positions match Python FK
+and the mask stays upstream-identical.  Rows where the position writer is also
+the smooth-root winner (single-constraint, `fullbody` winner, etc.) keep the
+exact upstream value.
+
+Residual limitations (unified mode, documented honestly):
+- two end-effector constraints with different shared-ancestor/root poses
+  cannot both be satisfied by Python target extraction (it keeps the
+  higher-priority ancestor rotations with the lower-priority limb local
+  rotations); deterministic mode still chooses the same winner per shared cell;
+- fullbody rotations are not added to the conditioning mask (that would change
+  upstream conditioning semantics); on the end-effector rotation cells the
+  conditioning does expose, deterministic mode writes the Python winner's
+  global rotation.
 
 Final post-processing output is bit-identical for single-constraint, empty and
 non-overlapping inputs; for a single end-effector constraint, non-scope joints in
@@ -1947,9 +2027,9 @@ conditions.
 | len(smooth_root_2d) != len(frame_indices) | AssertionError | error |
 | frame < 0 | silently wraps in Python indexing | REJECT (documented divergence) |
 | frame >= T | IndexError during write | error with frame/T |
-| duplicate indices | last occurrence wins (7.3) | same; conflicting values across constraints add a structured warning without changing observed/mask |
+| duplicate indices | last occurrence wins (7.3) | same in default upstream mode; conflicting values across constraints add a structured warning without changing observed/mask; deterministic_priority applies the Python total order |
 | non-finite numeric payload (e.g. JSON `1e39` -> f32 `inf`; `NaN`/`Infinity` tokens) | f32 tensor keeps inf/NaN, FK yields NaN, observed written with mask=1; non-standard JSON tokens fail parse | REJECT: structured error `constraint[<i>] (<type>): field '<field>' frame <f> [joint <j>] [component <c>] is not finite (...)` for every raw JSON field and programmatic `constraint_set` payload; NaN/Inf literals are rejected as invalid JSON. Resolved/FK outputs, conditioning writes, local-position subtraction and normalization are also checked so no non-finite value or mask=1 invalid observation can be produced |
-| overlapping constraints with different values for the same feature cell | conditioning last JSON entry wins (7.3); Python post-processing priority `end-effector < root2d < fullbody` (PARITY_VENDOR_LOG §3.10) | conditioning numerical semantics unchanged; structured warning in result `warnings` + stderr (see 9.4 merge note) |
+| overlapping constraints with different values for the same feature cell | conditioning last JSON entry wins (7.3); Python post-processing priority `end-effector < root2d < fullbody` (PARITY_VENDOR_LOG §3.10) | default `upstream_last_wins`: bit-exact upstream tensors + structured warning in result `warnings` and stderr; opt-in `deterministic_priority`: Python rank+digest order (order-independent, mask unchanged, rotation cells aligned to Python scope winner and root2d+EE positions aligned to the Python hip target), warnings only for residual ambiguity (see 9.4) |
 | global positions without smooth root for those frames | ValueError "For constraining global positions, the smooth root should also be constrained." | same |
 | constraints JSON not an array / entry not object | TypeError | error |
 | empty constraints array | zeros / normalize(0) observed, false mask | same |
@@ -2762,7 +2842,7 @@ changes to §§3–8:
 | Duplicate target indices | §7.3 last occurrence wins | Implemented exactly (sort + stable dedupe keeping the last source row, emit ascending); dedicated duplicate-frames parity case. |
 | FMA contraction in the constraint module | §4.6/audit P1-2: aarch64 GCC default `-ffp-contract=fast` diverges by ulps from torch | Implemented: `src/constraint/CMakeLists.txt` compiles `kimodo_constraint`, `kmd-constraint-dump` and every constraint test target with `-ffp-contract=off` (MSVC `/fp:precise`); `kimodo-constraint-math-test` adds bit-exact separately-rounded checks for `axis_angle_to_matrix`, `mat3_mul`, `mat3_vec3_mul` and `dot` (fail under contraction on aarch64). |
 | Non-finite numeric payloads | audit P1-4: legal JSON `1e39` overflows f32 to inf and FK/conditioning writes NaN with mask=1 | Implemented: `finite_check.hpp` validates all raw JSON fields (`local_joints_rot`, `root_positions`, `smooth_root_2d` including the dropped 3rd column, `global_root_heading`), programmatic `constraint_set` fields in `resolve_constraint`/`crop_move`, axis-angle conversion/FK outputs, conditioning resolved payloads, local-position subtraction and normalization. Structured errors include constraint index (when available), field, frame, joint/component; `constraints_json_test`/`conditioning_test` cover 1e39, NaN/Inf literals, corrupted public API fields and legitimate near-FLT_MAX values. |
-| Overlapping conflicting constraint targets | audit P1-3: conditioning last-wins vs post-processing EE<root2d<fullbody; C++ silent | Implemented without changing conditioning numerics: `constraint_warning` diagnostics (`code=overlapping_constraint_targets`) in `condition_tensors`/`condition_batch::warnings` plus stderr `kimodo: warning:` output; `conditioning_test` covers EE+fullbody, root2d+fullbody, swapped order, batched propagation, disjoint non-conflicting EE and identical duplicates. |
+| Overlapping conflicting constraint targets | audit P1-3 follow-up: warning only left the two paths with different winners; C++ list-order last-wins vs Python priority+digest | Fully unified behind an explicit policy: `constraint_conflict_policy::upstream_last_wins` (default, bit-exact upstream last-JSON-entry) and `deterministic_priority` (same rank + name + joint_names + canonical v2 payload SHA-256 order as Python, order-independent, mask unchanged, rotation cells aligned to Python scope winner). Shared canonical payload digest implemented in C++ and vendored Python (`constraints.py`/`postprocess.py`, `crop_move` preserves it). Policy/warnings propagated through C++ conditioning/model feature API, C API (prefix-compatible options + warning getters), `kmd-constraint-dump`, `kmd-generate`, batch/multi-prompt/crop_move. Tests: `constraint_conflict_test`, `constraint_dump_test`, `cli_options_test`, `cli_constraint_test`, `constraint_features_test`, `capi_features_test`, Python `test_12_conflict_policy.py`, parity `verify_pipeline.py` conflict section and `verify_cpp_pipeline.py` real-model condition-out check. |
 
 ## F.3 Verification snapshot (for this appendix)
 

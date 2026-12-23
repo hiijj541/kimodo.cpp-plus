@@ -94,6 +94,12 @@ EXPECTED_T5_CASE_NAMES = (
 UPSTREAM_STATS_FIXTURE = (
     pc.PARITY_DIR / "fixtures" / "upstream" / "kimodo" / "motion_rep" / "stats.py"
 )
+UPSTREAM_CONSTRAINTS_FIXTURE = (
+    pc.PARITY_DIR / "fixtures" / "upstream" / "kimodo" / "constraints.py"
+)
+UPSTREAM_CONSTRAINTS_PATCH = (
+    pc.PARITY_DIR / "fixtures" / "upstream" / "kimodo" / "constraints.py.adaptation.patch"
+)
 
 # Tolerances.  The C++ port is compared against the vendored upstream reference;
 # docs/CONSTRAINT_INPUT_SPEC.md appendix D measured <= 4.7e-7 for the same
@@ -728,6 +734,79 @@ def generate_case(case: Mapping[str, Any], out_root: Path) -> dict[str, Any]:
 # ===========================================================================
 # T5 golden-fixture independent verification.
 # ===========================================================================
+def _documented_constraints_adaptation_diff(upstream_path: Path, vendored_path: Path) -> dict[str, Any]:
+    """Verify kimodo/constraints.py differs from upstream only by the pinned
+    canonical-digest payload adaptation (docs/PARITY_VENDOR_LOG.md §3.12).
+
+    The accepted diff adds raw-payload retention helpers and attaches/preserves
+    `_kimodo_canonical_digest_payload` in the three from_dict/crop_move pairs;
+    numeric parsing and FK are untouched.  The exact zero-context unified diff
+    is pinned in constraints.py.adaptation.patch, so any extra or missing edit
+    is rejected.
+    """
+    import difflib
+
+    upstream = upstream_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    vendored = vendored_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    diff = "".join(
+        difflib.unified_diff(
+            upstream,
+            vendored,
+            fromfile="a/kimodo/constraints.py",
+            tofile="b/kimodo/constraints.py",
+            n=0,
+        )
+    )
+    if not diff:
+        return {
+            "ok": True,
+            "removed": [],
+            "added": [],
+            "hunks": [],
+            "note": "identical to the pinned upstream fixture",
+        }
+    expected_path = UPSTREAM_CONSTRAINTS_PATCH
+    if not expected_path.is_file():
+        return {
+            "ok": False,
+            "removed": [],
+            "added": [],
+            "hunks": [],
+            "reason": f"missing pinned adaptation patch {expected_path}",
+        }
+    expected = expected_path.read_text(encoding="utf-8")
+    if diff != expected:
+        return {
+            "ok": False,
+            "removed": [],
+            "added": [],
+            "hunks": [],
+            "reason": (
+                "constraints.py differs from the pinned canonical-digest payload adaptation patch "
+                "(docs/PARITY_VENDOR_LOG.md §3.12); unexpected hunk beyond the documented edit"
+            ),
+        }
+    removed: list[str] = []
+    added: list[str] = []
+    hunk_count = 0
+    for line in diff.splitlines():
+        if line.startswith("---") or line.startswith("+++") or line.startswith("@@"):
+            if line.startswith("@@"):
+                hunk_count += 1
+            continue
+        if line.startswith("-"):
+            removed.append(line[1:])
+        elif line.startswith("+"):
+            added.append(line[1:])
+    return {
+        "ok": True,
+        "removed": removed,
+        "added": added,
+        "hunks": [{"kind": "canonical_digest_payload_v2", "hunks": hunk_count}],
+        "note": "documented canonical v2 payload digest adaptation (PARITY_VENDOR_LOG §3.12)",
+    }
+
+
 def _documented_adaptation_diff(upstream_path: Path, vendored_path: Path) -> dict[str, Any]:
     """Verify a vendored module differs from upstream only by documented edits.
 
@@ -936,6 +1015,9 @@ def verify_t5_goldens(manifest_override: Path | None = None) -> dict[str, Any]:
         if module == "stats_py":
             fixture_file = UPSTREAM_STATS_FIXTURE
             entry["upstream_fixture"] = "tests/parity/fixtures/upstream/kimodo/motion_rep/stats.py"
+        elif module == "constraints_py":
+            fixture_file = UPSTREAM_CONSTRAINTS_FIXTURE
+            entry["upstream_fixture"] = "tests/parity/fixtures/upstream/kimodo/constraints.py"
         if fixture_file is not None and fixture_file.is_file():
             fixture_hash = pc.sha256_file(fixture_file)
             entry["upstream_fixture_sha256"] = fixture_hash
@@ -947,17 +1029,22 @@ def verify_t5_goldens(manifest_override: Path | None = None) -> dict[str, Any]:
                     f"({fixture_hash} != {recorded_hash})"
                 )
             if not entry["identical_to_recorded"]:
-                diff = _documented_adaptation_diff(fixture_file, pc.VENDORED_KIMODO_DIR / relative)
+                if module == "constraints_py":
+                    diff = _documented_constraints_adaptation_diff(
+                        fixture_file, pc.VENDORED_KIMODO_DIR / relative
+                    )
+                else:
+                    diff = _documented_adaptation_diff(fixture_file, pc.VENDORED_KIMODO_DIR / relative)
                 entry["documented_adaptation"] = diff
                 if not diff.get("ok"):
                     result["pass"] = False
                     result["problems"].append(
                         f"vendored {relative} differs from pinned upstream beyond a documented adaptation: {diff}"
                     )
-        elif module == "stats_py":
+        elif module in {"stats_py", "constraints_py"}:
             result["pass"] = False
             result["problems"].append(
-                "missing committed upstream fixture for the adapted stats.py module "
+                f"missing committed upstream fixture for the adapted {relative} module "
                 f"({fixture_file}); provenance cannot be verified without it"
             )
         elif not entry["identical_to_recorded"]:

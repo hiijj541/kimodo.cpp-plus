@@ -27,6 +27,8 @@ Design rule followed: **no upstream math was rewritten**. The only changes are
 (d) two corrupt-file repairs (files were damaged in the fetched upstream snapshot),
 (e) one post-processing correctness fix in `kimodo/postprocess.py` that merges
 multi-constraint targets by joint scope and deterministic priority (§3.10),
+plus the shared canonical v2 conflict payload digest in `constraints.py` /
+`postprocess.py` (§3.12) needed for C++/Python ordering consistency,
 (f) deserialization security hardening (pickle-free NPZ/NPY loading,
 `torch.load(weights_only=True)`, and SHA-256 pinned skeleton-asset verification; §3.11).
 
@@ -36,8 +38,8 @@ multi-constraint targets by joint scope and deterministic priority (§3.10),
 
 | Group | Files | State |
 |---|---|---|
-| Core | `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | byte-identical upstream |
-| Post-processing | `postprocess.py` | adapted: multi-constraint target merge by joint scope and deterministic priority (§3.10); lazy `motion_correction` import unchanged |
+| Core | `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` byte-identical upstream; `constraints.py` attaches the canonical v2 digest payload in `from_dict` and preserves it in `crop_move` (§3.12) |
+| Post-processing | `postprocess.py` | adapted: multi-constraint target merge by joint scope and deterministic priority (§3.10); canonical v2 payload digest for JSON-loaded constraints (§3.12); lazy `motion_correction` import unchanged |
 | `skeleton/` | `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` adapted for strict skeleton asset loading (M-21) and safe verified tensor loading (§3.11); `definitions.py` adapted for verified/safe `.npy` loading (§3.11); others byte-identical upstream |
 | `motion_rep/` | `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `stats.py`, `__init__.py` | identical except `stats.py` (torch-2.2 compat shim + safe `.npy` loading §3.11) |
 | `motion_rep/reps/` | `base.py`, `kimodo_motionrep.py`, `ardy_motionrep.py`, `tmr_motionrep.py`, `__init__.py` | byte-identical upstream |
@@ -298,6 +300,44 @@ loading preserved; AST check that production `np.load` never passes
 `allow_pickle=True`, `torch.load` always passes `weights_only=True`, and no
 `pickle.load(s)` calls exist.
 
+### 3.12 `kimodo/constraints.py` + `kimodo/postprocess.py` — canonical v2 conflict payload digest
+
+- Upstream: `postprocess._constraint_content_digest` hashes resolved state
+  (`frame_indices`, `global_joints_rots`, `global_joints_positions`,
+  `smooth_root_2d`, `root_y_pos`) using `numpy` shape/dtype strings.  Those FK
+  arrays differ by ~1e-7 ulp between torch CPU and the C++ port, so a C++ SHA-256
+  of resolved state can never match the Python digest and same-type overlap
+  tie-breaks could select different winners.
+- Vendored: `constraints.py` attaches `_kimodo_canonical_digest_payload` in
+  `Root2DConstraintSet.from_dict`, `FullBodyConstraintSet.from_dict` and
+  `EndEffectorConstraintSet.from_dict`: normalized f32/int64 tensors for
+  `frame_indices` i64 `[K]`, raw `local_joints_rot` f32 `[K,J,3]`, raw
+  `root_positions` f32 `[K,3]`, effective `smooth_root_2d` f32 `[K,2]`
+  (post-quirk/broadcast/fallback), `root_y_pos` f32 `[K]`, and optional root2d
+  `global_root_heading` f32 `[K,2]`; `crop_move` slices the same payload.
+  `postprocess._constraint_content_digest` hashes those fields with the v2
+  protocol (`kimodo-constraint-content-v2\n`, name, joint-names marker, then
+  `field NUL dtype:comma_dims:le_bytes`) and falls back to the legacy resolved
+  hash for programmatically constructed objects without raw input.  The C++
+  implementation in `src/constraint/constraint_priority.cpp` computes the exact
+  same bytes; JSON-loaded constraints therefore share rank/name/joint_names/
+  digest ordering and winning targets even though FK outputs differ in the last
+  ulp.  `post_process_motion`/`extract_input_motion_from_constraints` itself is
+  unchanged (only the digest function changed); single/empty/non-conflicting
+  post-processing output is unchanged.
+- Reason: the user-requested unified conflict policy applies the Python total
+  order in C++ conditioning behind `--constraint-conflict-policy priority`; it
+  is only exact if both sides compute the same digest, and hashing raw inputs
+  avoids platform/torch-version-dependent FK rounding.
+- Tests: `python/tests/test_12_conflict_policy.py` (pinned digest vectors
+  cross-matched with the C++ unit test, crop payload preservation, JSON-order
+  winner selection for mixed/same-type/root2d/EE/feet conflicts and optional C++
+  CLI order/digest cross-check); `tests/constraint/constraint_conflict_test.cpp`
+  (same pinned vectors, full pair/permutation matrix); parity
+  `verify_pipeline.py::section_conflict_policy` enumerates permutations and
+  compares root/positions/rotations against Python target extraction;
+  `verify_cpp_pipeline.py` checks real-model `--condition-out` policy/warnings.
+
 ## 4. Corruption repairs in the fetched upstream snapshot
 
 The upstream reference snapshot (kept outside this repository) contains files that were replaced by a
@@ -333,13 +373,15 @@ used when the CDN rate-limited):
 - `python/kimodo/**`: 24 of the 35 vendored upstream Python files are byte-identical
   to upstream commit `e1c219c` (32 at initial vendoring; later adaptations are
   `skeleton/base.py` for the M-21 strict asset helper + §3.11 safe loading,
-  `postprocess.py` §3.10, and the §3.11 deserialization/asset-integrity changes).
+  `postprocess.py` §3.10/§3.12, `constraints.py` §3.12, and the §3.11
+  deserialization/asset-integrity changes).
   The package has 37 Python files total (35 from the upstream subset + the new
   `optional_deps.py` and `safe_io.py`).  Intentional differences: `assets.py`
   (§3.2/§3.11), `stats.py` (§3.3, including the L-090 `torch._dynamo` fallback,
   and §3.11), `__init__.py` rewritten (§3.1), `skeleton/base.py` (M-21/§3.11),
   `skeleton/definitions.py` (§3.11), `exports/{motion_io,motion_formats,
-  motion_convert_lib,mujoco,smplx}.py` (§3.11), `postprocess.py` (§3.10),
+  motion_convert_lib,mujoco,smplx}.py` (§3.11), `postprocess.py` (§3.10/§3.12),
+  `constraints.py` (§3.12),
   `optional_deps.py` new (§3.4), `safe_io.py` new (§3.11).
 - `python/MotionCorrection/**`: 36 tracked files = 34 upstream files (32 source files +
   `CMakeLists.txt` + `README.md`) + 2 added (`AARCH64.md`, `sse2neon.h`).  Of the 34
@@ -392,13 +434,15 @@ then the build failed with `c++: error: unrecognized command-line option '-msse4
 python -m pytest python/tests -q      # or: python python/tests/run_all.py
 ```
 
-Final result on the verified host (2026-12-20, torch 2.2.0 CPU, aarch64, Python
-3.12 with dependencies): **279 passed, 5 skipped** (123.61 s), including the ten
-multi-constraint merge regressions in `test_11_postprocess_constraints.py` and
-the 16 security regressions in `test_12_security.py` (§3.11).  The
-skips are: the extension-installed degradation branch (`test_09_postprocess.py`),
-three real-binary tests needing `KIMODO_PLUS_CPP` and the real-weights
-text-embedding E2E (`test_10_real_binary.py`).  Full command list + per-area results are in
+Final result on the verified host (2026-12-23, torch 2.2.0 CPU, aarch64, Python
+3.12 with dependencies): **285 passed, 6 skipped** (156.74 s), including the ten
+multi-constraint merge regressions in `test_11_postprocess_constraints.py`, the
+16 security regressions in `test_12_security.py` (§3.11), and six canonical
+payload digest/order regressions in `test_12_conflict_policy.py` plus its
+opt-in C++ CLI cross-check (§3.12).  The skips are: the extension-installed
+degradation branch (`test_09_postprocess.py`), three real-binary tests needing
+`KIMODO_PLUS_CPP`, the real-weights text-embedding E2E (`test_10_real_binary.py`)
+and the opt-in `KMD_CONSTRAINT_DUMP` cross-check in `test_12_conflict_policy.py`.  Full command list + per-area results are in
 `repo/python/SMOKE_TEST.md`. The suite covers: all 34 imports; asset integrity
 (every skeleton/demo data file loadable); geometry/misc/sanitize/meta/tools/Stats; all four
 skeletons + FK + SOMA 30↔77 expansion + BVH parser; **all 7 constraint types through
@@ -440,7 +484,8 @@ These are upstream semantics (not vendoring changes), confirmed by the smoke sui
 9. Upstream `extract_input_motion_from_constraints` overwrites the complete joint pose per
    end-effector constraint, so multi-constraint files in upstream condition order can lose
    an earlier limb target; this repository intentionally diverges with the scoped,
-   order-independent merge documented in §3.10.
+   order-independent merge documented in §3.10 and the canonical v2 payload digest
+   shared with C++ conditioning (§3.12).
 
 ## 7. How to re-verify this vendoring
 

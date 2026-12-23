@@ -1,6 +1,8 @@
 #pragma once
 
 #include <kimodo/cfg_type.h>
+#include <kimodo/constraint_policy.h>
+#include <kimodo/constraint_warning.hpp>
 #include <kimodo/kimodo_capi.h>
 
 #include <array>
@@ -77,6 +79,12 @@ struct motion_features {
     float fps = 30.f;
     std::vector<unsigned> frames;  // [num_samples] valid frames per sample
     std::vector<float> data;       // [num_samples, max_frames, motion_dim] row-major
+    // Structured overlap/ambiguity diagnostics from the constraint condition
+    // used for generation (empty when no constraints or no warnings).  Also
+    // exposed through the C API on kimodo_motion_features.
+    std::vector<constraint_warning> constraint_warnings;
+    constraint_conflict_policy conflict_policy =
+        constraint_conflict_policy::upstream_last_wins;
 };
 
 // Externally built conditioning buffers in NORMALIZED feature space (the
@@ -94,6 +102,11 @@ struct motion_condition {
     std::vector<float> observed;       // [num_samples, max_frames, motion_dim]; empty => none
     std::vector<float> mask;           // [num_samples, max_frames, motion_dim] 0/1
     std::vector<float> first_heading;  // [num_samples] radians; empty => options value
+    // Structured warnings produced while building this condition from
+    // constraints JSON (empty for externally supplied observed/mask).
+    std::vector<constraint_warning> warnings;
+    constraint_conflict_policy conflict_policy =
+        constraint_conflict_policy::upstream_last_wins;
 };
 
 // Generation parameters for the batched feature API.  Frame-count resolution
@@ -114,6 +127,10 @@ struct feature_options {
     // max_frames, motion_dim]; empty draws mt19937_64 normal noise from seed
     // exactly like the legacy single-sample API.
     std::vector<float> initial_noise;
+    // Conflict resolution policy used when building conditions from
+    // constraints_json (feature API / C API / multi-prompt sequence path).
+    constraint_conflict_policy conflict_policy =
+        constraint_conflict_policy::upstream_last_wins;
 };
 
 namespace detail {
@@ -150,6 +167,10 @@ struct motion_features_meta {
     std::vector<std::string> prompts;
     std::vector<unsigned> segment_frames;
     unsigned num_transition_frames = 0;
+    // Empty unless constraints were used (or the caller set it explicitly);
+    // emitted in meta.json only when non-empty so baseline metadata stays
+    // byte-identical for constraint-free runs.
+    std::string conflict_policy;
 };
 
 // Deterministic JSON writers for the CLI and the C API: the stats object of
@@ -200,7 +221,9 @@ public:
     // create_conditions_from_constraints_batched with a flat constraint list.
     std::expected<motion_condition, std::string> build_constraint_condition(
         std::string_view constraints_json, unsigned frames,
-        unsigned num_samples = 1) const;
+        unsigned num_samples = 1,
+        constraint_conflict_policy conflict_policy =
+            constraint_conflict_policy::upstream_last_wins) const;
 
 
 
@@ -209,11 +232,15 @@ public:
         const std::array<float, embedding_width> &embedding, unsigned frames,
         unsigned steps, std::uint64_t seed, float text_cfg, float constraint_cfg,
         cfg_type cfg, std::string_view constraints_json,
-        float first_heading_angle) const;
+        float first_heading_angle,
+        constraint_conflict_policy conflict_policy =
+            constraint_conflict_policy::upstream_last_wins) const;
     std::expected<motion_features, std::string> generate_text_with_constraints(
         std::string_view utf8_prompt, unsigned frames, unsigned steps,
         std::uint64_t seed, float text_cfg, float constraint_cfg, cfg_type cfg,
-        std::string_view constraints_json, float first_heading_angle) const;
+        std::string_view constraints_json, float first_heading_angle,
+        constraint_conflict_policy conflict_policy =
+            constraint_conflict_policy::upstream_last_wins) const;
 
     // ---- multi-prompt (segment) feature generation (T8b) ----
     // Upstream Kimodo._multiprompt for one batch of independent samples.  One

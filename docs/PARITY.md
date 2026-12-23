@@ -126,8 +126,11 @@ The exact upstream revision pin is `nv-tlabs/kimodo` commit
 [PARITY_VENDOR_LOG.md](PARITY_VENDOR_LOG.md) §1; the per-file SHA-256 bytes of
 the vendored state are recorded in PARITY_VENDOR_LOG.md §5 and
 `python/VENDOR_MANIFEST.sha256`. The minimum pinned reference for the constraint
-semantics is `kimodo/constraints.py` SHA-256
-`f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d`.
+semantics is the upstream `kimodo/constraints.py` SHA-256
+`f438dd7114b04e000472eb319dc3ebb1c5b32a21515c43f7da6fc6325345100d`
+(pinned as `tests/parity/fixtures/upstream/kimodo/constraints.py`; the vendored
+copy differs only by the documented canonical v2 payload digest adaptation in
+PARITY_VENDOR_LOG §3.12).
 
 ## 5. Summary of every vendored change (merged from PARITY_VENDOR_LOG.md)
 
@@ -135,8 +138,9 @@ semantics is `kimodo/constraints.py` SHA-256
 
 | Group / file | Upstream state | Change | Reason | Evidence |
 |---|---|---|---|---|
-| Core: `constraints.py`, `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | byte-identical upstream | COPY | — | SHA-256 vs upstream; python/tests/test_02–06 |
-| `postprocess.py` | upstream output-table merge | FIX | scoped, order-independent multi-constraint target merge: end-effector writes only its limb ancestor chain; deterministic priority `fullbody` > `root2d` > end-effector; root x/z from `root2d` and root y preserved from end-effector; single/empty runs bit-identical (PARITY_VENDOR_LOG §3.10) | python/tests/test_11_postprocess_constraints.py; test_09_postprocess.py; parity §4 pipeline |
+| Core: `geometry.py`, `tools.py`, `sanitize.py`, `meta.py` | byte-identical upstream | COPY | — | SHA-256 vs upstream; python/tests/test_02–06 |
+| `constraints.py` | upstream constraint loader | FIX | attaches/preserves the canonical v2 input payload used for deterministic conflict ordering shared with C++ conditioning (PARITY_VENDOR_LOG §3.12); numeric parsing/FK unchanged | python/tests/test_12_conflict_policy.py; test_06_constraints.py; constraint_conflict_test |
+| `postprocess.py` | upstream output-table merge | FIX | scoped, order-independent multi-constraint target merge: end-effector writes only its limb ancestor chain; deterministic priority `fullbody` > `root2d` > end-effector; root x/z from `root2d` and root y preserved from end-effector; canonical v2 payload digest for JSON-loaded constraints (shared byte-for-byte with C++) and legacy fallback for programmatic objects; single/empty runs bit-identical (PARITY_VENDOR_LOG §3.10/§3.12) | python/tests/test_11_postprocess_constraints.py; test_12_conflict_policy.py; test_09_postprocess.py; parity §4 pipeline conflict section |
 | `skeleton/`: `base.py`, `definitions.py`, `kinematics.py`, `transforms.py`, `registry.py`, `bvh.py`, `__init__.py` | `base.py` and `definitions.py` adapted, others byte-identical upstream | PATH + SECURITY | strict asset helper in `base.py` (M-21); SHA-256 verification + `torch.load(weights_only=True)`/safe `.npy` loading (§3.11) | SHA-256; test_05_skeleton.py; test_02_assets.py; test_12_security.py; PARITY_VENDOR_LOG §3.11 |
 | `motion_rep/`: `conditioning.py`, `feature_utils.py`, `feet.py`, `smooth_root.py`, `__init__.py`, `reps/**` | byte-identical upstream | COPY | — | SHA-256; test_06/07 |
 | `motion_rep/stats.py` | byte-identical + small shims | SHIM + SECURITY | torch<2.3 fallback for `torch.compiler.is_compiling()` using `torch._dynamo.is_compiling()` on torch 2.2 (host torch 2.2; L-090); safe `mean.npy`/`std.npy` loading via `load_npy_array` (§3.11) | test_04_misc.py Stats normalize/unnormalize + compile guard; test_12_security.py; PARITY_VENDOR_LOG §3.3/§3.11 |
@@ -186,6 +190,7 @@ SHA-256 audit trail, repair evidence and build logs are in
 | 8 | numpy<2 pin for torch 2.2 | declared in pyproject; documented in README/BUILD; verified in test env |
 | 9 | aarch64 MotionCorrection (sse2neon + flags) | implemented; builds, imports, upstream run_test.py passes; x86 path unchanged |
 | 10 | FIX `kimodo/postprocess.py` multi-constraint target merge | implemented; single/empty/non-conflicting output bit-identical, overlapping end-effector pairs keep both limbs, list order independent; evidence `test_11_postprocess_constraints.py`, PARITY_VENDOR_LOG §3.10 |
+| 12 | FIX `constraints.py`/`postprocess.py` canonical v2 payload digest shared with C++ | implemented for JSON-loaded constraints (from_dict/crop_move preserve raw input payload); legacy fallback for programmatic objects; evidence `test_12_conflict_policy.py`, `constraint_conflict_test`, parity conflict section, PARITY_VENDOR_LOG §3.12 |
 | 11 | SECURITY P1-6: safe NPZ/NPY/`torch.load` deserialization + skeleton asset SHA-256 verification | implemented; default pickle-free (`allow_pickle=False`, `weights_only=True`) and pinned vendored assets; explicit `KIMODO_ALLOW_UNSAFE_PICKLE` / `KIMODO_ALLOW_UNVERIFIED_ASSETS` escape hatches default off; valid assets and numeric NPZ outputs unchanged; evidence `test_12_security.py`, PARITY_VENDOR_LOG §3.11 |
 
 ## 7. Vendoring procedure (repeatable)

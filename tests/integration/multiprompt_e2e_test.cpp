@@ -57,6 +57,20 @@ const char *kSmallConstraintsJson =
     "[{\"type\": \"root2d\", \"frame_indices\": [0, 10, 19], "
     "\"smooth_root_2d\": [[0.0, 0.0], [0.5, 0.2], [1.0, -0.4]]}]";
 
+// Conflicting fullbody vs root2d targets on frame 0 (30 joints): upstream
+// last-JSON-entry selects root2d, deterministic priority selects fullbody.
+std::string conflict_constraints_json() {
+    std::string local = "[[";
+    for (unsigned joint = 0; joint < kSomaJoints; ++joint) {
+        if (joint != 0) local += ",";
+        local += "[0.0,0.0,0.0]";
+    }
+    local += "]]";
+    return "[{\"type\":\"fullbody\",\"frame_indices\":[0],\"local_joints_rot\":" + local +
+           ",\"root_positions\":[[0.1,0.9,0.2]],\"smooth_root_2d\":[[0.1,0.2]]},"
+           "{\"type\":\"root2d\",\"frame_indices\":[0],\"smooth_root_2d\":[[0.6,0.7]]}]";
+}
+
 std::string quote(const std::filesystem::path &path) { return "\"" + path.string() + "\""; }
 
 std::vector<unsigned char> read_bytes(const std::filesystem::path &path) {
@@ -236,6 +250,10 @@ void test_api_validation() {
         bad = options;
         bad.first_heading_angle = std::numeric_limits<float>::quiet_NaN();
         assert(!model.generate_embedding_features_sequence(one, frames, 5, bad));
+        bad = options;
+        bad.conflict_policy = static_cast<kimodo::constraint_conflict_policy>(7);
+        auto bad_policy = model.generate_embedding_features_sequence(one, frames, 5, bad);
+        assert(!bad_policy && bad_policy.error().find("conflict policy") != std::string::npos);
     }
     // The full-sequence constraint document is parsed before any sampling; a
     // malformed document is a loud error, not an unconstrained fallback.
@@ -356,6 +374,41 @@ int real_e2e(const std::filesystem::path &cli, const std::filesystem::path &soma
     std::printf("constrained run: %zu features, seam max root step %.4f m\n",
                 constrained_features.size(), static_cast<double>(seam_step));
     assert(seam_step < 0.5f);
+
+    // ---- Run A2: conflict policy propagation through multi-prompt cropping --
+    {
+        const auto conflict_path = temporary / "conflict_constraints.json";
+        write_text(conflict_path, conflict_constraints_json());
+        const auto priority_dir = temporary / "conflict_priority";
+        const auto upstream_dir = temporary / "conflict_upstream";
+        const std::string tiny_base = quote(cli) + " " + quote(soma) + " - --embedding " +
+                                      quote(embedding_path) + " --steps 1 --seed 11"
+                                      " --multi-prompt --num-frames 4,4 --num-transition-frames 1"
+                                      " --constraints " + quote(conflict_path);
+        const auto priority_stderr = temporary / "conflict_priority.err";
+        const auto upstream_stderr = temporary / "conflict_upstream.err";
+        assert(run_command(tiny_base + " --constraint-conflict-policy priority --features-out " +
+                           quote(priority_dir) + " 2> " + quote(priority_stderr)) == 0);
+        assert(run_command(tiny_base + " --constraint-conflict-policy upstream --features-out " +
+                           quote(upstream_dir) + " 2> " + quote(upstream_stderr)) == 0);
+        const auto priority_features = read_f32(priority_dir / "features.f32");
+        const auto upstream_features = read_f32(upstream_dir / "features.f32");
+        assert(priority_features.size() == 8u * kSomaMotionDim);
+        assert(upstream_features.size() == 8u * kSomaMotionDim);
+        assert(all_finite(priority_features) && all_finite(upstream_features));
+        assert(priority_features != upstream_features);
+        const auto priority_meta = parse_meta(priority_dir);
+        const auto upstream_meta = parse_meta(upstream_dir);
+        assert(priority_meta["constraint_conflict_policy"].get<std::string>() ==
+               "deterministic_priority");
+        assert(upstream_meta["constraint_conflict_policy"].get<std::string>() ==
+               "upstream_last_wins");
+        const std::string priority_errors = read_text(priority_stderr);
+        const std::string upstream_errors = read_text(upstream_stderr);
+        assert(priority_errors.find("overlapping constraint targets") == std::string::npos);
+        assert(upstream_errors.find("overlapping constraint targets") != std::string::npos &&
+               upstream_errors.find("--constraint-conflict-policy priority") != std::string::npos);
+    }
 
     // ---- Run B: same seed/prompts without constraints ----------------------
     // The root2d conditioning must measurably change the motion and pull the

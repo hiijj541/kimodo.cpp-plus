@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import itertools
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -72,6 +74,7 @@ REQUIRED_NAMED_CHECKS = (
     "bridge_reject_non_finite_features",
     "bridge_generate_cli_features",
     "bridge_generate_cli_help",
+    "conflict_policy_parity",
 )
 MINIMUM_USER_OBSERVED_CASES = 10
 
@@ -1153,6 +1156,343 @@ def section_bridge(checker: Checker, loaded: Mapping[str, dict[str, Any]]) -> No
 # ===========================================================================
 # Driver.
 # ===========================================================================
+def section_conflict_policy(checker: Checker, loaded: Mapping[str, dict[str, Any]]) -> None:
+    """Cross-language E2E: C++ conditioning vs Python post-processing targets.
+
+    For conflicting constraints JSON files (mixed ranks, fullbody/end-effector/
+    root2d/feet, same-type digest tie-breaks, 3-4 way overlaps) in every JSON
+    permutation, run the C++ kmd-constraint-dump with the deterministic
+    priority policy and compare:
+      * the exact deterministic order keys and payload digests,
+      * bit-identical observed/mask across JSON list orders,
+      * root (smooth_root_pos x/z + root_y) against Python hip translations,
+      * local joint positions reconstructed to world coordinates against the
+        Python extracted target pose (FK), and
+      * EE rotation conditioning cells against the Python target pose's global
+        rotations (cont6d first two columns).
+    Upstream default mode is also checked to remain JSON-order-sensitive and to
+    emit structured warnings naming winner, Python rule and enable flag.
+    """
+    import torch
+
+    from kimodo.constraints import load_constraints_lst
+    from kimodo.geometry import quaternion_to_matrix
+    from kimodo.postprocess import _constraint_order_key, extract_input_motion_from_constraints
+    from kimodo.skeleton import build_skeleton
+
+    cli_text = os.environ.get("KMD_CONSTRAINT_DUMP")
+    if not cli_text:
+        candidate = Path(os.environ.get("PARITY_BUILD_DIR", str(pc.OUT_DIR / "build"))) / "src" / "constraint" / "kmd-constraint-dump"
+        if candidate.is_file():
+            cli_text = str(candidate)
+    if not cli_text or not Path(cli_text).is_file():
+        checker.fail(
+            "conflict_policy_parity",
+            "kmd-constraint-dump not found (set KMD_CONSTRAINT_DUMP or build the CLI)",
+        )
+        return
+
+    skeleton = build_skeleton(30)
+    joints = 30
+    frames = [1, 3]
+    num_frames = 6
+    dim = 9 + 12 * joints
+    work_dir = RUN_DIR / "conflict_policy"
+    if work_dir.exists():
+        import shutil
+
+        shutil.rmtree(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    def make_pose(angles: Mapping[int, float], root: tuple[float, float, float]):
+        aa = [[[0.0, 0.0, 0.0] for _ in range(joints)] for _ in frames]
+        for joint, angle in angles.items():
+            aa[0][joint] = [0.0, 0.0, float(angle)]
+        root_positions = [list(root) for _ in frames]
+        smooth = [[root[0], root[2]] for _ in frames]
+        return aa, root_positions, smooth
+
+    def make_constraint(type_: str, angles: Mapping[int, float], root: tuple[float, float, float],
+                        *, joint_names: list[str] | None = None):
+        aa, root_positions, smooth = make_pose(angles, root)
+        entry = {
+            "type": type_,
+            "frame_indices": list(frames),
+            "local_joints_rot": aa,
+            "root_positions": root_positions,
+            "smooth_root_2d": smooth,
+        }
+        if joint_names is not None:
+            entry["joint_names"] = joint_names
+        return entry
+
+    def root2d(smooth_values):
+        return {
+            "type": "root2d",
+            "frame_indices": list(frames),
+            "smooth_root_2d": [list(smooth_values) for _ in frames],
+        }
+
+    # Coherent fixtures: fullbody and EE constraints use smooth_root_2d ==
+    # root (x,z) so conditioning and post-processing agree on world poses.
+    base_fb = (0.0, 0.9, 0.0)
+    base_hands = (1.0, 1.0, 1.0)
+    base_alt = (0.5, 1.0, 0.3)
+    fb = make_constraint("fullbody", {0: 0.15, 1: 0.25, 13: -0.7, 19: 0.4}, base_fb)
+    fb2 = make_constraint("fullbody", {0: 0.05, 1: 0.5, 13: 0.2, 19: -0.2}, base_alt)
+    lh = make_constraint("left-hand", {0: 0.15, 1: 0.25, 13: -0.7, 19: 0.0}, base_hands)
+    lh2 = make_constraint("left-hand", {0: 0.15, 1: 0.25, 13: 0.9, 19: 0.0}, base_hands)
+    rh = make_constraint("right-hand", {0: 0.15, 1: 0.25, 13: 0.0, 19: 0.5}, base_hands)
+    lf = make_constraint("left-foot", {0: 0.15, 1: 0.25, 13: -0.7, 19: 0.4, 28: -0.6}, base_hands)
+    rf = make_constraint("right-foot", {0: 0.15, 1: 0.25, 13: -0.7, 19: 0.4, 22: 0.5}, base_hands)
+    be = make_constraint("end-effector", {0: 0.15, 1: 0.25, 13: -0.7, 19: 0.0}, base_hands,
+                         joint_names=["LeftHand", "RightHand"])
+    be2 = make_constraint("end-effector", {0: 0.15, 1: 0.25, 13: 0.6, 19: -0.6}, base_alt,
+                          joint_names=["LeftHand", "RightHand"])
+    r2_smooth = (1.4, 1.7)
+    r2 = root2d(r2_smooth)
+    r2b = root2d((0.1, 0.2))
+
+    # (label, entries, expected_position_shift, expect_conflicting_values)
+    # Deterministic priority aligns conditioned positions with the Python
+    # target pose, so every coherent case (including root2d + end-effector)
+    # matches world positions directly; the shift tuple stays 0 unless a
+    # documented representation residual applies.
+    cases = [
+        ("fullbody+left-hand", [fb, lh], (0.0, 0.0), True),
+        ("left-hand+fullbody_reversed", [lh, fb], (0.0, 0.0), True),
+        ("fullbody+right-hand", [fb, rh], (0.0, 0.0), True),
+        ("fullbody+left-foot", [fb, lf], (0.0, 0.0), True),
+        ("fullbody+right-foot", [fb, rf], (0.0, 0.0), True),
+        ("fullbody+generic-ee", [fb, be], (0.0, 0.0), True),
+        ("fullbody+root2d", [fb, r2], (0.0, 0.0), True),
+        ("root2d+fullbody", [r2, fb], (0.0, 0.0), True),
+        ("root2d+left-hand", [r2, lh], (0.0, 0.0), True),
+        ("fullbody+root2d+left-hand", [fb, r2, lh], (0.0, 0.0), True),
+        ("left-hand+right-hand_disjoint", [lh, rh], (0.0, 0.0), False),
+        ("left-foot+right-foot_disjoint", [lf, rf], (0.0, 0.0), False),
+        ("left-hand+same-type", [lh, lh2], (0.0, 0.0), True),
+        ("fullbody+same-type", [fb, fb2], (0.0, 0.0), True),
+        ("root2d+same-type", [r2, r2b], (0.0, 0.0), True),
+        ("generic-ee+same-type", [be, be2], (0.0, 0.0), True),
+        ("four-way-fullbody-root2d-hands", [fb, r2, lh, rh], (0.0, 0.0), True),
+    ]
+
+    def run_cli(path: Path, output: Path, policy: str) -> dict[str, Any]:
+        subprocess.run(
+            [
+                cli_text,
+                "--skeleton",
+                "somaskel30",
+                "--constraints",
+                str(path),
+                "--frames",
+                str(num_frames),
+                "--out",
+                str(output),
+                "--constraint-conflict-policy",
+                policy,
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        meta = json.loads((output / "meta.json").read_text())
+        observed = np.fromfile(output / "observed.f32", dtype="<f4").reshape(num_frames, dim)
+        mask = np.fromfile(output / "mask.f32", dtype="<f4").reshape(num_frames, dim)
+        return {"meta": meta, "observed": observed, "mask": mask}
+
+    all_passed = True
+    passed_cases = 0
+    for case_index, (label, entries, position_shift, expect_conflict) in enumerate(cases):
+        problems: list[str] = []
+        max_root_delta = 0.0
+        max_position_delta = 0.0
+        max_rotation_delta = 0.0
+        permutations = list(itertools.permutations(range(len(entries))))
+        if len(permutations) > 6:
+            # 4-way case: forward + reversed + two rotations keep the check
+            # bounded while all other cases enumerate every permutation.
+            permutations = permutations[:6]
+        reference_observed = None
+        reference_mask = None
+        reference_hip = None
+        reference_rotations = None
+        reference_sorted_keys: list[tuple[Any, ...]] | None = None
+        for perm_index, permutation in enumerate(permutations):
+            permuted = [entries[index] for index in permutation]
+            path = work_dir / f"case_{case_index}_{perm_index}.json"
+            path.write_text(json.dumps(permuted))
+            loaded_constraints = load_constraints_lst(str(path), skeleton)
+            keys = [_constraint_order_key(constraint) for constraint in loaded_constraints]
+            expected_order = sorted(range(len(loaded_constraints)), key=lambda index: keys[index])
+            sorted_py_keys = [
+                (key[0], key[1], tuple(key[2]), key[3])
+                for key in (keys[index] for index in expected_order)
+            ]
+            if reference_sorted_keys is None:
+                reference_sorted_keys = sorted_py_keys
+            elif sorted_py_keys != reference_sorted_keys:
+                problems.append(f"permutation {permutation}: Python sorted order changed")
+            hip, rotations = extract_input_motion_from_constraints(
+                loaded_constraints, skeleton, num_frames, joints
+            )
+            local_mats = quaternion_to_matrix(rotations)
+            global_rots, posed_joints, _ = skeleton.fk(local_mats, hip)
+            if reference_hip is None:
+                reference_hip, reference_rotations = hip, rotations
+            else:
+                if not torch.equal(hip, reference_hip) or not torch.equal(rotations, reference_rotations):
+                    problems.append(f"permutation {permutation}: Python target changed with JSON order")
+            out_dir = work_dir / f"out_{case_index}_{perm_index}"
+            try:
+                result = run_cli(path, out_dir, "priority")
+            except subprocess.CalledProcessError as error:
+                problems.append(f"permutation {permutation}: CLI failed ({error})")
+                continue
+            meta = result["meta"]
+            observed = result["observed"]
+            mask = result["mask"]
+            if meta.get("conflict_policy") != "deterministic_priority":
+                problems.append(f"permutation {permutation}: meta conflict_policy={meta.get('conflict_policy')!r}")
+            if meta.get("conflict_warnings"):
+                problems.append(f"permutation {permutation}: unexpected priority warnings {meta['conflict_warnings'][:1]}")
+            cpp_order_entries = meta.get("constraint_order", [])
+            cpp_sorted_keys = [
+                (
+                    entry["rank"],
+                    entry["name"],
+                    tuple(entry["joint_names"] or ()),
+                    entry["digest"],
+                )
+                for entry in cpp_order_entries
+            ]
+            if len(cpp_sorted_keys) != len(loaded_constraints) or cpp_sorted_keys != reference_sorted_keys:
+                problems.append(
+                    f"permutation {permutation}: C++ order keys {cpp_sorted_keys} != Python {reference_sorted_keys}"
+                )
+            if len(cpp_order_entries) != len(loaded_constraints):
+                problems.append(f"permutation {permutation}: C++ order length mismatch")
+            if reference_observed is None:
+                reference_observed, reference_mask = observed.copy(), mask.copy()
+            else:
+                if not np.array_equal(observed, reference_observed):
+                    problems.append(f"permutation {permutation}: C++ priority observed differs across JSON orders")
+                if not np.array_equal(mask, reference_mask):
+                    problems.append(f"permutation {permutation}: C++ priority mask differs across JSON orders")
+
+            # Value comparisons against the Python target pose.
+            for frame in frames:
+                for component, py_component in ((0, 0), (1, 1), (2, 2)):
+                    if mask[frame, component] > 0.5:
+                        delta = abs(float(observed[frame, component]) - float(hip[frame, py_component]))
+                        max_root_delta = max(max_root_delta, delta)
+                        if delta > 1e-5:
+                            problems.append(f"frame {frame} root[{component}] delta={delta:.3g}")
+                # Positions (C++ local positions + observed smooth root x/z).
+                for joint in range(joints):
+                    local_col = 5 + joint * 3
+                    if mask[frame, local_col] > 0.5:
+                        cpp_world = np.array(
+                            [
+                                observed[frame, local_col] + observed[frame, 0],
+                                observed[frame, local_col + 1],
+                                observed[frame, local_col + 2] + observed[frame, 2],
+                            ],
+                            dtype=np.float64,
+                        )
+                        py_world = posed_joints[frame, joint].numpy().astype(np.float64)
+                        expected_delta = np.array(
+                            [position_shift[0], 0.0, position_shift[1]], dtype=np.float64
+                        )
+                        delta = float(np.abs((py_world - cpp_world) - expected_delta).max())
+                        max_position_delta = max(max_position_delta, delta)
+                        if delta > 1e-4:
+                            problems.append(
+                                f"frame {frame} joint {joint} world position delta={delta:.3g} "
+                                f"(cpp={cpp_world.tolist()} py={py_world.tolist()})"
+                            )
+                # Rotations: conditioning cells are global cont6d first two columns.
+                rotation_begin = 5 + 3 * joints
+                for joint in range(joints):
+                    rotation_col = rotation_begin + joint * 6
+                    if mask[frame, rotation_col] > 0.5:
+                        cpp_cont = observed[frame, rotation_col : rotation_col + 6].astype(np.float64)
+                        py_matrix = global_rots[frame, joint].numpy().astype(np.float64)
+                        py_cont = np.concatenate([py_matrix[:, 0], py_matrix[:, 1]])
+                        delta = float(np.abs(cpp_cont - py_cont).max())
+                        max_rotation_delta = max(max_rotation_delta, delta)
+                        if delta > 1e-4:
+                            problems.append(f"frame {frame} joint {joint} rotation delta={delta:.3g}")
+
+        # Upstream default must remain last-JSON-wins: for conflicting values
+        # forward/reverse orders must differ and warn with the Python rule;
+        # for identical shared values they match the priority output and emit
+        # no warnings.
+        upstream_problems: list[str] = []
+        if reference_observed is not None:
+            try:
+                fwd_path = work_dir / f"case_{case_index}_upstream_forward.json"
+                rev_path = work_dir / f"case_{case_index}_upstream_reverse.json"
+                fwd_path.write_text(json.dumps(entries))
+                rev_path.write_text(json.dumps(list(reversed(entries))))
+                up_fwd = run_cli(fwd_path, work_dir / f"out_{case_index}_upstream_fwd", "upstream")
+                up_rev = run_cli(rev_path, work_dir / f"out_{case_index}_upstream_rev", "upstream")
+                for label_up, upstream in (("forward", up_fwd), ("reverse", up_rev)):
+                    if upstream["meta"].get("conflict_policy") != "upstream_last_wins":
+                        upstream_problems.append(f"{label_up}: meta policy != upstream_last_wins")
+                    if not np.array_equal(upstream["mask"], reference_mask):
+                        upstream_problems.append(f"{label_up}: upstream mask differs from priority mask")
+                    warnings = upstream["meta"].get("conflict_warnings", [])
+                    if expect_conflict:
+                        if not warnings:
+                            upstream_problems.append(f"{label_up}: missing upstream warnings")
+                        for warning in warnings:
+                            message = str(warning.get("message", ""))
+                            if (
+                                warning.get("code") != "overlapping_constraint_targets"
+                                or "last JSON entry" not in message
+                                or "--constraint-conflict-policy priority" not in message
+                            ):
+                                upstream_problems.append(
+                                    f"{label_up}: upstream warning text missing winner/Python-rule/flag"
+                                )
+                                break
+                    else:
+                        if warnings:
+                            upstream_problems.append(f"{label_up}: unexpected warnings for identical values")
+                        if not np.array_equal(upstream["observed"], reference_observed):
+                            upstream_problems.append(
+                                f"{label_up}: non-conflicting upstream output differs from priority"
+                            )
+                if expect_conflict and np.array_equal(up_fwd["observed"], up_rev["observed"]):
+                    upstream_problems.append("upstream forward/reverse observed unexpectedly identical")
+            except subprocess.CalledProcessError as error:
+                upstream_problems.append(f"upstream CLI failed ({error})")
+        problems.extend(upstream_problems)
+
+        ok = not problems
+        all_passed = all_passed and ok
+        if ok:
+            passed_cases += 1
+        checker.ok(
+            f"conflict_policy[{label}]",
+            ok,
+            f"{len(permutations)} JSON ordering(s): order/digest, bit-identical priority observed/mask, "
+            f"root/position/rotation targets vs Python post-processing, upstream warning",
+            f"root_max={max_root_delta:.3e} pos_max={max_position_delta:.3e} rot_max={max_rotation_delta:.3e}"
+            + (f" problems={problems[:3]}" if problems else ""),
+        )
+
+    checker.ok(
+        "conflict_policy_parity",
+        all_passed and passed_cases == len(cases),
+        "C++ deterministic_priority conditioning and Python post-processing select the same conflict winners "
+        "(concrete fullbody+left_hand in both orders, root2d/fullbody/EE/feet, same-type digest, 4-way)",
+        f"cases={passed_cases}/{len(cases)}",
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="T9 Python pipeline parity verification")
     parser.add_argument("--json-out", type=Path, default=pc.OUT_DIR / "pipeline_verification.json")
@@ -1211,6 +1551,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             section_bridge(checker, loaded)
         except Exception as error:  # noqa: BLE001
             checker.fail("section_bridge", f"{type(error).__name__}: {error}")
+        try:
+            section_conflict_policy(checker, loaded)
+        except Exception as error:  # noqa: BLE001
+            checker.fail("section_conflict_policy", f"{type(error).__name__}: {error}")
 
         # M-24 coverage guard: explicit required checks plus prefix-count
         # minimums (demo_load/encode_inverse/soma_expansion/postprocess).

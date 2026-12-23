@@ -5,6 +5,7 @@
 from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 import hashlib
+import sys
 
 import numpy as np
 import torch
@@ -53,8 +54,65 @@ def _tensor_content_bytes(value) -> bytes:
     return str((array.shape, array.dtype)).encode("ascii") + array.tobytes()
 
 
+def _canonical_tensor_bytes(tensor) -> bytes:
+    """Little-endian canonical bytes for a v2 digest payload field.
+
+    Mirrors src/constraint/constraint_priority.cpp byte-for-byte:
+    ``dtype_tag ":" comma_dims ":" raw_little_endian_bytes``.
+    """
+    if not isinstance(tensor, torch.Tensor):
+        tensor = torch.as_tensor(tensor)
+    if tensor.dtype == torch.int64:
+        tag = "i64"
+        array = tensor.detach().to(device="cpu", dtype=torch.int64).contiguous().numpy()
+    elif tensor.dtype == torch.float32:
+        tag = "f32"
+        array = tensor.detach().to(device="cpu", dtype=torch.float32).contiguous().numpy()
+    else:
+        raise TypeError(f"unsupported canonical constraint digest dtype {tensor.dtype}")
+    raw = array.tobytes()
+    if sys.byteorder != "little":
+        raw = array.byteswap().tobytes()
+    shape = ",".join(str(int(dim)) for dim in array.shape)
+    return f"{tag}:{shape}:".encode("ascii") + raw
+
+
+def _canonical_constraint_content_digest(constraint, payload) -> str:
+    """Hash the canonical JSON-derived input payload (digest v2)."""
+    hasher = hashlib.sha256()
+    hasher.update(b"kimodo-constraint-content-v2\n")
+    hasher.update(str(getattr(constraint, "name", "")).encode("utf-8"))
+    hasher.update(b"\0")
+    joint_names = getattr(constraint, "joint_names", None)
+    if joint_names is None:
+        hasher.update(b"joint-names:none\0")
+    else:
+        names = [str(name) for name in joint_names]
+        hasher.update(f"joint-names:{len(names)}".encode("ascii"))
+        hasher.update(b"\0")
+        for name in names:
+            hasher.update(name.encode("utf-8"))
+            hasher.update(b"\0")
+    for field_name, tensor in payload:
+        hasher.update(field_name.encode("ascii"))
+        hasher.update(b"\0")
+        hasher.update(_canonical_tensor_bytes(tensor))
+    return hasher.hexdigest()
+
+
 def _constraint_content_digest(constraint) -> str:
-    """Hash the constraint payload so equal ranks have a deterministic order."""
+    """Hash the constraint payload so equal ranks have a deterministic order.
+
+    JSON-loaded constraints (kimodo.constraints.load_constraints_lst ->
+    from_dict) carry a canonical input payload; its v2 digest is byte-identical
+    to the C++ constraint module, so both paths order same-type overlaps the
+    same way.  Programmatically built objects without that payload keep the
+    legacy resolved-state digest (their ordering is still deterministic and
+    independent of the input list order).
+    """
+    payload = getattr(constraint, "_kimodo_canonical_digest_payload", None)
+    if payload is not None:
+        return _canonical_constraint_content_digest(constraint, payload)
     hasher = hashlib.sha256()
     hasher.update(str(getattr(constraint, "name", "")).encode("utf-8"))
     joint_names = getattr(constraint, "joint_names", None)

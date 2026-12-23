@@ -161,8 +161,10 @@ encode -> inverse round-trip (local/global/root/posed), normalized round-trip
 with upstream split stats, `post_process_motion` on the demo constraints
 (finite, orthonormal, FK-consistent, constraint error before/after; the
 vendored `postprocess.py` carries the documented scoped, order-independent
-multi-constraint target merge fix in `docs/PARITY_VENDOR_LOG.md` §3.10, with
-dedicated Python regressions in `python/tests/test_11_postprocess_constraints.py`),
+multi-constraint target merge fix in `docs/PARITY_VENDOR_LOG.md` §3.10 and the
+canonical v2 payload digest shared with C++ in §3.12, with dedicated Python
+regressions in `python/tests/test_11_postprocess_constraints.py` and
+`python/tests/test_12_conflict_policy.py`),
 `output_to_SOMASkeleton77` (shapes, FK, 4->6 foot contacts), export
 round-trips (Kimodo NPZ, SOMA BVH, G1 MuJoCo CSV, AMASS NPZ, G1 real-robot
 projection, `convert_motion_files` hub), and the `kimodo_plus` bridge
@@ -170,7 +172,15 @@ contract: fake unnormalized `features.f32` + `meta.json` ->
 `process_sample` -> postprocess -> SOMA expansion -> `save_outputs` ->
 reload, feature-directory loading, negative meta validation, and the
 `kimodo-plus-generate --features` feature-replay CLI (runs without GGUF
-weights).
+weights).  The same section runs `section_conflict_policy`: for 17 conflicting
+constraints files (concrete `fullbody` + `left-hand` in both JSON orders,
+root2d/fullbody/EE/feet combinations, same-type digest tie-breaks, a 4-way
+overlap), every JSON permutation is evaluated with
+`kmd-constraint-dump --constraint-conflict-policy priority`; the check asserts
+identical C++ order keys/digests, bit-identical priority observed/mask across
+orders, root/position/rotation targets against Python
+`extract_input_motion_from_constraints` + FK, and that upstream default remains
+JSON-order-sensitive with warnings naming winner/Python rule/flag.
 
 ### 5. Phase-2 static parity (`verify_static_parity.py`, section 5)
 
@@ -204,7 +214,11 @@ CLI; the text encoder is not required (precomputed-embedding route +
   same stats and elementwise against the vendored upstream
   `create_conditions` and the numpy oracle; the condition meta.json contract,
   multi-sample conditions and the external `--observed`/`--mask` raw and
-  normalized input paths are validated too.
+  normalized input paths are validated too.  A conflicting
+  `fullbody`+`root2d` condition is run with both `--constraint-conflict-policy
+  priority` and `upstream`, checking meta policy/warnings, masked root targets
+  normalized with the real model statistics, and exact agreement with
+  `kmd-constraint-dump` in priority mode.
 * `features.f32` + `meta.json` (unnormalized) are fed through the vendored
   pipeline: `KimodoMotionRep.inverse(is_normalized=False)` ->
   `post_process_motion` -> skeleton-specific exports (Kimodo NPZ always; SOMA

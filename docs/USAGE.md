@@ -227,6 +227,12 @@ Options:
   --to-normalize 0|1    normalize observed with the stats (default 0 = raw features)
   --normalize           same as --to-normalize 1
   --fk-dump             also write per-constraint from_dict FK intermediates to DIR/fk/
+  --constraint-conflict-policy upstream|priority
+                        overlapping constraint target policy (default upstream = upstream
+                        last-JSON-entry wins; priority = Python post-processing order
+                        end-effector < root2d < fullbody + name/joint_names/payload
+                        SHA-256 digest, independent of JSON list order; env
+                        KIMODO_CONSTRAINT_CONFLICT_POLICY overrides the default)
   --batch FILE          shared-constraint batch lengths (one integer per line)
   -h, --help            print this help
 ```
@@ -255,7 +261,7 @@ Outputs:
 |---|---|
 | `observed.f32` | `[T * D]` row-major little-endian f32; raw feature space by default, normalized with `--normalize` |
 | `mask.f32` | `[T * D]` f32 `0.0`/`1.0`; bit-identical to upstream |
-| `meta.json` | `format` (`kimodo-constraint-condition-v1`), skeleton/joints/motion_dim/frames/batch, `normalized`, `mask_true`, stats, input/observed/mask sha256 |
+| `meta.json` | `format` (`kimodo-constraint-condition-v1`), skeleton/joints/motion_dim/frames/batch, `normalized`, `mask_true`, stats, input/observed/mask sha256, `conflict_policy`, `conflict_warnings` (structured list), and in `priority` mode `constraint_order` (index, rank, name, joint_names, payload digest) |
 | `fk/<i>/...` | with `--fk-dump`: `frame_indices.i32`, `global_joints_rots.f32` `[K*J*9]`, `global_joints_positions.f32` `[K*J*3]`, `smooth_root_2d.f32` `[K*2]`, `root_y_pos.f32` `[K]`, `global_root_heading.f32` `[K*2]`, `heading.f32` `[K]` |
 
 The canonical default statistics recipe (used when `--stats` is omitted) is
@@ -613,6 +619,10 @@ feature generation options:
   --cfg-weight W[,W]   --text-cfg W   --constraint-cfg W
   --first-heading-angle RAD
   --constraints FILE   constraints JSON (constraint-conditioned generation)
+  --constraint-conflict-policy upstream|priority
+                         overlapping constraint target policy (default upstream; env
+                         KIMODO_CONSTRAINT_CONFLICT_POLICY overrides the default; priority
+                         applies the same order as Python post-processing)
   --observed FILE --mask FILE [--observed-normalized|--observed-raw]
   --headings-file FILE   per-sample F32 first-heading angles
   --noise-file FILE      deterministic [num_samples,max_frames,motion_dim] F32 noise
@@ -706,6 +716,11 @@ Flag notes:
   the previous outputs untouched).
 - `--stats-out` writes the checkpoint's `global_root`/`local_root`/`body`
   mean/std JSON (the prefix expected by `kmd-constraint-dump --stats`).
+- `--constraint-conflict-policy upstream|priority` (and
+  `KIMODO_CONSTRAINT_CONFLICT_POLICY`) selects how overlapping constraints that
+  write different values to the same conditioning cell are resolved; see §9.3.
+  The flag is validated before model loading and is propagated through
+  `--condition-out`, feature generation and multi-prompt segment cropping.
 - `--progress[=auto|on|off]` / `--no-progress` control the real-time DDIM
   denoising display on **stderr** (default `auto`: on when stderr is a TTY, off
   for pipes/CI/server; `KIMODO_PROGRESS=auto|on|off` provides the same setting
@@ -925,3 +940,81 @@ resampled to 30 Hz (upstream behaviour). BVH paths need `bvhio`.
 
 For build/environment issues (GGML submodule, Vulkan, aarch64 MotionCorrection,
 numpy/torch pins) see [docs/BUILD.md](BUILD.md).
+
+
+### 9.3 Constraint conflict policy and diagnostics
+
+When two or more constraints write different values to the same conditioning
+feature cell on the same frame (for example a `fullbody` constraint and a
+`left-hand` constraint at frame 10), upstream `ConditionWriters.gather()`
+keeps the last JSON list entry.  The vendored Python post-processing target
+merge instead applies a deterministic total order independent of JSON order:
+priority rank `end-effector` (0) < `root2d` (1) < `fullbody` (2), then
+constraint `name`, `joint_names`, and a canonical SHA-256 payload digest
+(stable sort retains JSON order only when every key component ties).
+
+Two policies are exposed, consistently across the C++ library, C ABI, CLIs and
+model feature API:
+
+| policy | behaviour |
+|---|---|
+| `upstream_last_wins` (**default**) | Bit-exact upstream conditioning semantics: the last JSON list entry wins for every conflicting cell. Conflicting target groups emit structured warnings and stderr messages naming the chosen winner, the conflicting constraints, the Python priority rule and how to opt into the unified policy. |
+| `deterministic_priority` | Processes writes in the Python total order, so root/smooth-root/heading/position winners are identical to Python post-processing and independent of JSON list order (every permutation yields bit-identical `observed`/`mask`). The conditioning mask stays identical to upstream. For every rotation cell upstream conditioning exposes (end-effector `rot_indices`), the winner selected by Python's rotation scope (fullbody writes all joints; end-effector writes its chain plus skeleton ancestors) supplies the target global rotation, so the `fullbody` vs `end-effector` example conditions the model on the same fullbody target that post-processing enforces. When the winning smooth root belongs to a different constraint than the winning position writer (`root2d` + end-effector), the writer's root-relative pose is placed at the merged Python hip target, so local positions decode to the same world positions as Python FK. Cleanly resolved overlaps emit no warning; only residual ambiguities (identical priority keys where stable JSON order still matters) warn with code `ambiguous_constraint_priority_tie`. |
+
+Selection surfaces:
+
+* CLI: `--constraint-conflict-policy upstream|priority` on `kmd-generate` and
+  `kmd-constraint-dump`; aliases `upstream_last_wins`,
+  `upstream-last-wins`, `last-wins`, `deterministic`,
+  `deterministic_priority`, `deterministic-priority` are accepted by the C/C++
+  parsers. The flag overrides `KIMODO_CONSTRAINT_CONFLICT_POLICY`; an invalid
+  flag or environment value fails before any model load.
+* C++ API: `kimodo::constraint_conflict_policy`,
+  `constraint_conflict_policy_name`, `parse_constraint_conflict_policy`;
+  trailing policy parameters on the constraint-module `create_conditions*` /
+  `build_constraint_condition*` functions and `model::build_constraint_condition`;
+  `feature_options::conflict_policy`; `motion_condition`/`motion_features`
+  carry `conflict_policy` and `warnings`/`constraint_warnings`.
+* C ABI: `kimodo_constraint_conflict_policy` values
+  `KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS` /
+  `KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY`,
+  `kimodo_constraint_conflict_policy_name` / `_parse`, and the prefix-compatible
+  `conflict_policy` field appended to `kimodo_feature_options` (old-size
+  callers are accepted and use the default).  Warnings are read from a
+  `kimodo_motion_features` handle with
+  `kimodo_motion_features_constraint_warning_count`,
+  `kimodo_motion_features_constraint_warning` (fills a size-tagged
+  `kimodo_constraint_warning` struct with code/feature/field/frame/joints/
+  constraint indices/winner/Python winner/policy/flags/message) and
+  `kimodo_motion_features_conflict_policy`.
+* Metadata: `kmd-constraint-dump` and `kmd-generate --condition-out` write
+  `conflict_policy`, `conflict_warnings` (structured array) in `meta.json`;
+  `kmd-constraint-dump` in priority mode also writes `constraint_order` with
+  each constraint's rank, name, joint names and payload digest.  Constrained
+  feature `meta.json` records `constraint_conflict_policy` when constraints
+  or an explicit policy flag are used.
+
+Digest v2 protocol (shared byte-for-byte with
+`python/kimodo/constraints.py`/`postprocess.py`): JSON-loaded constraints hash
+a canonical header (`kimodo-constraint-content-v2\n`, name, joint_names marker)
+followed by fields in order `frame_indices` (int64), `local_joints_rot` f32
+`[K,J,3]`, `root_positions` f32 `[K,3]`, `smooth_root_2d` f32 `[K,2]`
+(post-quirk/broadcast/fallback), `root_y_pos` f32 `[K]`, and for `root2d` an
+optional `global_root_heading` f32 `[K,2]`.  Each field is encoded as
+`field_name NUL dtype ":" comma_dims ":" raw_little_endian_bytes`.  The raw
+input payload is used so both implementations agree regardless of FK
+floating-point ulp differences.  Programmatically constructed objects without
+the canonical payload keep a deterministic resolved-state fallback digest
+(ordering is still order-independent, but the fallback hash is intentionally
+not byte-compatible with the Python legacy hash for programmatic objects).
+
+In deterministic mode position targets are also aligned with the Python target
+pose when the winning smooth root belongs to a different constraint than the
+winning position writer (`root2d` + end-effector): the writer's
+root-relative pose is placed at the merged hip/smooth-root target, matching
+Python FK world positions (single-constraint and fullbody-winner rows keep the
+exact upstream local-position value).  Residual limitation: two end-effector
+constraints with different shared-ancestor/root poses are not solved
+simultaneously by Python post-processing (mirroring the existing
+`PARITY_VENDOR_LOG` §3.10 note); the deterministic order still selects the
+same winner for each shared cell.

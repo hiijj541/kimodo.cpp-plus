@@ -6,6 +6,7 @@
  */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* KIMODO_SHARED is defined for both the library and its consumers when the
@@ -146,10 +147,27 @@ typedef enum kimodo_cfg_type {
     KIMODO_CFG_SEPARATED = 2,
 } kimodo_cfg_type;
 
+/* Conflict resolution policy for overlapping constraints (mirrors
+ * kimodo::constraint_conflict_policy; see docs/CONSTRAINT_INPUT_SPEC.md).
+ * The default upstream_last_wins reproduces upstream gather semantics; the
+ * deterministic_priority policy applies the same total order as Python
+ * post-processing (end-effector < root2d < fullbody, name, joint_names,
+ * canonical payload SHA-256 digest). */
+typedef enum kimodo_constraint_conflict_policy {
+    KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS = 0,
+    KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY = 1,
+} kimodo_constraint_conflict_policy;
+
 /* Parameters for the raw-feature generation entry points.  All pointers stay
  * owned by the caller and are only read during the call.  `size` must be at
- * least sizeof(kimodo_feature_options); larger sizes are accepted as a
- * prefix-compatible extension. */
+ * least the size of the original ABI v1 prefix (through first_heading_count,
+ * i.e. offsetof(kimodo_feature_options, _abi_v1_padding) = 124 on 64-bit);
+ * larger sizes are accepted as a prefix-compatible extension.  The appended
+ * _abi_v1_padding + conflict_policy pair sits after that prefix: a caller
+ * using the original struct size (no policy field) is accepted and gets the
+ * default upstream_last_wins policy; a caller that sets size to
+ * sizeof(kimodo_feature_options) (or any size covering the policy field)
+ * selects conflict_policy.  _abi_v1_padding is ignored on input. */
 typedef struct kimodo_feature_options {
     uint32_t size;              /* caller sets sizeof(kimodo_feature_options) */
     uint64_t seed;
@@ -179,6 +197,9 @@ typedef struct kimodo_feature_options {
     uint32_t condition_values;
     const float *first_heading;
     uint32_t first_heading_count;
+    /* ABI v1 prefix extension (see the struct comment above). */
+    uint32_t _abi_v1_padding; /* ignored; forces conflict_policy past the v1 prefix */
+    kimodo_constraint_conflict_policy conflict_policy;
 } kimodo_feature_options;
 
 /* Owning batch of UNNORMALIZED motion-representation features [B,T,D].
@@ -232,6 +253,45 @@ KIMODO_API int kimodo_motion_features_sample_frames(const kimodo_motion_features
                                                     int sample);
 /* Borrowed row-major [num_samples, max_frames, motion_dim] buffer. */
 KIMODO_API const float *kimodo_motion_features_data(const kimodo_motion_features *features);
+/* Structured conflict/ambiguity warning attached to a generated features
+ * handle.  All pointers are borrowed and stay valid until the owning
+ * kimodo_motion_features is freed.  Caller sets `size` to
+ * sizeof(kimodo_constraint_warning) before calling
+ * kimodo_motion_features_constraint_warning(). */
+typedef struct kimodo_constraint_warning {
+    uint32_t size;                    /* caller sets sizeof(kimodo_constraint_warning) */
+    const char *code;                 /* stable machine-readable code */
+    const char *feature;              /* conditioning feature block */
+    const char *field;                /* source field */
+    int64_t frame;                    /* frame index (segment-local for multi-prompt) */
+    int64_t winning_constraint;       /* C++ conditioning winner (input/JSON index) */
+    int64_t postprocess_winning_constraint; /* Python post-processing winner, or -1 */
+    const int64_t *joints;            /* borrowed [joint_count] sorted joints (may be NULL) */
+    uint32_t joint_count;
+    const uint64_t *constraint_indices; /* borrowed [constraint_count] input indices */
+    uint32_t constraint_count;
+    const char *message;              /* complete human-readable diagnostic */
+    const char *conflict_policy;      /* canonical policy name */
+    uint32_t ambiguous;               /* nonzero: JSON list order can still change the result */
+    uint32_t consistent_with_postprocess; /* nonzero: both paths select the same target */
+} kimodo_constraint_warning;
+
+/* Number of structured warnings carried by a features handle (0 for NULL or
+ * constraint-free generation). */
+KIMODO_API int kimodo_motion_features_constraint_warning_count(
+    const kimodo_motion_features *features);
+/* Copy warning `index` into caller-provided `warning` (caller sets
+ * warning->size = sizeof(kimodo_constraint_warning)).  Returns 0 on success and
+ * -1 for an invalid handle/index/warning or an undersized warning->size. */
+KIMODO_API int kimodo_motion_features_constraint_warning(
+    const kimodo_motion_features *features,
+    int index,
+    kimodo_constraint_warning *warning);
+/* Conflict policy used to build the features condition.  Returns the enum
+ * value, or -1 for a NULL handle. */
+KIMODO_API int kimodo_motion_features_conflict_policy(
+    const kimodo_motion_features *features);
+
 /* Renormalize + decode one sample into the legacy local-quaternion/root output. */
 KIMODO_API kimodo_motion *kimodo_motion_from_features(
     kimodo_model *model,
@@ -248,6 +308,13 @@ KIMODO_API const char *kimodo_model_skeleton(const kimodo_model *model);
 KIMODO_API const char *kimodo_cfg_type_name(kimodo_cfg_type type);
 /* Returns a kimodo_cfg_type or -1 for an unknown name. */
 KIMODO_API int kimodo_cfg_type_parse(const char *name);
+/* Canonical constraint conflict policy name ("upstream_last_wins" /
+ * "deterministic_priority"); unknown enum values return "invalid". */
+KIMODO_API const char *kimodo_constraint_conflict_policy_name(
+    kimodo_constraint_conflict_policy policy);
+/* Accepts the same names/aliases as the C++ parser; returns a
+ * kimodo_constraint_conflict_policy or -1 for an invalid/NULL name. */
+KIMODO_API int kimodo_constraint_conflict_policy_parse(const char *name);
 
 #ifdef __cplusplus
 }

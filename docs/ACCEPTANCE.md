@@ -913,3 +913,72 @@ Added an optional real-time DDIM denoising progress display to `kmd-generate`
   (`KIMODO_BACKEND=cpu KIMODO_THREADS=4 KMD_GENERATE=$PWD/build/agent-progress/kmd-generate
   PARITY_REQUIRE_MODELS=1 PARITY_BUILD_JOBS=4 tests/parity/run_parity.sh --regen`)
   and `python3 tests/parity/check_report.py` passed.
+
+## 16. Unified constraint-conflict semantics (2026-12-23)
+
+The audit follow-up found that the previous fix only warned about conflicting
+constraints while leaving C++ conditioning and Python post-processing with
+different winner rules.  This revision adds an explicit unified policy and
+full test/parity coverage:
+
+* **New policy surface.** `kimodo::constraint_conflict_policy` with
+  `upstream_last_wins` (default; bit-exact upstream gather last-JSON-entry) and
+  `deterministic_priority` (Python rank + name + joint_names + canonical
+  payload SHA-256 order, stable JSON order only on exact key ties).  Exposed
+  through C++ conditioning/model APIs, prefix-compatible `kimodo_feature_options`
+  in the C ABI (old-size callers default to upstream), CLI flag
+  `--constraint-conflict-policy upstream|priority`, and env
+  `KIMODO_CONSTRAINT_CONFLICT_POLICY` (flag wins; invalid values fail before
+  model load).  Propagated through `kmd-constraint-dump`, `kmd-generate`
+  (`--condition-out`, features, multi-prompt segments), batch/shared
+  conditioning, and `crop_move`.
+* **Shared canonical v2 payload digest.** JSON-loaded constraints retain raw
+  `local_joints_rot`/`root_positions`/effective smooth root/root_y/root2d
+  heading in both C++ and vendored Python (`constraints.py` from_dict/crop_move)
+  and hash them with one byte-identical protocol in
+  `src/constraint/constraint_priority.cpp` and `postprocess.py`; the pinned
+  upstream `constraints.py` fixture + adaptation patch are verified by T5
+  provenance (PARITY_VENDOR_LOG §3.12).  Programmatic objects keep a
+  deterministic fallback digest.  `tools/gen_vendor_manifest.py --check` passes
+  (89 entries); `tools/gen_fk_golden.py --check` passes and T5 fixtures
+  recompute at 0.0 vs committed.
+* **Merge semantics.** Deterministic mode processes writes in Python order;
+  the upstream mask is unchanged, and rotation cells on the upstream mask
+  (end-effector `rot_indices`) receive the Python rotation-scope winner's
+  resolved global rotation (so the concrete
+  `[{fullbody, A}, {left_hand, B}]` file conditions and post-processes to the
+  same fullbody A target in both JSON orders).  Single-constraint and
+  non-conflicting inputs are bit-identical to upstream in both modes; every
+  permutation of a conflicting list is bit-identical in deterministic mode.
+  Unified-mode warnings are emitted only for identical-priority-key ties
+  (`ambiguous_constraint_priority_tie`); upstream warnings name the chosen
+  winner, conflicting constraints, Python priority rule and enable flag.
+  Structured warnings/policy are exposed on `condition_tensors`,
+  `motion_condition`, `motion_features`, C API warning getters, and CLI meta.
+* **Residual limitations (documented in CONSTRAINT_INPUT_SPEC §9.4):**
+  end-effector shared-ancestor pose conflicts that Python target extraction
+  cannot satisfy simultaneously.  Deterministic mode also aligns `root2d` +
+  end-effector local positions to the Python target pose (`world = (G - R) +
+  H`), so world positions match Python FK as well as root/rotations.
+
+Verification on the aarch64 CPU-only host (isolated build dirs, real GGUFs):
+
+| Check | Command (abridged) | Result |
+|---|---|---|
+| Full Release build + real weights/fixtures | `build/agent-conflict`, `KIMODO_BACKEND=cpu KIMODO_THREADS=4 ctest --output-on-failure -j1` | **72 passed, 0 failed, 1 skipped of 73** (skip: `kimodo-llm-text-session-cpu`, missing captured 8B fixture; designed host-blocked skip). Includes new `kimodo-constraint-conflict-test` (257 checks), extended dump/CLI/CAPI/model/multi-prompt tests. |
+| Constraint-only build (no GGML) | `build/agent-conflict-constraint`, `-DKIMODO_GGML_SOURCE_DIR=/tmp/no-ggml-conflict`, `ctest -j2` | configure/build exit 0; **24 passed, 1 skipped of 25** (skip: `kimodo-capi-test`, no model). |
+| Python suite | `python3 -m pytest python/tests -q` | **285 passed, 6 skipped** in 156.74 s (exit 0); new `test_12_conflict_policy.py` adds 6 passed + 1 opt-in C++ cross-check skip (the other 5 are pre-existing optional/real-binary skips). |
+| Evidence-guard unit tests | `python3 -m pytest tests/parity/test_evidence_guards.py -q` | **32 passed, 10 subtests** (incl. new constraints adaptation accept/reject guards). |
+| Parity harness | `KIMODO_BACKEND=cpu KIMODO_THREADS=4 KMD_GENERATE=$PWD/build/agent-conflict/kmd-generate PARITY_REQUIRE_MODELS=1 PARITY_BUILD_JOBS=4 tests/parity/run_parity.sh --regen` then `python3 tests/parity/check_report.py` | **Overall PASS — 86/86 top-level checks, 0 failed, 0 skipped, 1431 individual assertions in 7 sections**. Pipeline 101/101 (incl. 17 conflict-policy cases across all JSON permutations with root/position/rotation comparisons vs Python), phase-2 static 31/31, real-GGUF phase-2 C++ 88/88 (incl. 3 real-model `--condition-out` conflict policy/warning checks verified against `kmd-constraint-dump`), crop_move 120 segments + 4 rejections, T5 21 fixtures 0.0 vs committed. |
+
+Cross-path E2E evidence details: `tests/parity/verify_pipeline.py::section_conflict_policy`
+covers the concrete fullbody+left-hand example in both orders, root2d/fullbody/
+EE/feet combinations, same-type digest tie-breaks and a 4-way overlap; C++
+priority observed/mask are bit-identical across JSON permutations and match
+Python target extraction (root max delta 0.0, world position ≤ 1.20e-07,
+rotation cont6d ≤ 2.38e-07; root2d + end-effector world positions are aligned
+and no longer carry a shift).  `tests/integration/multiprompt_e2e_test.cpp` adds a
+real SOMA multi-prompt conflict run comparing upstream vs priority features and
+meta/stderr policy propagation; `tests/integration/capi_features_test.cpp`
+exercises C API policy selection, old-size struct compatibility and warning
+getters on the real SMPLX model.

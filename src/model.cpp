@@ -392,6 +392,8 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
     const unsigned motion_dim = impl_->info.motion_dim;
     if (options.diffusion_steps == 0 || options.diffusion_steps > 1000)
         return std::unexpected("diffusion_steps must be in 1..1000");
+    if (!is_valid_constraint_conflict_policy(options.conflict_policy))
+        return std::unexpected("invalid constraint conflict policy");
     if (!std::isfinite(options.text_cfg_weight) || !std::isfinite(options.constraint_cfg_weight))
         return std::unexpected("CFG weights must be finite");
     // has_first_heading_angle is the documented "use this value" switch: a
@@ -525,6 +527,12 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
     result.fps = impl_->info.fps;
     result.frames = *frames;
     result.data = std::move(*raw);
+    if (condition) {
+        result.constraint_warnings = condition->warnings;
+        result.conflict_policy = condition->conflict_policy;
+    } else {
+        result.conflict_policy = options.conflict_policy;
+    }
     return result;
 #else
     (void) embeddings; (void) options; (void) condition; (void) frames; (void) headings;
@@ -578,6 +586,8 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
         return std::unexpected("num_samples must be in 1..256");
     if (options.diffusion_steps == 0 || options.diffusion_steps > 1000)
         return std::unexpected("diffusion_steps must be in 1..1000");
+    if (!is_valid_constraint_conflict_policy(options.conflict_policy))
+        return std::unexpected("invalid constraint conflict policy");
     if (!std::isfinite(options.text_cfg_weight) || !std::isfinite(options.constraint_cfg_weight))
         return std::unexpected("CFG weights must be finite");
     if (!std::isfinite(options.first_heading_angle))
@@ -622,6 +632,7 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
     // translated and mask-cleared before the sampler normalizes it.
     std::vector<std::vector<float>> segment_observed(segment_count);
     std::vector<std::vector<float>> segment_mask(segment_count);
+    std::vector<detail::constraint_warning> sequence_warnings;
     if (!constraints_json.empty()) {
         const detail::skeleton_data *constraint_skeleton =
             detail::find_skeleton_data(impl_->info.gguf_skeleton);
@@ -646,7 +657,8 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
             }
             auto condition = detail::create_conditions(*constraint_skeleton, cropped,
                                                        segment_frames[index],
-                                                       /*to_normalize=*/false, {}, {});
+                                                       /*to_normalize=*/false, {}, {},
+                                                       options.conflict_policy);
             if (!condition)
                 return std::unexpected("segment " + std::to_string(index) + ": " +
                                        condition.error());
@@ -654,6 +666,10 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
                     static_cast<std::size_t>(segment_frames[index]) * motion_dim ||
                 condition->mask.size() != condition->observed.size())
                 return std::unexpected("constraint module returned an unexpected condition tensor");
+            for (detail::constraint_warning warning : condition->warnings) {
+                warning.message = "segment " + std::to_string(index) + ": " + warning.message;
+                sequence_warnings.push_back(std::move(warning));
+            }
             segment_observed[index] = std::move(condition->observed);
             segment_mask[index] = std::move(condition->mask);
             segment_start += frames;
@@ -729,6 +745,8 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
     result.fps = impl_->info.fps;
     result.frames.assign(num_samples, total_frames);
     result.data = std::move(joined_all);
+    result.constraint_warnings = std::move(sequence_warnings);
+    result.conflict_policy = options.conflict_policy;
     return result;
 #else
     (void) options; (void) constraints_json; (void) transition_frames;
@@ -850,7 +868,8 @@ std::expected<motion_data, std::string> model::decode_features(
 }
 
 std::expected<motion_condition, std::string> model::build_constraint_condition(
-    std::string_view constraints_json, unsigned frames, unsigned num_samples) const {
+    std::string_view constraints_json, unsigned frames, unsigned num_samples,
+    constraint_conflict_policy conflict_policy) const {
     if (frames == 0 || frames > 10000) return std::unexpected("frames must be in 1..10000");
     if (num_samples == 0 || num_samples > 256)
         return std::unexpected("num_samples must be in 1..256");
@@ -876,7 +895,7 @@ std::expected<motion_condition, std::string> model::build_constraint_condition(
     const std::vector<std::uint32_t> lengths(num_samples, frames);
     auto tensors = detail::build_constraint_condition_batched(
         std::string_view(impl_->info.gguf_skeleton), mean, stddev, constraints_json,
-        lengths, /*to_normalize=*/true);
+        lengths, /*to_normalize=*/true, conflict_policy);
     if (!tensors) return std::unexpected(tensors.error());
     const std::size_t values_per_sample = static_cast<std::size_t>(frames) * motion_dim;
     const std::size_t values = static_cast<std::size_t>(num_samples) * values_per_sample;
@@ -888,9 +907,11 @@ std::expected<motion_condition, std::string> model::build_constraint_condition(
     condition.frames.assign(num_samples, frames);
     condition.observed = std::move(tensors->observed);
     condition.mask = std::move(tensors->mask);
+    condition.warnings = tensors->warnings;
+    condition.conflict_policy = tensors->conflict_policy;
     return condition;
 #else
-    (void) constraints_json;
+    (void) constraints_json; (void) num_samples; (void) conflict_policy;
     return std::unexpected("Kimodo was built without GGML support");
 #endif
 }
@@ -899,7 +920,7 @@ std::expected<motion_features, std::string> model::generate_embedding_with_const
     const std::array<float, embedding_width> &embedding, unsigned frames,
     unsigned steps, std::uint64_t seed, float text_cfg, float constraint_cfg,
     cfg_type cfg, std::string_view constraints_json,
-    float first_heading_angle) const {
+    float first_heading_angle, constraint_conflict_policy conflict_policy) const {
     feature_options options;
     options.frames = frames;
     options.num_samples = 1;
@@ -913,7 +934,7 @@ std::expected<motion_features, std::string> model::generate_embedding_with_const
     const std::array<std::array<float, embedding_width>, 1> embeddings{embedding};
     if (constraints_json.empty())
         return generate_embedding_features(embeddings, options, nullptr);
-    auto condition = build_constraint_condition(constraints_json, frames);
+    auto condition = build_constraint_condition(constraints_json, frames, 1, conflict_policy);
     if (!condition) return std::unexpected(condition.error());
     return generate_embedding_features(embeddings, options, &*condition);
 }
@@ -921,7 +942,8 @@ std::expected<motion_features, std::string> model::generate_embedding_with_const
 std::expected<motion_features, std::string> model::generate_text_with_constraints(
     std::string_view utf8_prompt, unsigned frames, unsigned steps,
     std::uint64_t seed, float text_cfg, float constraint_cfg, cfg_type cfg,
-    std::string_view constraints_json, float first_heading_angle) const {
+    std::string_view constraints_json, float first_heading_angle,
+    constraint_conflict_policy conflict_policy) const {
     feature_options options;
     options.frames = frames;
     options.num_samples = 1;
@@ -935,7 +957,7 @@ std::expected<motion_features, std::string> model::generate_text_with_constraint
     const std::string prompts[] = {std::string(utf8_prompt)};
     if (constraints_json.empty())
         return generate_text_features(prompts, options, nullptr);
-    auto condition = build_constraint_condition(constraints_json, frames);
+    auto condition = build_constraint_condition(constraints_json, frames, 1, conflict_policy);
     if (!condition) return std::unexpected(condition.error());
     return generate_text_features(prompts, options, &*condition);
 }
@@ -1025,6 +1047,9 @@ std::string motion_features_meta_json(const motion_features &features,
             out += ", \"sha256\": \"" + json_escape(meta.constraints_sha256) + "\"";
         out += "},\n";
     }
+    if (!meta.conflict_policy.empty()) {
+        out += "  \"constraint_conflict_policy\": \"" + json_escape(meta.conflict_policy) + "\",\n";
+    }
     if (!out.empty() && out.back() == '\n') out.pop_back();
     // Replace the trailing comma of the last emitted field with a newline.
     if (!out.empty() && out.back() == ',') out.pop_back();
@@ -1051,6 +1076,8 @@ std::expected<motion_features, std::string> motion_features_sample(
     result.skeleton = features.skeleton;
     result.fps = features.fps;
     result.frames = {frames};
+    result.constraint_warnings = features.constraint_warnings;
+    result.conflict_policy = features.conflict_policy;
     result.data.resize(static_cast<std::size_t>(frames) * features.motion_dim);
     std::memcpy(result.data.data(),
                 features.data.data() + static_cast<std::size_t>(sample) *

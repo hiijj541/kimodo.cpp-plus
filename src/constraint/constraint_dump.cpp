@@ -38,6 +38,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <filesystem>
@@ -55,6 +56,7 @@
 #include <nlohmann/json.hpp>
 
 #include "conditioning.hpp"
+#include "constraint_priority.hpp"
 #include "constraint_dump_util.hpp"
 #include "constraints_json.hpp"
 #include "../parse_count.hpp"
@@ -290,6 +292,9 @@ struct options {
     bool fk_dump = false;
     bool canonical_stats = false;
     bool help = false;
+    bool conflict_policy_given = false;
+    kimodo::constraint_conflict_policy conflict_policy =
+        kimodo::constraint_conflict_policy::upstream_last_wins;
 };
 
 void print_usage(std::ostream& out) {
@@ -314,6 +319,12 @@ void print_usage(std::ostream& out) {
            "  --to-normalize 0|1    normalize observed with the stats (default 0 = raw features)\n"
            "  --normalize           same as --to-normalize 1\n"
            "  --fk-dump             also write per-constraint from_dict FK intermediates to DIR/fk/\n"
+           "  --constraint-conflict-policy upstream|priority\n"
+           "                        overlapping constraint target policy (default upstream = upstream\n"
+           "                        last-JSON-entry wins; priority = Python post-processing order\n"
+           "                        end-effector < root2d < fullbody + name/joint_names/payload\n"
+           "                        SHA-256 digest, independent of JSON list order; env\n"
+           "                        KIMODO_CONSTRAINT_CONFLICT_POLICY overrides the default)\n"
            "  --batch FILE          shared-constraint batch lengths (one integer per line):\n"
            "                        T = max(lengths), output is [batch * T * motion_dim];\n"
            "                        --frames is optional and ignored in this mode\n"
@@ -480,11 +491,36 @@ split_option(std::string_view argument) {
             parsed.fk_dump = true;
             continue;
         }
+        if (name == "--constraint-conflict-policy") {
+            std::expected<std::string, std::string> value = take_value(name);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            std::expected<kimodo::constraint_conflict_policy, std::string> policy =
+                kimodo::parse_constraint_conflict_policy(*value);
+            if (!policy) {
+                return std::unexpected(policy.error());
+            }
+            parsed.conflict_policy = *policy;
+            parsed.conflict_policy_given = true;
+            continue;
+        }
         return std::unexpected("unknown option '" + name + "'");
     }
 
     if (parsed.help) {
         return parsed;
+    }
+    if (!parsed.conflict_policy_given) {
+        const char* environment_policy = std::getenv("KIMODO_CONSTRAINT_CONFLICT_POLICY");
+        if (environment_policy != nullptr && environment_policy[0] != '\0') {
+            std::expected<kimodo::constraint_conflict_policy, std::string> policy =
+                kimodo::parse_constraint_conflict_policy(environment_policy);
+            if (!policy) {
+                return std::unexpected(std::string("KIMODO_CONSTRAINT_CONFLICT_POLICY: ") + policy.error());
+            }
+            parsed.conflict_policy = *policy;
+        }
     }
     if (parsed.skeleton.empty()) {
         return std::unexpected("missing required option --skeleton");
@@ -844,7 +880,8 @@ int run(int argc, char** argv) {
         }
         resolved_constraints = std::move(*loaded);
         std::expected<detail::condition_batch, std::string> built_batch = detail::create_conditions_batched_shared(
-            *skeleton, resolved_constraints, lengths, parsed->to_normalize, stats.mean, stats.std);
+            *skeleton, resolved_constraints, lengths, parsed->to_normalize, stats.mean, stats.std,
+            parsed->conflict_policy);
         if (!built_batch) {
             std::cerr << "kmd-constraint-dump: error: " << built_batch.error() << "\n";
             return 1;
@@ -853,7 +890,7 @@ int run(int argc, char** argv) {
     } else {
         std::expected<detail::constraint_condition_build, std::string> build =
             detail::build_constraint_condition_detailed(*skeleton, *constraints_text, parsed->frames, stats.mean,
-                                                        stats.std, parsed->to_normalize);
+                                                        stats.std, parsed->to_normalize, parsed->conflict_policy);
         if (!build) {
             std::cerr << "kmd-constraint-dump: error: " << build.error() << "\n";
             return 1;
@@ -929,6 +966,44 @@ int run(int argc, char** argv) {
     meta["observed_sha256"] = sha256_hex(observed_bytes);
     meta["mask_sha256"] = sha256_hex(mask_bytes);
     meta["fk_dump"] = parsed->fk_dump;
+    meta["conflict_policy"] =
+        kimodo::constraint_conflict_policy_name(batch.has_value() ? batch->conflict_policy
+                                                                  : single_condition->conflict_policy);
+    const std::vector<detail::constraint_warning>& warnings =
+        batch.has_value() ? batch->warnings : single_condition->warnings;
+    json warnings_json = json::array();
+    for (const detail::constraint_warning& warning : warnings) {
+        json entry;
+        entry["code"] = warning.code;
+        entry["feature"] = warning.feature;
+        entry["field"] = warning.field;
+        entry["frame"] = warning.frame;
+        entry["joints"] = warning.joints;
+        entry["constraint_indices"] = warning.constraint_indices;
+        entry["winning_constraint"] = warning.winning_constraint;
+        entry["postprocess_winning_constraint"] = warning.postprocess_winning_constraint;
+        entry["conflict_policy"] = warning.conflict_policy;
+        entry["consistent_with_postprocess"] = warning.consistent_with_postprocess;
+        entry["ambiguous"] = warning.ambiguous;
+        entry["message"] = warning.message;
+        warnings_json.push_back(std::move(entry));
+    }
+    meta["conflict_warnings"] = std::move(warnings_json);
+    if (parsed->conflict_policy == kimodo::constraint_conflict_policy::deterministic_priority) {
+        json order_json = json::array();
+        for (const std::size_t index : detail::constraint_priority_order(resolved_constraints)) {
+            const detail::constraint_priority_key key =
+                detail::make_constraint_priority_key(resolved_constraints[index]);
+            json entry;
+            entry["index"] = index;
+            entry["rank"] = key.rank;
+            entry["name"] = key.name;
+            entry["joint_names"] = key.joint_names.has_value() ? json(*key.joint_names) : json(nullptr);
+            entry["digest"] = key.digest;
+            order_json.push_back(std::move(entry));
+        }
+        meta["constraint_order"] = std::move(order_json);
+    }
     add_stats_to_meta(meta, stats, stats_from_file ? "file" : "canonical", !stats_from_file);
     if (!write_text_file(out_root / "meta.json", meta.dump(2) + "\n", write_error)) {
         std::cerr << "kmd-constraint-dump: error: " << write_error << "\n";
@@ -946,6 +1021,7 @@ int run(int argc, char** argv) {
     std::cout << "kmd-constraint-dump: skeleton=" << skeleton->key << " J=" << skeleton->joints()
               << " D=" << motion_dim << " T=" << output_frames << " constraints=" << resolved_constraints.size()
               << " normalized=" << (normalized ? "1" : "0") << " mask_true=" << mask_true
+              << " conflict_policy=" << meta["conflict_policy"].get<std::string>()
               << " observed_sha256=" << meta["observed_sha256"].get<std::string>() << "\n";
     return 0;
 }

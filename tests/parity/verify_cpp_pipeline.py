@@ -70,6 +70,7 @@ REQUIRED_MODEL_CHECKS = (
     "condition_out_vs_dump",
     "condition_out_vs_upstream",
     "condition_out_vs_oracle",
+    "condition_out_conflict_policy",
     "condition_out_batch",
     "condition_out_external_raw",
     "condition_out_external_normalized",
@@ -529,6 +530,151 @@ def section_condition_out(
         )
     except Exception as error:  # noqa: BLE001
         checker.fail(f"condition_out_vs_oracle[{label}]", f"{type(error).__name__}: {error}")
+
+    # Conflict policy propagation on the real model stats: upstream last-wins
+    # vs deterministic priority (same mask, different winning smooth root,
+    # structured warnings via meta.json, and bit-exact agreement with the
+    # kmd-constraint-dump CLI using the same model statistics).
+    try:
+        local_zeros = [[[0.0, 0.0, 0.0] for _ in range(joints)]]
+        conflict_constraints = [
+            {
+                "type": "fullbody",
+                "frame_indices": [0],
+                "local_joints_rot": local_zeros,
+                "root_positions": [[0.1, 0.9, 0.2]],
+                "smooth_root_2d": [[0.1, 0.2]],
+            },
+            {
+                "type": "root2d",
+                "frame_indices": [0],
+                "smooth_root_2d": [[0.6, 0.7]],
+            },
+        ]
+        conflict_path = work / "constraints_conflict.json"
+        pc.write_json(conflict_path, conflict_constraints)
+        conflict_frames = 4
+        conflict_priority_dir = work / "condition_conflict_priority"
+        conflict_upstream_dir = work / "condition_conflict_upstream"
+        for directory in (conflict_priority_dir, conflict_upstream_dir):
+            if directory.exists():
+                shutil.rmtree(directory)
+        priority_result = run_generate(
+            cli,
+            model["path"],
+            [
+                "--constraints", str(conflict_path), "--frames", str(conflict_frames),
+                "--constraint-conflict-policy", "priority",
+                "--condition-out", str(conflict_priority_dir),
+            ],
+        )
+        upstream_result = run_generate(
+            cli,
+            model["path"],
+            [
+                "--constraints", str(conflict_path), "--frames", str(conflict_frames),
+                "--constraint-conflict-policy", "upstream",
+                "--condition-out", str(conflict_upstream_dir),
+            ],
+        )
+        conflict_problems: list[str] = []
+        if priority_result["returncode"] != 0 or not (conflict_priority_dir / "meta.json").is_file():
+            conflict_problems.append(f"priority run failed: {priority_result['stderr'].strip()[:200]}")
+        if upstream_result["returncode"] != 0 or not (conflict_upstream_dir / "meta.json").is_file():
+            conflict_problems.append(f"upstream run failed: {upstream_result['stderr'].strip()[:200]}")
+        conflict_meta_detail = ""
+        if not conflict_problems:
+            pr_meta = pc.read_json(conflict_priority_dir / "meta.json")
+            up_meta = pc.read_json(conflict_upstream_dir / "meta.json")
+            pr_observed = read_f32(conflict_priority_dir / "observed.f32").reshape(conflict_frames, dimension)
+            up_observed = read_f32(conflict_upstream_dir / "observed.f32").reshape(conflict_frames, dimension)
+            pr_mask = read_f32(conflict_priority_dir / "mask.f32")
+            up_mask = read_f32(conflict_upstream_dir / "mask.f32")
+            if pr_meta.get("conflict_policy") != "deterministic_priority":
+                conflict_problems.append(f"priority meta policy={pr_meta.get('conflict_policy')!r}")
+            if up_meta.get("conflict_policy") != "upstream_last_wins":
+                conflict_problems.append(f"upstream meta policy={up_meta.get('conflict_policy')!r}")
+            if pr_meta.get("constraint_warnings"):
+                conflict_problems.append("priority mode unexpectedly warned for a cleanly resolved conflict")
+            upstream_warnings = up_meta.get("constraint_warnings", [])
+            if not upstream_warnings or not all(
+                w.get("code") == "overlapping_constraint_targets"
+                and "last JSON entry" in str(w.get("message", ""))
+                and "--constraint-conflict-policy priority" in str(w.get("message", ""))
+                for w in upstream_warnings
+            ):
+                conflict_problems.append("upstream warnings missing winner/Python-rule/enable-flag")
+            if not np.array_equal(pr_mask, up_mask):
+                conflict_problems.append("priority/upstream masks differ")
+            if np.array_equal(pr_observed, up_observed):
+                conflict_problems.append("priority/upstream observed unexpectedly identical")
+            # Frame 0 smooth root: fullbody (0.1, 0.2) in priority, root2d
+            # (0.6, 0.7) as last JSON entry upstream; root y (0.9) fullbody in both.
+            def normalized(column: int, raw_value: float) -> float:
+                mean_value = np.float32(mean[column])
+                std_value = np.float32(std[column])
+                scale = np.sqrt(np.float32(std_value * std_value + np.float32(1e-5)))
+                return float((np.float32(raw_value) - mean_value) / scale)
+
+            checks = [
+                (pr_observed[0, 0], normalized(0, 0.1)),
+                (pr_observed[0, 2], normalized(2, 0.2)),
+                (up_observed[0, 0], normalized(0, 0.6)),
+                (up_observed[0, 2], normalized(2, 0.7)),
+                (pr_observed[0, 1], normalized(1, 0.9)),
+                (up_observed[0, 1], normalized(1, 0.9)),
+            ]
+            for actual, expected in checks:
+                if abs(float(actual) - expected) > 1e-5:
+                    conflict_problems.append(
+                        f"normalized smooth root {float(actual):.7g} != expected {expected:.7g}"
+                    )
+            conflict_meta_detail = (
+                f"priority_warnings={len(pr_meta.get('constraint_warnings', []))} "
+                f"upstream_warnings={len(upstream_warnings)}"
+            )
+            if dump is not None:
+                reference_conflict_dir = work / "constraint_dump_conflict"
+                if reference_conflict_dir.exists():
+                    shutil.rmtree(reference_conflict_dir)
+                dump_conflict = pc.run_command(
+                    [
+                        str(dump), "--skeleton", skeleton, "--constraints", str(conflict_path),
+                        "--frames", str(conflict_frames), "--normalize",
+                        "--stats", str(work / "stats.json"),
+                        "--constraint-conflict-policy", "priority",
+                        "--out", str(reference_conflict_dir),
+                    ],
+                    timeout=600.0,
+                )
+                if dump_conflict.returncode != 0:
+                    conflict_problems.append(
+                        f"dump conflict run failed: {dump_conflict.stderr.strip()[:200]}"
+                    )
+                else:
+                    dump_observed = read_f32(reference_conflict_dir / "observed.f32").reshape(
+                        conflict_frames, dimension
+                    )
+                    dump_mask = read_f32(reference_conflict_dir / "mask.f32")
+                    error = max_abs_diff(pr_observed, dump_observed)
+                    mask_stats = pc.mask_compare(dump_mask, pr_mask)
+                    if error > OBSERVED_TOLERANCE or mask_stats["mismatch_count"] != 0:
+                        conflict_problems.append(
+                            f"model priority vs kmd-constraint-dump: error={error:.3e} "
+                            f"mask_mismatch={mask_stats['mismatch_count']}"
+                        )
+        checker.ok(
+            f"condition_out_conflict_policy[{label}]",
+            not conflict_problems,
+            "real-model --condition-out --constraint-conflict-policy priority/upstream: "
+            "meta policy/warnings, masked root targets from model stats, dump parity",
+            (f"problems={conflict_problems[:3]}" if conflict_problems else conflict_meta_detail),
+        )
+    except Exception as error:  # noqa: BLE001
+        checker.fail(
+            f"condition_out_conflict_policy[{label}]",
+            f"{type(error).__name__}: {error}",
+        )
 
     # Multi-sample condition (shared constraints require equal per-sample frame counts).
     batch_frames = [8, 8]

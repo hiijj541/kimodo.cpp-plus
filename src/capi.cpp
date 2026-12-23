@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
@@ -18,7 +19,26 @@ struct kimodo_model {
     std::string last_error;
 };
 struct kimodo_motion { kimodo::motion_data value; };
-struct kimodo_motion_features { kimodo::motion_features value; };
+// Owned C-layout view of one structured constraint warning: pointers handed to
+// C callers remain valid until the owning kimodo_motion_features is freed.
+struct kimodo_c_warning_storage {
+    std::string code;
+    std::string feature;
+    std::string field;
+    std::string message;
+    std::string conflict_policy;
+    std::vector<std::int64_t> joints;
+    std::vector<std::uint64_t> constraint_indices;
+    std::int64_t frame = 0;
+    std::int64_t winning_constraint = 0;
+    std::int64_t postprocess_winning_constraint = -1;
+    bool ambiguous = false;
+    bool consistent_with_postprocess = false;
+};
+struct kimodo_motion_features {
+    kimodo::motion_features value;
+    std::vector<kimodo_c_warning_storage> warnings;
+};
 
 // n2: the stable C ABI enum must mirror the single shared C++ enum
 // (<kimodo/cfg_type.h>, also aliased as kimodo::detail::cfg_type) by value.
@@ -26,6 +46,18 @@ static_assert(static_cast<int>(kimodo::cfg_type::nocfg) == KIMODO_CFG_NOCFG);
 static_assert(static_cast<int>(kimodo::cfg_type::regular) == KIMODO_CFG_REGULAR);
 static_assert(static_cast<int>(kimodo::cfg_type::separated) == KIMODO_CFG_SEPARATED);
 static_assert(sizeof(kimodo_cfg_type) == sizeof(int));
+static_assert(static_cast<int>(kimodo::constraint_conflict_policy::upstream_last_wins) ==
+              KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS);
+static_assert(static_cast<int>(kimodo::constraint_conflict_policy::deterministic_priority) ==
+              KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY);
+static_assert(sizeof(kimodo_constraint_conflict_policy) == sizeof(int));
+// The _abi_v1_padding field must fill the original v1 trailing padding and
+// push conflict_policy past the original size, so old-size callers are
+// distinguishable from callers that supply a policy.
+static_assert(offsetof(kimodo_feature_options, _abi_v1_padding) >=
+              offsetof(kimodo_feature_options, first_heading_count) + sizeof(std::uint32_t));
+static_assert(offsetof(kimodo_feature_options, conflict_policy) ==
+              offsetof(kimodo_feature_options, _abi_v1_padding) + sizeof(std::uint32_t));
 namespace {
 void set_error(kimodo_model *model, char *buffer, int length, const std::string &message) noexcept {
     if (model) {
@@ -50,6 +82,24 @@ void clear_error(kimodo_model *model) noexcept {
     }
 }
 bool valid_struct_size(uint32_t actual, size_t required) noexcept { return actual >= required; }
+constexpr std::size_t kFeatureOptionsMinimumSize =
+    offsetof(kimodo_feature_options, _abi_v1_padding);
+constexpr std::size_t kFeatureOptionsPolicyEnd =
+    offsetof(kimodo_feature_options, conflict_policy) + sizeof(kimodo_constraint_conflict_policy);
+
+kimodo::constraint_conflict_policy feature_options_conflict_policy(
+    const kimodo_feature_options &options) noexcept {
+    if (options.size < kFeatureOptionsPolicyEnd) {
+        return kimodo::constraint_conflict_policy::upstream_last_wins;
+    }
+    int policy_kind = 0;
+    std::memcpy(&policy_kind, &options.conflict_policy, sizeof(policy_kind));
+    if (policy_kind < KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS ||
+        policy_kind > KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY) {
+        return kimodo::constraint_conflict_policy::upstream_last_wins;
+    }
+    return static_cast<kimodo::constraint_conflict_policy>(policy_kind);
+}
 
 // Mirrors diffusion.cpp's per-allocation element guard.  The C API validates
 // every caller-sized buffer and every CFG-expanded buffer against this limit
@@ -137,7 +187,7 @@ bool valid_options(const kimodo_generation_options *o, std::string &error) {
     return true;
 }
 bool valid_feature_options(const kimodo_feature_options *o, std::string &error) {
-    if (!o || !valid_struct_size(o->size, sizeof(*o))) {
+    if (!o || o->size < kFeatureOptionsMinimumSize) {
         error = "invalid kimodo_feature_options";
         return false;
     }
@@ -146,6 +196,15 @@ bool valid_feature_options(const kimodo_feature_options *o, std::string &error) 
     if (cfg_kind < KIMODO_CFG_NOCFG || cfg_kind > KIMODO_CFG_SEPARATED) {
         error = "invalid kimodo_feature_options cfg_type";
         return false;
+    }
+    if (o->size >= kFeatureOptionsPolicyEnd) {
+        int policy_kind = 0;
+        std::memcpy(&policy_kind, &o->conflict_policy, sizeof(policy_kind));
+        if (policy_kind < KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS ||
+            policy_kind > KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY) {
+            error = "invalid kimodo_feature_options conflict_policy";
+            return false;
+        }
     }
     if ((o->num_frames == nullptr) != (o->num_frames_count == 0)) {
         error = "num_frames and num_frames_count must be supplied together";
@@ -279,6 +338,7 @@ std::expected<translated_feature_request, std::string> translate_feature_options
     options.constraint_cfg_weight = o.constraint_cfg_weight;
     options.has_first_heading_angle = o.has_first_heading_angle != 0;
     options.first_heading_angle = o.first_heading_angle;
+    options.conflict_policy = feature_options_conflict_policy(o);
 
     // Resolve the batch and per-sample frame extents with the shared helper
     // before any caller-sized array is copied, so every optional buffer can be
@@ -359,7 +419,8 @@ std::expected<kimodo::motion_condition, std::string> apply_constraint_options(
     std::uint32_t frames = 0, num_samples = 0;
     std::string error;
     if (!uniform_frames(o, frames, num_samples, error)) return std::unexpected(error);
-    auto built = model.build_constraint_condition(o.constraints_json, frames, num_samples);
+    auto built = model.build_constraint_condition(o.constraints_json, frames, num_samples,
+                                                  request.options.conflict_policy);
     if (!built) return std::unexpected(built.error());
     // The constraint build only fills observed/mask.  A caller-supplied
     // per-sample first heading is an independent conditioning input, so merge
@@ -376,7 +437,26 @@ kimodo_motion_features *finish_features(
     char *err, int len) {
     if (!generated) { set_error(m, err, len, generated.error()); return nullptr; }
     clear_error(m);
-    return new kimodo_motion_features{std::move(*generated)};
+    auto *handle = new kimodo_motion_features{std::move(*generated), {}};
+    handle->warnings.reserve(handle->value.constraint_warnings.size());
+    for (const kimodo::constraint_warning &warning : handle->value.constraint_warnings) {
+        kimodo_c_warning_storage stored;
+        stored.code = warning.code;
+        stored.feature = warning.feature;
+        stored.field = warning.field;
+        stored.message = warning.message;
+        stored.conflict_policy = warning.conflict_policy;
+        stored.joints = warning.joints;
+        stored.constraint_indices.assign(warning.constraint_indices.begin(),
+                                         warning.constraint_indices.end());
+        stored.frame = warning.frame;
+        stored.winning_constraint = static_cast<std::int64_t>(warning.winning_constraint);
+        stored.postprocess_winning_constraint = warning.postprocess_winning_constraint;
+        stored.ambiguous = warning.ambiguous;
+        stored.consistent_with_postprocess = warning.consistent_with_postprocess;
+        handle->warnings.push_back(std::move(stored));
+    }
+    return handle;
 }
 } // namespace
 extern "C" {
@@ -576,4 +656,59 @@ kimodo_motion *kimodo_motion_from_features(kimodo_model *m, const kimodo_motion_
 int kimodo_model_motion_dim(const kimodo_model *m) { return m && m->value ? static_cast<int>(m->value->info().motion_dim) : 0; }
 int kimodo_model_joints(const kimodo_model *m) { return m && m->value ? static_cast<int>(m->value->info().joints) : 0; }
 const char *kimodo_model_skeleton(const kimodo_model *m) { return m && m->value ? m->value->info().skeleton.c_str() : nullptr; }
+const char *kimodo_constraint_conflict_policy_name(kimodo_constraint_conflict_policy policy) {
+    int policy_kind = 0;
+    std::memcpy(&policy_kind, &policy, sizeof(policy_kind));
+    switch (policy_kind) {
+        case KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS:
+            return kimodo::constraint_conflict_policy_name(
+                kimodo::constraint_conflict_policy::upstream_last_wins);
+        case KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY:
+            return kimodo::constraint_conflict_policy_name(
+                kimodo::constraint_conflict_policy::deterministic_priority);
+    }
+    return "invalid";
+}
+int kimodo_constraint_conflict_policy_parse(const char *name) {
+    if (!name) return -1;
+    try {
+        const auto parsed = kimodo::parse_constraint_conflict_policy(name);
+        if (!parsed) return -1;
+        return static_cast<int>(*parsed);
+    } catch (...) {
+        return -1;
+    }
+}
+int kimodo_motion_features_constraint_warning_count(const kimodo_motion_features *features) {
+    return features ? static_cast<int>(features->warnings.size()) : 0;
+}
+int kimodo_motion_features_constraint_warning(const kimodo_motion_features *features, int index,
+                                              kimodo_constraint_warning *warning) {
+    if (!features || !warning || index < 0 ||
+        static_cast<std::size_t>(index) >= features->warnings.size() ||
+        warning->size < sizeof(kimodo_constraint_warning)) {
+        return -1;
+    }
+    const kimodo_c_warning_storage &stored = features->warnings[static_cast<std::size_t>(index)];
+    warning->code = stored.code.c_str();
+    warning->feature = stored.feature.c_str();
+    warning->field = stored.field.c_str();
+    warning->frame = stored.frame;
+    warning->winning_constraint = stored.winning_constraint;
+    warning->postprocess_winning_constraint = stored.postprocess_winning_constraint;
+    warning->joints = stored.joints.empty() ? nullptr : stored.joints.data();
+    warning->joint_count = static_cast<uint32_t>(stored.joints.size());
+    warning->constraint_indices =
+        stored.constraint_indices.empty() ? nullptr : stored.constraint_indices.data();
+    warning->constraint_count = static_cast<uint32_t>(stored.constraint_indices.size());
+    warning->message = stored.message.c_str();
+    warning->conflict_policy = stored.conflict_policy.c_str();
+    warning->ambiguous = stored.ambiguous ? 1U : 0U;
+    warning->consistent_with_postprocess = stored.consistent_with_postprocess ? 1U : 0U;
+    return 0;
+}
+int kimodo_motion_features_conflict_policy(const kimodo_motion_features *features) {
+    if (!features) return -1;
+    return static_cast<int>(features->value.conflict_policy);
+}
 }

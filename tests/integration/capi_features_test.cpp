@@ -497,6 +497,208 @@ void test_first_heading_e2e(const char *motion_gguf) {
 
 } // namespace
 
+void test_conflict_policy_options() {
+    assert(std::strcmp(kimodo_constraint_conflict_policy_name(
+                           KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS),
+                       "upstream_last_wins") == 0);
+    assert(std::strcmp(kimodo_constraint_conflict_policy_name(
+                           KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY),
+                       "deterministic_priority") == 0);
+    assert(std::strcmp(kimodo_constraint_conflict_policy_name(
+                           static_cast<kimodo_constraint_conflict_policy>(99)),
+                       "invalid") == 0);
+    assert(kimodo_constraint_conflict_policy_parse("priority") ==
+           KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY);
+    assert(kimodo_constraint_conflict_policy_parse("upstream") ==
+           KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS);
+    assert(kimodo_constraint_conflict_policy_parse("deterministic-priority") ==
+           KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY);
+    assert(kimodo_constraint_conflict_policy_parse("bogus") == -1);
+    assert(kimodo_constraint_conflict_policy_parse(nullptr) == -1);
+
+    const std::vector<float> embedding_values(4096, 0.1f);
+    const kimodo_embedding embedding{embedding_values.data(),
+                                     static_cast<std::uint32_t>(embedding_values.size())};
+    char error[512] = {};
+    kimodo_feature_options options{};
+    options.size = sizeof(options);
+    options.frames = 4;
+    options.num_samples = 1;
+    options.cfg_type = KIMODO_CFG_NOCFG;
+
+    // Invalid policy enum is rejected before any model lookup.
+    {
+        auto malformed = options;
+        malformed.conflict_policy = static_cast<kimodo_constraint_conflict_policy>(99);
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &malformed, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "conflict_policy") != nullptr);
+    }
+    // Valid policies reach the null-model check (proving option validation
+    // accepts them).
+    for (const auto policy : {KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS,
+                              KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY}) {
+        auto valid = options;
+        valid.conflict_policy = policy;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &valid, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid kimodo_feature_options") == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+    }
+    // ABI prefix extension: the original struct size (fields through
+    // first_heading_count; conflict_policy starts at the appended offset) is
+    // accepted and ignores trailing policy bytes; a size covering the policy
+    // field is honoured; a truncated prefix is rejected.
+    {
+        auto old_size = options;
+        old_size.size = static_cast<std::uint32_t>(offsetof(kimodo_feature_options, _abi_v1_padding));
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &old_size, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid kimodo_feature_options") == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+
+        auto old_full = options;
+        old_full.size = static_cast<std::uint32_t>(offsetof(kimodo_feature_options, conflict_policy));
+        old_full.conflict_policy = KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &old_full, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid kimodo_feature_options") == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+
+        auto policy_only = options;
+        policy_only.size = static_cast<std::uint32_t>(offsetof(kimodo_feature_options, conflict_policy) +
+                                                      sizeof(kimodo_constraint_conflict_policy));
+        policy_only.conflict_policy = KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &policy_only, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid kimodo_feature_options") == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+
+        auto truncated = options;
+        truncated.size = 16;
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &truncated, error, sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid kimodo_feature_options") != nullptr);
+    }
+    // Warning/policy accessors are null-safe.
+    assert(kimodo_motion_features_constraint_warning_count(nullptr) == 0);
+    assert(kimodo_motion_features_conflict_policy(nullptr) == -1);
+    kimodo_constraint_warning warning{};
+    warning.size = sizeof(warning);
+    assert(kimodo_motion_features_constraint_warning(nullptr, 0, &warning) == -1);
+    assert(kimodo_motion_features_constraint_warning(nullptr, 0, nullptr) == -1);
+}
+
+// Weight-gated: constraints_json generation surfaces structured warnings and
+// the selected policy through the C ABI (both upsteam default and unified
+// priority modes, including the old-size struct ABI path).
+void test_conflict_policy_warnings_e2e(const char *motion_gguf) {
+    char error[512] = {};
+    kimodo_runtime_options runtime{};
+    runtime.size = sizeof(runtime);
+    kimodo_model *model =
+        kimodo_model_load(motion_gguf, nullptr, nullptr, &runtime, error, sizeof(error));
+    assert(model != nullptr);
+    const int joints = kimodo_model_joints(model);
+    assert(joints > 0);
+
+    std::string constraints = "[{\"type\":\"fullbody\",\"frame_indices\":[0],\"local_joints_rot\":[[";
+    for (int joint = 0; joint < joints; ++joint) {
+        if (joint != 0) constraints += ",";
+        constraints += "[0.0,0.0,0.0]";
+    }
+    constraints += "]],\"root_positions\":[[0.1,0.9,0.2]],\"smooth_root_2d\":[[0.1,0.2]]},";
+    constraints += "{\"type\":\"root2d\",\"frame_indices\":[0],\"smooth_root_2d\":[[0.6,0.7]]}]";
+
+    const std::vector<float> embedding_values(4096, 0.1f);
+    const kimodo_embedding embedding{embedding_values.data(),
+                                     static_cast<std::uint32_t>(embedding_values.size())};
+    kimodo_feature_options options{};
+    options.size = sizeof(options);
+    options.seed = 7;
+    options.frames = 4;
+    options.num_samples = 1;
+    options.diffusion_steps = 1;
+    options.cfg_type = KIMODO_CFG_NOCFG;
+    options.constraints_json = constraints.c_str();
+
+    // 1. Default/upstream policy: warnings are structured on the handle.
+    {
+        error[0] = '\0';
+        kimodo_motion_features *features =
+            kimodo_generate_constraints(model, &embedding, &options, error, sizeof(error));
+        assert(features != nullptr);
+        assert(kimodo_motion_features_conflict_policy(features) ==
+               KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS);
+        const int warning_count = kimodo_motion_features_constraint_warning_count(features);
+        assert(warning_count >= 1);
+        bool saw_smooth_root = false;
+        for (int index = 0; index < warning_count; ++index) {
+            kimodo_constraint_warning warning{};
+            warning.size = sizeof(warning);
+            assert(kimodo_motion_features_constraint_warning(features, index, &warning) == 0);
+            assert(warning.code != nullptr && warning.message != nullptr &&
+                   warning.conflict_policy != nullptr);
+            assert(std::strcmp(warning.conflict_policy, "upstream_last_wins") == 0);
+            assert(warning.ambiguous == 0 && warning.consistent_with_postprocess == 0);
+            assert(warning.constraint_count == 2 && warning.constraint_indices != nullptr);
+            assert(warning.winning_constraint == 1); // root2d is the last JSON entry
+            assert(std::strstr(warning.message, "last JSON entry") != nullptr);
+            assert(std::strstr(warning.message, "--constraint-conflict-policy priority") != nullptr);
+            if (std::strcmp(warning.code, "overlapping_constraint_targets") == 0 &&
+                warning.feature != nullptr &&
+                std::strcmp(warning.feature, "smooth_root_pos") == 0 &&
+                warning.field != nullptr && std::strcmp(warning.field, "smooth_root_2d") == 0) {
+                saw_smooth_root = warning.frame == 0 && warning.winning_constraint == 1;
+            }
+        }
+        assert(saw_smooth_root);
+        // Invalid warning requests fail cleanly.
+        kimodo_constraint_warning undersized{};
+        undersized.size = 4;
+        assert(kimodo_motion_features_constraint_warning(features, 0, &undersized) == -1);
+        assert(kimodo_motion_features_constraint_warning(features, -1, &undersized) == -1);
+        assert(kimodo_motion_features_constraint_warning(features, warning_count, &undersized) == -1);
+        assert(kimodo_motion_features_constraint_warning(features, 0, nullptr) == -1);
+        kimodo_motion_features_free(features);
+    }
+
+    // 2. Deterministic priority policy: clean root2d/fullbody overlap resolves
+    // identically to Python post-processing and emits no warning.
+    {
+        auto priority = options;
+        priority.conflict_policy = KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY;
+        error[0] = '\0';
+        kimodo_motion_features *features =
+            kimodo_generate_constraints(model, &embedding, &priority, error, sizeof(error));
+        if (!features) std::printf("priority generate error: %s\n", error);
+        assert(features != nullptr);
+        assert(kimodo_motion_features_conflict_policy(features) ==
+               KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY);
+        assert(kimodo_motion_features_constraint_warning_count(features) == 0);
+        kimodo_motion_features_free(features);
+    }
+
+    // 3. Old-size (pre-policy) struct path: policy is ignored/defaulted to
+    // upstream, warnings still accessible.
+    {
+        auto legacy = options;
+        legacy.size = static_cast<std::uint32_t>(offsetof(kimodo_feature_options, conflict_policy));
+        legacy.conflict_policy = KIMODO_CONSTRAINT_CONFLICT_DETERMINISTIC_PRIORITY;
+        error[0] = '\0';
+        kimodo_motion_features *features =
+            kimodo_generate_features(model, &embedding, &legacy, error, sizeof(error));
+        assert(features != nullptr);
+        assert(kimodo_motion_features_conflict_policy(features) ==
+               KIMODO_CONSTRAINT_CONFLICT_UPSTREAM_LAST_WINS);
+        assert(kimodo_motion_features_constraint_warning_count(features) >= 1);
+        kimodo_motion_features_free(features);
+    }
+
+    kimodo_model_free(model);
+    std::printf("capi conflict policy/warnings e2e passed\n");
+}
+
 int main(int argc, char **argv) {
     test_backend_environment_policy();
     // ABI version and legacy surface.
@@ -678,6 +880,8 @@ int main(int argc, char **argv) {
     assert(kimodo_generate_text_features(nullptr, nullptr, &options, error, sizeof(error)) == nullptr);
     assert(std::strstr(error, "prompt") != nullptr);
 
+    test_conflict_policy_options();
+
     // Accessors are safe on null handles.
     assert(kimodo_motion_features_num_samples(nullptr) == 0);
     assert(kimodo_motion_features_frames(nullptr) == 0);
@@ -788,6 +992,7 @@ int main(int argc, char **argv) {
         test_first_heading_e2e(argv[1]);
         test_multistep_sampling_e2e(argv[1]);
         test_masked_graph_cache_e2e(argv[1]);
+        test_conflict_policy_warnings_e2e(argv[1]);
     } else {
         std::printf("SKIP weight-gated embedding batch e2e (no readable motion GGUF argument)\n");
     }

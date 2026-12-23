@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -221,6 +222,88 @@ void write_small_file(const std::filesystem::path &path, const char *text) {
     assert(output);
 }
 
+void test_conflict_policy_flags() {
+    using kimodo::constraint_conflict_policy;
+    // Default: upstream-compatible last JSON entry wins.
+    const cli_options defaults = parse_args({});
+    assert(!defaults.conflict_policy_given);
+    assert(defaults.conflict_policy == constraint_conflict_policy::upstream_last_wins);
+    assert(kimodo_cli::resolve_conflict_policy(defaults) ==
+           constraint_conflict_policy::upstream_last_wins);
+
+    // Long and inline spellings plus documented aliases.
+    for (const char *value : {"upstream", "upstream_last_wins", "last-wins"}) {
+        const cli_options parsed = parse_args({"--constraint-conflict-policy", value});
+        assert(parsed.conflict_policy_given);
+        assert(parsed.conflict_policy == constraint_conflict_policy::upstream_last_wins);
+        assert(kimodo_cli::resolve_conflict_policy(parsed) ==
+               constraint_conflict_policy::upstream_last_wins);
+    }
+    for (const char *value : {"priority", "deterministic", "deterministic_priority"}) {
+        const cli_options parsed = parse_args({"--constraint-conflict-policy", value});
+        assert(parsed.conflict_policy_given);
+        assert(parsed.conflict_policy == constraint_conflict_policy::deterministic_priority);
+        assert(kimodo_cli::resolve_conflict_policy(parsed) ==
+               constraint_conflict_policy::deterministic_priority);
+    }
+    {
+        const cli_options inline_priority = parse_args({"--constraint-conflict-policy=priority"});
+        assert(inline_priority.conflict_policy_given &&
+               inline_priority.conflict_policy == constraint_conflict_policy::deterministic_priority);
+        const cli_options inline_upstream = parse_args({"--constraint-conflict-policy=upstream"});
+        assert(inline_upstream.conflict_policy_given &&
+               inline_upstream.conflict_policy == constraint_conflict_policy::upstream_last_wins);
+    }
+    // Invalid/missing values fail while parsing, before any model load.
+    assert(parse_throws({"--constraint-conflict-policy", "bogus"}));
+    assert(parse_throws({"--constraint-conflict-policy=bogus"}));
+    assert(parse_throws({"--constraint-conflict-policy"}));
+    try {
+        (void)parse_args({"--constraint-conflict-policy", "bogus"});
+        assert(false);
+    } catch (const std::runtime_error &error) {
+        assert(std::string(error.what()).find("expected upstream or priority") != std::string::npos);
+    }
+
+#if !defined(_WIN32)
+    const char *saved = std::getenv("KIMODO_CONSTRAINT_CONFLICT_POLICY");
+    const std::string saved_value = saved ? saved : "";
+    const bool had_saved = saved != nullptr;
+    unsetenv("KIMODO_CONSTRAINT_CONFLICT_POLICY");
+    assert(kimodo_cli::resolve_conflict_policy(defaults) ==
+           constraint_conflict_policy::upstream_last_wins);
+    setenv("KIMODO_CONSTRAINT_CONFLICT_POLICY", "priority", 1);
+    assert(kimodo_cli::resolve_conflict_policy(defaults) ==
+           constraint_conflict_policy::deterministic_priority);
+    // Explicit upstream flag overrides env priority.
+    assert(kimodo_cli::resolve_conflict_policy(
+               parse_args({"--constraint-conflict-policy", "upstream"})) ==
+           constraint_conflict_policy::upstream_last_wins);
+    // Explicit priority flag overrides even an invalid environment value.
+    setenv("KIMODO_CONSTRAINT_CONFLICT_POLICY", "bogus", 1);
+    assert(kimodo_cli::resolve_conflict_policy(
+               parse_args({"--constraint-conflict-policy", "priority"})) ==
+           constraint_conflict_policy::deterministic_priority);
+    bool env_threw = false;
+    try {
+        (void)kimodo_cli::resolve_conflict_policy(defaults);
+    } catch (const std::runtime_error &error) {
+        env_threw = std::string(error.what()).find("KIMODO_CONSTRAINT_CONFLICT_POLICY") !=
+                    std::string::npos;
+    }
+    assert(env_threw);
+    // Env aliases parse with the same rules as the flag.
+    setenv("KIMODO_CONSTRAINT_CONFLICT_POLICY", "deterministic-priority", 1);
+    assert(kimodo_cli::resolve_conflict_policy(defaults) ==
+           constraint_conflict_policy::deterministic_priority);
+    if (had_saved) {
+        setenv("KIMODO_CONSTRAINT_CONFLICT_POLICY", saved_value.c_str(), 1);
+    } else {
+        unsetenv("KIMODO_CONSTRAINT_CONFLICT_POLICY");
+    }
+#endif
+}
+
 void test_server_path_policy() {
     const auto root = unique_test_directory("kimodo-cli-options-policy");
     const auto outside = unique_test_directory("kimodo-cli-options-outside");
@@ -304,6 +387,7 @@ int main() {
     test_strict_counts();
     test_cfg_resolution();
     test_early_option_validation();
+    test_conflict_policy_flags();
     test_server_path_policy();
     std::printf("cli options tests passed\n");
     return 0;

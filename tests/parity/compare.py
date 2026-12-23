@@ -1089,6 +1089,7 @@ def _global_positions_guard_probe(cli: str, work_dir: Path) -> dict[str, Any]:
     compile_command = [
         "g++", "-std=c++23", "-O2",
         f"-I{pc.REPO_ROOT / 'src' / 'constraint'}",
+        f"-I{pc.REPO_ROOT / 'include'}",
         f"-I{pc.REPO_ROOT / 'third_party'}",
         str(probe_source),
         "-L" + str(build_dir / "src" / "constraint"),
@@ -1156,6 +1157,7 @@ def compile_crop_move_probe(cli: str, work_dir: Path) -> dict[str, Any]:
     command = [
         "g++", "-std=c++23", "-O2",
         f"-I{pc.REPO_ROOT / 'src' / 'constraint'}",
+        f"-I{pc.REPO_ROOT / 'include'}",
         f"-I{pc.REPO_ROOT / 'third_party'}",
         str(source),
         "-L" + str(build_dir / "src" / "constraint"),
