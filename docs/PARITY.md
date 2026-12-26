@@ -8,7 +8,8 @@ change, build evidence) is
 the merged summary so a reviewer can see the whole vendoring decision in one
 place. Companion: [docs/FEATURE_PARITY.md](FEATURE_PARITY.md) (what is vendored
 and why), [docs/CONSTRAINT_INPUT_SPEC.md](CONSTRAINT_INPUT_SPEC.md) (semantics
-that must not drift).
+that must not drift), [docs/OFFICIAL_TORCH_CPU_COMPARISON.md](OFFICIAL_TORCH_CPU_COMPARISON.md)
+(official PyTorch CPU reference vs C++ diffusion numerical comparison).
 
 ## 1. Principle
 
