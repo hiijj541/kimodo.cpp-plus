@@ -35,6 +35,7 @@ src/
   model.{hpp,cpp}                  GGUF metadata/tensors, lazy model sessions
   gguf.{hpp,cpp}                   checked metadata and tensor lookup helpers
   text_encoder.{hpp,cpp}           LLM2Vec tokenizer/encoder abstraction
+  embedding_cache.hpp              bit-exact memory/disk text-embedding cache
   llama_bi.{hpp,cpp}               small bidirectional Llama graph and mean pooling
   llama3_tokenizer.{hpp,cpp}       Llama-3 byte-BPE tokenizer only
   denoiser.{hpp,cpp}               root/body transformer graphs
@@ -103,7 +104,8 @@ model handle: mmap motion GGUF + mmap text GGUF + CPU metadata
 
 generate(prompt):
   1. create/load text session on requested backend
-  2. tokenize, bidirectional Llama inference, mean-pool -> 4096 floats
+  2. tokenize (validates token count), then probe the bit-exact embedding cache
+     if enabled; on a miss run bidirectional Llama inference + mean-pool
   3. copy the embedding to host cache; destroy text session/backend buffers
   4. create/load motion session on requested backend
   5. upload [1,1,4096] embedding; run the complete DDIM loop
@@ -114,10 +116,23 @@ This is intentionally more conservative than upstream Python, which keeps its
 text encoder and denoiser objects alive.  It avoids their combined peak GPU
 allocation.  A later `--keep-text-loaded` option may trade VRAM for latency.
 
-The cache key is SHA-256 of text-model identity, adapter identity, tokenizer
-identity and exact UTF-8 prompt.  Cached embeddings are only valid for that
-identity and are stored as F32.  A `--embedding-npz`/C-API embedding input is
-also supported for denoiser-only validation and batch production.
+`src/embedding_cache.hpp` implements a bit-exact cache for the F32 LLM2Vec
+embeddings.  The process-wide in-memory LRU is enabled by default; an optional
+persistent disk cache (`KIMODO_TEXT_EMBEDDING_CACHE=disk`) stores one validated
+16464-byte little-endian entry per key with atomic temp-file/rename writes,
+bounded oldest-first eviction, and corrupt/truncated/wrong-key recovery.  The
+key is SHA-256 of a versioned, length-delimited serialization of the exact
+prompt bytes plus the encoder identity: canonical model/tokenizer paths, POSIX
+size/mtime/ctime/device/inode metadata, tokenizer full SHA-256, a GGUF
+metadata/sampled-window content fingerprint, backend/Vulkan or CPU capability
+identity, GGML version/commit, text layer-chunk/resident-limit/packed-LoRA
+switches, and format/numerics versions.  A hit returns byte-identical F32 data
+without reading layer weights or running the transformer graphs, while load
+still validates the model/tokenizer catalogs and missing/malformed models still
+fail even with a warm cache.  Full key/invalidation/storage semantics and
+defaults are documented in [docs/USAGE.md](USAGE.md) §9.4 and measurements in
+[docs/PROFILING.md](PROFILING.md).  A `--embedding-npz`/C-API embedding input
+is also supported for denoiser-only validation and batch production.
 
 ## Backend environment and process state
 

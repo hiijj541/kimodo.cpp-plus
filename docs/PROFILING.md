@@ -303,3 +303,293 @@ Progress goes only to stderr.  All output files and stdout were compared:
   thread-local reporter installed vs absent produced bit-identical
   `root_positions`/`local_rotations_xyzw`; the reporter wrote only to its test
   pipe.  The C/C++ APIs leave the hook null by default; no public ABI changed.
+
+## F32 mul_mat weight-stationary blocking (CPU, aarch64, 2026-12-26)
+
+### What changed
+
+The CPU fallback in `ggml/src/ggml-cpu/ggml-cpu.c`
+(`ggml_compute_forward_mul_mat`) split both the weight-row dimension (`nr0`)
+and the activation-column dimension (`nr1 = ne1 * ne2 * ne3`) into
+`chunk_size = 16` chunks and handed out `(row_chunk, column_chunk)` work items
+with row chunks innermost.  The existing `small_quantized_nr1` optimization
+(which keeps all columns in one chunk for 17–128 columns) deliberately
+required `ggml_is_quantized(src0->type)`, so it did not cover F32.
+
+For the motion transformer, `nr0` is 1024/2048/3072 and `nr1` is
+`(52 + frames) * unique_cfg_rows`: 106–136 for short single-prompt runs, 404 for
+150 frames with two CFG rows.  The old plan therefore used
+`ceil(nr1 / 16) = 7..26` column chunks, and every column chunk re-streamed the
+entire F32 weight matrix from L2/L3/DRAM.  Inside the F32 `2x2` NEON kernel the
+outer loop is over 16-column blocks and the inner loop is a 16-row block, so a
+16-row chunk's weight block (64 KiB for `K=1024`) plus one two-column activation
+tile (8 KiB) exceeded the 64 KiB L1D: weight rows were reloaded from L2/L3 for
+each column pair as well.
+
+The new F32 path keeps all `nr1` columns in one chunk (`nchunk1 = 1`) and
+parallelizes over weight-row chunks of at most 16 rows.  The row-block size is
+chosen so that the weight block plus one 2-column activation tile fits a 48 KiB
+L1 budget: `row_block = floor((48 KiB - 2*K*4) / (K*4))`, rounded down to an
+even number and clamped to 2..16.  This yields 10 rows for `K=1024` (48 KiB
+working set), 4 rows for `K=2048`, 14 rows for `K=737/738`, and up to 16 rows
+for smaller `K`.  Each work item owns a row block that stays in L1D while the
+kernel walks all column blocks and column pairs, so every weight row is loaded
+once per matmul and reused across all activation columns; the activation matrix
+is streamed once per row block, mostly from shared L3.
+
+Because every chunk spans at most 16 rows, the existing 16x16 inner kernels
+(`ggml_compute_forward_mul_mat_f32_2x2` and the generic
+`ggml_compute_forward_mul_mat_one_chunk`) and their exact per-output FMA order
+and reduction tree are unchanged.  Eligibility is conservative: contiguous
+F32/F32 matrices, `nr1 > 16`, `0 < ne00 <= 2048`, weight size `nr0*ne00*4 >=
+1 MiB`, `vec_dot_num_rows == 1`, non-NUMA, and at least `2*nth` row chunks
+(103–308 chunks for the motion projections, so 9–77 chunks per thread at 4
+threads).  Small per-slice attention matrices (33–163 KiB), the `K=4096`
+`embed_text` projection (16 MiB weights, once per transformer), `nr1 <= 16`
+timestep/heading projections, tiny root output projection, non-contiguous
+operands, multi-row dot kernels and NUMA systems keep the previous chunking and
+fallback.  `GGML_CPU_DISABLE_F32_WEIGHT_STATIONARY=1` is an A/B opt-out
+(initialized once in `ggml_cpu_init`, like `GGML_CPU_DISABLE_FUSION`); the
+default is enabled and bit-exact.
+
+### Observed motion shapes and weight streaming
+
+A temporary `GGML_CPU_F32_WS_LOG=1` counter was run for one SOMA v1.1 diffusion
+step (two unique CFG rows, `KIMODO_THREADS=4`) at 16 and 150 frames, then
+removed; the shapes/counts below are the observed values (per-step counts:
+16 layers × 2 root/body transformers = 32 calls for the four per-layer
+projections; setup/output once per transformer):
+
+| Projection | nr0 | K | nr1 (16f / 150f) | Weight MiB | Old column chunks | New row block / chunks | Weight MiB read/step before → after (16f) | before → after (150f) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `self_attn.in_proj` QKV | 3072 | 1024 | 136 / 404 | 12.0 | 9 / 26 | 10 / 308 | 3456 → 384 | 9984 → 384 |
+| `self_attn.out_proj` | 1024 | 1024 | 136 / 404 | 4.0 | 9 / 26 | 10 / 103 | 1152 → 128 | 3328 → 128 |
+| `linear1` MLP up | 2048 | 1024 | 136 / 404 | 8.0 | 9 / 26 | 10 / 205 | 2304 → 256 | 6656 → 256 |
+| `linear2` MLP down | 1024 | 2048 | 136 / 404 | 8.0 | 9 / 26 | 4 / 256 | 2304 → 256 | 6656 → 256 |
+| `input_linear` root/body (2 calls) | 1024 | 738 / 737 | 32 / 300 | 2.88+2.88 | 2 / 19 | 14 / 74 | 11.5 → 5.8 | 109.5 → 5.8 |
+| body `output_linear` (1 call) | 364 | 1024 | 32 / 300 | 1.42 | 2 / 19 | 10 / 37 | 2.84 → 1.42 | 27.0 → 1.42 |
+| `embed_text` root/body (2 calls) | 1024 | 4096 | 100 / 100 | 16.0 | 7 / 7 | unchanged (K>2048) | 224 → 224 | 224 → 224 |
+| attention scores `k·q` | 68/202 | 128 | 1088 / 3232 | 0.033/0.099 per slice | 68 / 202 | unchanged (<1 MiB) | tiny | tiny |
+| attention values `p·vᵀ` | 68/202 | 68/202 | 2048 / 2048 | 0.018/0.156 per slice | 128 / 128 | unchanged (<1 MiB) | tiny | tiny |
+
+Summing the four per-layer projections (the dominant 32 calls per step) gives
+**9.0 GiB → 1.0 GiB of weight reads per step at 16 frames (9.0× fewer)** and
+**26.0 GiB → 1.0 GiB at 150 frames (26.0× fewer)**; including `input_linear`,
+body output and the unchanged `embed_text` gives about 9.23 GiB → 1.23 GiB
+(7.5×) and 26.35 GiB → 1.23 GiB (21.5×) respectively.  These are logical stream bytes ignoring
+shared-cache residency; each 4–12 MiB weight matrix is distinct per layer and
+the 32 MiB/layer active set does not stay resident across layers, and the old
+2x2 kernel additionally re-read weight rows from L2 for each column pair.
+Eliminating those L2/L3 stalls is what matters: for one `3072x1024` QKV op at
+16 frames, the old kernel's weight-row L2 traffic is ~816 MiB (12 MiB × 68
+column pairs) plus activation traffic, versus ~12 MiB of weights read once plus
+308 row-block activation streams of 0.531 MiB (~164 MiB, largely shared L3) —
+roughly 4–5× less L1/L2 traffic.  At 150 frames the same comparison is ~2424
+MiB versus ~486 MiB activation + 12 MiB weights.  FLOPs are identical and the
+per-output arithmetic is unchanged: chunking only decides which thread/chunk
+computes each output, and the 2x2 kernel computes each of its four outputs with
+the exact `ggml_vec_dot_f32` FMA sequence and reduction tree (odd rows/columns
+and column-dimension boundaries take the existing scalar fallback).
+
+### Bit-exactness evidence
+
+`kimodo-f32-mul-mat-test` runs 19 shapes in a child process with
+`GGML_CPU_DISABLE_F32_WEIGHT_STATIONARY=1` and the parent with the default on,
+then compares every output byte-for-byte.  It covers the motion projections
+(K=1024/2048, N=17/33/136/201/404), odd row/column sizes, K=738 generic path,
+3D column grouping across `ne1` boundaries, 4D broadcast columns, a
+non-contiguous `src1` view, deliberately excluded shapes (K=4096, small
+weights, K=2, N=16), and the same shape at 1/4/8 threads (whose outputs are
+also asserted equal to each other).  All 19 cases are byte-identical.
+
+### Reference speed measurements (interleaved; thermal/scheduling noise)
+
+These numbers are reference evidence only.  The host is shared and its
+sustained throughput shifted during the session (an earlier quiet run measured
+shorter steps than the final interleaved sweep).  Three variants were rotated
+in interleaved order per replicate (baseline binary, optimized binary, and the
+optimized binary with `GGML_CPU_DISABLE_F32_WEIGHT_STATIONARY=1`), each in a
+fresh process; all output hashes were identical across variants and replicates.
+
+Full-model interleaved sweep (`KIMODO_BACKEND=cpu KIMODO_THREADS=4`, embedding
+path, seed 42, 5-step/5-step/3-step cases; step = median of
+`profile motion.diffusion_step` over executed steps, min–max in brackets;
+wall includes model load):
+
+| Case | Variant | Wall median (s) [min–max] | Step median (ms) [min–max] |
+|---|---|---:|---:|
+| v1.1, 16 frames, 5 steps (4 reps) | baseline | 7.350 [7.087–7.554] | 1284.3 [1183.3–1408.6] |
+| | optimized | **6.503** [6.223–6.605] | **1079.7** [1035.0–1315.0] |
+| | opt-out | 7.326 [7.266–7.386] | 1275.7 [1214.5–1378.0] |
+| v1.1, 60 frames, 5 steps (3 reps) | baseline | 11.205 [11.177–12.040] | 2093.8 [1968.1–2253.5] |
+| | optimized | **9.616** [9.575–10.544] | **1749.5** [1685.4–1956.9] |
+| | opt-out | 11.050 [11.046–11.195] | 2024.3 [1953.6–2080.4] |
+| v1.2, 150 frames, 3 steps (3 reps) | baseline | 13.622 [13.320–14.174] | 4125.9 [4019.8–4416.9] |
+| | optimized | **11.883** [11.870–12.098] | **3615.8** [3552.6–3815.2] |
+| | opt-out | 13.302 [13.180–13.450] | 4073.3 [4029.2–4202.2] |
+
+Relative to baseline, optimized per-step medians are 15.9% (16f), 16.4% (60f)
+and 12.4% (150f) lower (1.19×, 1.20× and 1.14× faster); wall medians are
+11.5%, 14.2% and 12.8% lower.  The opt-out is within −3.3%..−0.7% of baseline
+(noise), confirming the effect is from this change.  An earlier 4-replicate
+interleaved run at frames 16 in a quieter host state measured step-0 medians
+870.0 ms baseline / 683.8 ms optimized / 848.0 ms opt-out (1.27×).
+
+Isolated kernel microbenchmark (`/tmp` standalone ggml driver using the same
+baseline/optimized shared libraries; 40 iterations warm or 15 iterations with a
+64 MiB read-flush, pinned to big cores; every output hash matched baseline):
+
+| Shape (M×N×K) | 4-thread warm baseline → opt (ms) | 1-thread warm baseline → opt (ms) | 4-thread cold-flush baseline → opt (ms) |
+|---|---:|---:|---:|
+| 3072×136×1024 (QKV) | 12.63 → 9.95 (1.27×) | 43.78 → 33.51 (1.31×) | 14.00 → 11.86 (1.18×) |
+| 1024×136×1024 (out) | 3.67 → 3.09 (1.19×) | 12.48 → 10.89 (1.15×) | 5.17 → 5.36 (0.96×, noisy) |
+| 2048×136×1024 (linear1) | 7.81 → 6.47 (1.21×) | 28.27 → 21.92 (1.29×) | 10.31 → 7.39 (1.40×) |
+| 1024×136×2048 (linear2) | 8.40 → 7.89 (1.06×) | 27.55 → 24.11 (1.14×) | 8.88 → 8.78 (1.01×) |
+| 1024×136×738 (input_linear, generic path) | 4.11 → 4.96 (0.83×, very noisy min 4.00→3.90) | — | — |
+| 3072×404×1024 (QKV, 150f) | 36.65 → 29.01 (1.26×) | — | 40.12 → 30.23 (1.33×) |
+| 1024×404×1024 (out, 150f) | 11.19 → 9.98 (1.12×) | 36.69 → 31.74 (1.16×) | — |
+| 1024×404×2048 (linear2, 150f) | 23.34 → 23.90 (0.98×, min 21.36→20.74) | 81.96 → 71.25 (1.15×) | — |
+
+The F32 `2x2` wall is within a few percent of the per-core NEON FMA/load
+throughput limit on the big cores (the kernel was already at ~1 FMA/load), so
+the achievable gain is bounded by eliminating memory stalls rather than
+raising peak FMA throughput.  Results on the small/medium projections are
+consistently positive; the largest-K or very short matrices show run-to-run
+noise, and the generic `K=738` path's warm-cache median is not a reliable win
+(the full-model runs that include it are consistently faster).  This is why
+the change is defended by the logical traffic reduction above and the
+interleaved full-model results, not by any single timing sample.
+
+
+
+## Text embedding cache (CPU, aarch64, 2026-12-26)
+
+### Mechanism and where the work goes
+
+`src/embedding_cache.hpp` adds a bit-exact cache inside
+`llm_text_encoder::encode`.  Prompt tokenization and the existing
+`1..511` token-count validation still run on every call; only then is the
+SHA-256 cache key built and the process-wide in-memory LRU (default 64
+entries) and, when enabled, the persistent disk cache
+(`KIMODO_TEXT_EMBEDDING_CACHE=disk`) consulted.  On a miss the existing
+embedding-table read, 32
+transformer layers and final RMS norm/pooling run unchanged, then the 4096
+F32 results are stored only if all values are finite.  On a hit no layer
+weight tensor is read and no GGML graph is built or executed: the 4096 floats
+are returned directly from the memory cache or from a validated disk entry.
+
+The key is SHA-256 over a versioned length-delimited serialization of the
+exact prompt bytes plus the encoder identity (canonical model/tokenizer paths,
+POSIX size/mtime/ctime/device/inode, full tokenizer SHA-256, GGUF metadata and
+sampled-window model fingerprint, actual/requested backend, Vulkan device and
+parity switches or CPU feature flags, GGML version/commit, layer-chunk and
+resident-limit settings, packed-LoRA flag, and cache/numerics versions).
+Before each encode the file metadata is re-checked cheaply; a mid-process
+change bypasses the cache (`cache=stale`) instead of reading or writing a
+possibly stale entry.  Disk entries are 16464-byte little-endian records
+(`KMDEMB01` magic, version, dimensions, key digest, payload SHA-256, 4096 F32
+values), written through an exclusive same-directory temp file and atomic
+rename, validated for exact size/version/key/checksum/finiteness, removed only
+when the path still matches the inode/size/mtime that was read, and bounded by
+oldest-mtime eviction.  Full details are in [docs/USAGE.md](USAGE.md) §9.4.
+
+Identity fingerprinting at `llm_text_encoder::load` reads the 7.3 MB tokenizer
+in full (SHA-256) plus the first 256 KiB GGUF metadata prefix and 64 KiB
+midpoint/suffix windows of each large model file (384 KiB total for the
+monolithic Q4_K bundle).  With `KIMODO_TEXT_LAYER_CHUNK=4` this added about
+54–101 ms across host states (57 ms in the initial run, 101 ms in a slower
+state) to the ~204–218 ms Q4_K load
+(`profile text.cache_identity files=2 ms=...`), versus 7+ seconds for a fresh
+encode.  `KIMODO_TEXT_EMBEDDING_CACHE=off` skips fingerprinting entirely.
+
+### Reference measurements (profiling on)
+
+Reference runs with the real `Llama-3-Kimodo-Q4_K.gguf` bundle
+(4.39 GB, 16-token prompt) and `KIMODO_BACKEND=cpu KIMODO_THREADS=4
+KIMODO_TEXT_LAYER_CHUNK=4 KIMODO_TEXT_RESIDENT_LIMIT_MIB=512`, one process per
+row unless noted.  Wall times include model/tokenizer load; the host was
+shared and page-cache/thermal state varied, so treat these as reference
+evidence, not a benchmark guarantee:
+
+| Case | Wall | Notes |
+|---|---:|---|
+| fresh encode, cache off, baseline binary | 10.544 s | reference output sha256 `e55e3a38…08308a` |
+| fresh encode, cache off, optimized binary | 10.179 s | byte-identical to baseline; no fingerprinting |
+| disk cache miss (fresh encode) | 10.161 s | writes one 16464-byte entry; profile `cache=miss` |
+| disk cache hit, new process, empty memory cache | 0.348 s | profile `cache_hit=disk`; encode itself ~1 ms |
+| memory hit in process (`REPETITIONS=2`; first iteration disk hit, second memory hit) | 0.384 s total | second iteration profile `cache_hit=memory`; encode ~1.8 ms |
+| prompt 2 disk miss (baseline / optimized) | 7.658 s / 7.657 s | byte-identical; second entry; distinct output hash |
+| `KIMODO_TEXT_PACKED_LORA=0` (optimized, same cache dir) | 9.711 s | key/entry miss, output still byte-identical |
+| `KIMODO_TEXT_EMBEDDING_CACHE=off` with cache dir configured | 9.749 s | no directory/entry created, output byte-identical |
+| alias bundle path (hardlink model+tokenizer) miss | 9.763 s | canonical-path key miss, output byte-identical |
+| multi-prompt text, 2×8-frame segments, repeated prompt (baseline) | 23.291 s | encodes both segments |
+| multi-prompt text, optimized cold disk cache | 13.208 s | encodes segment 1, memory hit for segment 2 |
+| multi-prompt text, optimized warm process | 3.401 s | disk hit for segment 1, memory hit for segment 2; all outputs byte-identical to baseline |
+
+The real-bundle model test (six full encodes plus hits/recoveries/invalidations)
+passed in 45.10 s under CTest; in that test a memory hit measured 1.75 ms and a
+repaired-entry disk hit 0.75 ms per encode against 7.3–8.1 s fresh encodes.
+The single-prompt CLI cache test measured 8.01 s for the first process and a
+sub-second hit in the second process.  The physical work removed is structural:
+a fast encode reads/streams the quantized text model through all 32 layer
+graphs plus the embedding/final-norm graphs; a hit runs only tokenization,
+stat checks, one SHA-256 key and a cache lookup — zero transformer/LM forward
+passes and zero layer weight-tensor reads.
+
+### Invalidation and recovery spot checks
+
+The real-bundle model test (`kimodo-text-embedding-cache-test`, CTest) and
+the CLI test (`kimodo-text-embedding-cache-cli-test`) verify:
+
+* cache-disabled fresh encode vs cache-enabled first encode: byte-identical
+  (`memcmp`/SHA-256);
+* memory hit and cross-instance disk hit: byte-identical to the fresh encode;
+* prompt change: cache miss, distinct entry, output differs from prompt 1 and
+  matches the unsaved baseline encode;
+* corrupt/truncated disk entry: safe removal, re-encode, repaired file, next
+  disk hit byte-identical;
+* `KIMODO_TEXT_LAYER_CHUNK=4 → 8`: distinct key/entry, output still
+  byte-identical;
+* `KIMODO_TEXT_PACKED_LORA=0`: distinct key/entry, output byte-identical;
+* canonical bundle/tokenizer path change (hardlinked temporary bundle):
+  distinct key/entry, output byte-identical; additionally a real-bundle
+  same-path tokenizer-content spot check (copy a tokenizer beside a symlinked
+  model, then append one byte to that same tokenizer file: size/ctime/content
+  change) produced `cache=miss`, a second entry, and byte-identical output
+  (`/root/work/kimodo-plus/outputs/f32_opt_embed_cache/tokenizer_invalidation/`);
+* `KIMODO_TEXT_EMBEDDING_CACHE=off` with a cache directory configured: no
+  directory/entry created and output byte-identical;
+* missing model path, malformed/empty GGUF and incomplete component bundle
+  still fail at load even with a warm cache.
+
+The model-free `kimodo-embedding-cache-test` additionally covers SHA-256 test
+vectors, key field separation (including embedded NUL/UTF-8 prompts), every
+entry corruption class (magic/version/dimensions/key/checksum/truncation/
+extra bytes/non-finite), in-memory LRU bounds and thread safety, disk
+permissions (0700 directory / 0600 entry), atomic concurrent writers/readers,
+bounded eviction with unrelated-file preservation, symlink-entry rejection,
+cross-process persistence, file-stat/content fingerprint invalidation, config
+parsing, and an injected fake encoder (memory/disk hit, corrupt repair,
+identity mismatch, encoder error, non-finite output, disabled mode).
+
+### Limits and caveats
+
+* The full multi-GB model payload is not hashed per run; identity uses
+  metadata (size/mtime/ctime/device/inode) plus GGUF metadata and sampled
+  windows, with the tokenizer fully hashed.  Normal writes, renames and
+  same-size/same-mtime in-place replacement change ctime/inode and therefore
+  miss; an exotic modification that preserves ctime and stays outside the
+  sampled windows would not be seen on a POSIX filesystem that allowed it.
+* A hardlink or metadata operation on the model/tokenizer updates ctime and
+  conservatively invalidates existing entries (documented in USAGE §9.4).
+* `KIMODO_TEXT_LAYER_CHUNK=32` resident mode still uploads all layers during
+  `load`, before `encode`, so a cache hit saves compute but not that resident
+  upload.  `load` validates the GGUF catalog/tokenizer but does not read layer
+  weight payloads; a payload truncated only after catalog validation can be
+  served from a warm entry while a fresh encode would fail.
+* The reference timings above are from a shared, heterogeneous 8-core ARM
+  host (per `/proc/cpuinfo` MIDR part IDs: 4× `0xd46`, 3× `0xd4d`, 1× `0xd4e`)
+  with thermal/frequency drift; hits are small enough that load time and
+  filesystem state dominate process wall time, while miss timings vary by
+  ±20% between runs.  The CPU build has no Vulkan device; Vulkan identity
+  fields were verified by unit tests and code inspection, not on a GPU.

@@ -726,6 +726,9 @@ Flag notes:
   for pipes/CI/server; `KIMODO_PROGRESS=auto|on|off` provides the same setting
   and is overridden by an explicit CLI flag). Progress is display-only: stdout
   and every generated file stay byte-identical. See §9.2.
+- LLM2Vec prompt embeddings use a bit-exact bounded cache: in-memory by
+  default, optional persistent disk cache via `KIMODO_TEXT_EMBEDDING_CACHE=disk`
+  and `KIMODO_TEXT_EMBEDDING_CACHE_DIR`; see §9.4 for keying/invalidation rules.
 - `--server MOTION.gguf TEXT_BUNDLE` reads one tab-separated request per line
   (`TRANSITION STEPS SEED OUTPUT_DIR [FRAMES PROMPT.txt ...]`) and replies with
   `OK\t...` or `ERR\t...` (`TEXT_BUNDLE` may be `-` for a motion-only server,
@@ -1018,3 +1021,128 @@ constraints with different shared-ancestor/root poses are not solved
 simultaneously by Python post-processing (mirroring the existing
 `PARITY_VENDOR_LOG` §3.10 note); the deterministic order still selects the
 same winner for each shared cell.
+
+### 9.4 Text embedding cache
+
+LLM2Vec prompt embeddings (`4096` F32 values) can be cached so identical
+prompt bytes do not run the 8B text encoder again. A cache hit is bit-exact:
+it returns the exact IEEE-754 bytes a fresh encode produced, and only skips
+the embedding-table read, the 32 transformer layers and the final
+norm/pooling step. Prompt tokenization and token-count validation still run
+before every cache lookup. The default is a bounded **in-memory** cache, so
+normal runs create no files; persistent disk caching is opt-in.
+
+| Variable | Values / default | Effect |
+|---|---|---|
+| `KIMODO_TEXT_EMBEDDING_CACHE` | `off`, `memory`, `disk`; case-insensitive; unset/empty = `memory`, upgraded to `disk` when `KIMODO_TEXT_EMBEDDING_CACHE_DIR` is set | `off`/`0`/`false`/`no` disables all caching; `memory`/`on`/`1`/`true` enables only the process-wide cache; `disk`/`persistent` enables both memory and the persistent cache. Invalid values fail encoder load with an explicit error. |
+| `KIMODO_TEXT_EMBEDDING_CACHE_DIR` | path; default `${XDG_CACHE_HOME:-$HOME/.cache}/kimodo/text-embeddings` (Linux/macOS), `%LOCALAPPDATA%\kimodo\text-embeddings` (Windows), or a per-UID temp directory when neither is set | Disk cache directory. Setting it without `KIMODO_TEXT_EMBEDDING_CACHE` enables `disk`; an explicit `memory` or `off` setting wins and ignores the directory. Relative paths are relative to the current working directory. |
+| `KIMODO_TEXT_EMBEDDING_CACHE_MAX_ENTRIES` | integer `1..1000000`; default `1024` (about 16 MiB) | Bound on persistent entries. After a write, the oldest entries by modification time are removed until the bound holds; unrelated files in the directory are ignored. |
+| `KIMODO_TEXT_EMBEDDING_CACHE_MEMORY_ENTRIES` | integer `1..1000000`; default `64` (about 1 MiB) | Bound on the process-wide in-memory LRU cache. |
+
+Examples:
+
+```sh
+# Default in-memory cache: repeated segments / server requests / the optional
+# kmd-encode repetition count hit memory and skip the encoder.
+build/kmd-encode generated/llm2vec-text-q4_k prompt.txt out.f32 2
+
+# Persistent cache shared by separate CLI/server processes (operator-controlled
+# directory). The first process misses; later processes report cache_hit=disk.
+KIMODO_BACKEND=cpu KIMODO_PROFILE=1 \
+KIMODO_TEXT_EMBEDDING_CACHE=disk \
+KIMODO_TEXT_EMBEDDING_CACHE_DIR=/var/cache/kimodo/text-embeddings \
+  build/kmd-encode /models/Llama-3-Kimodo-Q4_K.gguf prompt.txt out.f32
+
+# Disable caching entirely (neither memory nor disk).
+KIMODO_TEXT_EMBEDDING_CACHE=off build/kmd-generate model.gguf text-bundle \
+  --text "A person walks forward." --frames 16 --steps 5 --features-out out
+```
+
+What is cached and how invalidations work:
+
+* **Key:** SHA-256 over a versioned, length-delimited encoding of the exact
+  prompt bytes (arbitrary UTF-8/binary bytes, embedded NULs and newlines
+  included) plus the encoder identity. Prompt reuse is therefore exact-byte
+  reuse; trailing whitespace or a newline difference is a miss.
+* **Model/tokenizer identity:** canonical absolute path(s) (monolithic model
+  file or every expected component `.gguf`, plus `tokenizer.gguf`), file size,
+  mtime, ctime, device/inode on POSIX, a full SHA-256 of the tokenizer file,
+  and a content fingerprint of the GGUF weights: files up to 1 MiB are hashed
+  in full; multi-GiB monoliths hash the 256 KiB metadata prefix plus 64 KiB
+  midpoint and suffix windows. The full multi-GB payload is deliberately not
+  hashed on every run (it would read ~4.4 GB before a cache hit); ctime/inode
+  changes catch in-place writes and replacements even when size and mtime are
+  restored. Metadata changes that alter ctime (for example creating a hardlink
+  to the model) also cause a conservative miss.
+* **Runtime identity:** the actual backend (`cpu` or `vulkan`) and the
+  requested `KIMODO_BACKEND` selection, Vulkan device description and
+  F32-parity environment switches when applicable, CPU
+  architecture/feature flags for the CPU backend, GGML version/commit,
+  `KIMODO_TEXT_LAYER_CHUNK` and `KIMODO_TEXT_RESIDENT_LIMIT_MIB` (resolved
+  at load), `KIMODO_TEXT_PACKED_LORA`, cache key/entry format versions, and an
+  encoder numerics version constant. `KIMODO_THREADS` is not keyed because
+  per-output arithmetic is thread-count independent. Changing a keyed switch
+  (even one such as layer chunking whose output is expected to stay
+  bit-identical) conservatively misses and writes a separate entry. Changing
+  the model/tokenizer path, content or any of these factors can never return a
+  stale embedding.
+* **Mid-process changes:** before each encode the file metadata is re-checked
+  cheaply; if a model/tokenizer file changed after the encoder was loaded, the
+  cache is bypassed for that call and no entry is written (`cache=stale` in the
+  profile output).
+
+Load/error behavior:
+
+* `llm_text_encoder::load` still validates the model path, tokenizer file,
+  GGUF catalog/required tensors and cache configuration before any lookup.
+  Missing or malformed models/tokenizers still fail with the same errors even
+  when a warm cache exists; a hit never bypasses encoder initialization.
+* On a hit the layer weight tensors are not read and no transformer graph is
+  executed. With resident mode (`KIMODO_TEXT_LAYER_CHUNK=32` and a bundle under
+  `KIMODO_TEXT_RESIDENT_LIMIT_MIB`) weights are still loaded during `load`
+  before `encode`, so a hit saves compute but not that initial resident upload.
+  Because weight payload bytes are deliberately not read on a hit, a bundle
+  whose header/catalog is valid but whose tensor data was truncated after the
+  entry was created could still return the cached embedding; a fresh encode of
+  that bundle would fail.
+* Encoder failures are returned and never cached; non-finite encoder outputs
+  are returned unchanged but are never stored (entries also reject NaN/Inf on
+  read). Disk I/O failures (`ENOSPC`, read-only directory, etc.) are
+  best-effort: encoding still succeeds and the failed store is silently
+  skipped.
+
+Persistent format, safety and bounds:
+
+* One entry per key: `<64-hex-key>.kmdemb`, exactly 16464 bytes, little-endian:
+  8-byte magic `KMDEMB01`, `u32` entry version (`1`), `u32` dimensions
+  (`4096`), 32-byte key digest, 32-byte SHA-256 of the payload, and 4096
+  IEEE-754 F32 values. No prompt text is stored.
+* Writes create a unique same-directory temporary file
+  (`.<hex>.<pid>.<counter>.tmp`, mode `0600`, `O_EXCL|O_NOFOLLOW` on POSIX),
+  write all bytes, close, and atomically rename over the destination. Newly
+  created cache directories use mode `0700` (existing directory permissions
+  are left untouched). Concurrent readers see either a complete old entry or a
+  complete new entry, never a partial file.
+* Readers validate exact size, magic, version, dimensions, key digest, payload
+  checksum and finiteness of all 4096 values. Corrupt, truncated, wrong-key,
+  wrong-checksum or non-finite entries are treated as misses and removed only
+  if the path still refers to the same inode/size/mtime that was read (so a
+  concurrent good replacement is not deleted); the subsequent encode repairs
+  the entry. Symlinks are never followed for entries (`O_NOFOLLOW`), and a
+  planted symlink is removed without touching its target. A hit touches the
+  entry mtime, making the oldest-first eviction pass approximate LRU.
+* Cache entries are keyed and validated per backend/CPU/GPU/GGML build, so a
+  shared directory is safe across processes of the same build; it should still
+  be writable only by the owning account (treat it like any other per-user
+  cache). Server path confinement is unchanged: the cache directory comes only
+  from the server operator's environment, prompt bytes are hashed, and client
+  paths never enter cache filenames.
+
+Profiling: with `KIMODO_PROFILE=1`, load prints
+`profile text.cache_identity files=N ms=...`; a miss appends `cache=miss` or
+`cache=stale` to the existing `profile text.encode` line; a hit prints the same
+fields with zero encode phases plus `cache_hit=memory` or `cache_hit=disk`.
+`kmd-encode`'s per-iteration `profile text.encode_ms` consequently drops from
+seconds to about a millisecond on repeats. Measured hit/miss timings and the
+identity-fingerprinting load overhead are recorded in
+[docs/PROFILING.md](PROFILING.md).

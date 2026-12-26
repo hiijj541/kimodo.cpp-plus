@@ -2,6 +2,7 @@
 // src/llama-graph.cpp at 78ec4c378031811671d1c76a067acbee4f4c56ce as a
 // reference. No llama.cpp source is copied.
 #include "llm_text_encoder.hpp"
+#include "embedding_cache.hpp"
 #include "llm_tokenizer.hpp"
 #include "profile.hpp"
 
@@ -69,6 +70,55 @@ bool packed_lora_enabled() noexcept {
     const char *value = std::getenv("KIMODO_TEXT_PACKED_LORA");
     return !value || std::string_view(value) != "0";
 }
+
+std::string env_or_unset(const char * name) {
+    const char * value = std::getenv(name);
+    return value ? std::string(value) : std::string("<unset>");
+}
+
+std::string text_encoder_arch_identity() {
+#if defined(__aarch64__)
+    return "aarch64";
+#elif defined(__x86_64__)
+    return "x86_64";
+#elif defined(__arm__)
+    return "arm";
+#elif defined(__riscv)
+    return "riscv";
+#else
+    return "unknown";
+#endif
+}
+
+std::string text_encoder_cpu_feature_identity() {
+    std::array<char, 256> buffer{};
+    const int written = std::snprintf(buffer.data(), buffer.size(),
+        "sse3=%d,ssse3=%d,avx=%d,avx_vnni=%d,avx2=%d,bmi2=%d,f16c=%d,fma=%d,"
+        "avx512=%d,avx512_vbmi=%d,avx512_vnni=%d,avx512_bf16=%d,amx_int8=%d,"
+        "neon=%d,arm_fma=%d,fp16_va=%d,dotprod=%d,matmul_int8=%d,sve=%d,sve_cnt=%d,"
+        "sme=%d,sme2=%d,riscv_v=%d,rvv_vlen=%d,vsx=%d,vxe=%d,wasm=%d,llamafile=%d",
+        ggml_cpu_has_sse3(), ggml_cpu_has_ssse3(), ggml_cpu_has_avx(),
+        ggml_cpu_has_avx_vnni(), ggml_cpu_has_avx2(), ggml_cpu_has_bmi2(),
+        ggml_cpu_has_f16c(), ggml_cpu_has_fma(), ggml_cpu_has_avx512(),
+        ggml_cpu_has_avx512_vbmi(), ggml_cpu_has_avx512_vnni(),
+        ggml_cpu_has_avx512_bf16(), ggml_cpu_has_amx_int8(),
+        ggml_cpu_has_neon(), ggml_cpu_has_arm_fma(), ggml_cpu_has_fp16_va(),
+        ggml_cpu_has_dotprod(), ggml_cpu_has_matmul_int8(), ggml_cpu_has_sve(),
+        ggml_cpu_get_sve_cnt(), ggml_cpu_has_sme(), ggml_cpu_has_sme2(),
+        ggml_cpu_has_riscv_v(), ggml_cpu_get_rvv_vlen(), ggml_cpu_has_vsx(),
+        ggml_cpu_has_vxe(), ggml_cpu_has_wasm_simd(), ggml_cpu_has_llamafile());
+    if (written <= 0 || static_cast<std::size_t>(written) >= buffer.size())
+        return "cpu_features_overflow";
+    return buffer.data();
+}
+
+#if defined(KIMODO_HAVE_GGML_VULKAN)
+std::string text_encoder_vulkan_device_identity() {
+    std::array<char, 256> description{};
+    ggml_backend_vk_get_device_description(0, description.data(), description.size());
+    return std::string(description.data());
+}
+#endif
 
 int cpu_thread_count() noexcept {
     unsigned threads = std::max(1U, std::thread::hardware_concurrency());
@@ -468,7 +518,7 @@ ggml_tensor *repeat_kv(ggml_context *ctx, ggml_tensor *x, int64_t seq) {
 }
 
 ggml_tensor *layer_graph(ggml_context *ctx, ggml_tensor *x, ggml_tensor *positions,
-                         const component &model, int64_t seq) {
+                         const component &model, int64_t seq, bool packed_lora) {
     auto base = [&](const char *name, ggml_tensor *value) {
         const std::string prefix(name);
         auto *weight = model.tensor((prefix + "_base.weight").c_str());
@@ -520,7 +570,7 @@ ggml_tensor *layer_graph(ggml_context *ctx, ggml_tensor *x, ggml_tensor *positio
     // once avoids two redundant RMS norms plus their casts and scale ops.
     auto *attn_input = norm(ctx, residual, attn_norm);
     ggml_tensor *q, *k, *v;
-    if (packed_lora_enabled()) {
+    if (packed_lora) {
         auto *low_rank = packed_low_rank("attn_q_proj", "attn_k_proj", "attn_v_proj", attn_input);
         q = project_lora("attn_q_proj", attn_input, low_rank_view(low_rank, 0));
         k = project_lora("attn_k_proj", attn_input, low_rank_view(low_rank, 1));
@@ -547,7 +597,7 @@ ggml_tensor *layer_graph(ggml_context *ctx, ggml_tensor *x, ggml_tensor *positio
         linear("attn_o_proj", ggml_reshape_2d(ctx, attention, hidden, seq)));
     auto *hidden_norm = norm(ctx, output, ffn_norm);
     ggml_tensor *gate, *up;
-    if (packed_lora_enabled()) {
+    if (packed_lora) {
         auto *low_rank = packed_low_rank("ffn_gate_proj", "ffn_up_proj", nullptr, hidden_norm);
         gate = ggml_silu(ctx, project_lora("ffn_gate_proj", hidden_norm, low_rank_view(low_rank, 0)));
         up = project_lora("ffn_up_proj", hidden_norm, low_rank_view(low_rank, 1));
@@ -560,7 +610,8 @@ ggml_tensor *layer_graph(ggml_context *ctx, ggml_tensor *x, ggml_tensor *positio
 }
 
 std::vector<float> run_layer_chunk(std::span<const std::unique_ptr<component>> layers,
-                                   const std::vector<float> &input, ggml_backend_t backend) {
+                                   const std::vector<float> &input, ggml_backend_t backend,
+                                   bool packed_lora) {
     const int64_t seq = static_cast<int64_t>(input.size() / hidden);
     auto *ctx = ggml_init({128ULL * 1024ULL * 1024ULL, nullptr, true});
     if (!ctx) throw std::runtime_error("layer chunk graph allocation failed");
@@ -570,7 +621,8 @@ std::vector<float> run_layer_chunk(std::span<const std::unique_ptr<component>> l
     auto *positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, seq);
     ggml_set_input(state);
     ggml_set_input(positions);
-    for (const auto &layer : layers) state = layer_graph(ctx, state, positions, *layer, seq);
+    for (const auto &layer : layers)
+        state = layer_graph(ctx, state, positions, *layer, seq, packed_lora);
     auto *graph = ggml_new_graph(ctx);
     ggml_build_forward_expand(graph, state);
     auto *buffer = ggml_backend_alloc_ctx_tensors(ctx, backend);
@@ -584,6 +636,80 @@ std::vector<float> run_layer_chunk(std::span<const std::unique_ptr<component>> l
         throw std::runtime_error("layer chunk graph failed");
     return read_output(state);
 }
+
+std::string build_text_encoder_cache_identity(
+        bool component_bundle, const std::filesystem::path & source,
+        const std::filesystem::path & directory, const std::filesystem::path & tokenizer_path,
+        const std::string & backend_name, int layer_chunk, uintmax_t resident_limit,
+        std::vector<text_embedding_file_identity> & files) {
+    auto add_file = [&](const std::filesystem::path & file_path, std::string role,
+                        text_embedding_file_fingerprint_kind kind) {
+        auto fingerprint = text_embedding_fingerprint_file(file_path, kind);
+        if (!fingerprint) throw std::runtime_error(fingerprint.error());
+        fingerprint->role = std::move(role);
+        files.push_back(std::move(*fingerprint));
+    };
+    if (component_bundle) {
+        add_file(source / "embedding.gguf", "embedding.gguf",
+                 text_embedding_file_fingerprint_kind::sampled_gguf);
+        for (int i = 0; i < 32; ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "layer-%02d.gguf", i);
+            add_file(source / name, name, text_embedding_file_fingerprint_kind::sampled_gguf);
+        }
+        add_file(source / "final-norm.gguf", "final-norm.gguf",
+                 text_embedding_file_fingerprint_kind::sampled_gguf);
+    } else {
+        add_file(source, "model.gguf", text_embedding_file_fingerprint_kind::sampled_gguf);
+    }
+    add_file(tokenizer_path, "tokenizer.gguf",
+             text_embedding_file_fingerprint_kind::full_content);
+
+    std::string identity;
+    text_embedding_append_field(identity, "cache_key_version",
+        std::to_string(text_embedding_cache_key_version));
+    // Bump when the text-encoder graph or numeric implementation changes.
+    text_embedding_append_field(identity, "encoder_numerics_version", "1");
+    text_embedding_append_field(identity, "bundle_shape",
+        component_bundle ? "components" : "monolithic");
+    if (component_bundle) {
+        auto canonical_directory = text_embedding_canonical_path(directory);
+        if (!canonical_directory) throw std::runtime_error(canonical_directory.error());
+        text_embedding_append_field(identity, "bundle_directory", *canonical_directory);
+    }
+    text_embedding_append_field(identity, "backend", backend_name);
+    text_embedding_append_field(identity, "requested_backend",
+                                env_or_unset("KIMODO_BACKEND"));
+    if (backend_name == "vulkan") {
+        for (const char * name : {"GGML_VK_DISABLE_COOPMAT", "GGML_VK_DISABLE_COOPMAT2",
+                                  "GGML_VK_DISABLE_F16", "GGML_VK_VISIBLE_DEVICES"}) {
+            text_embedding_append_field(identity, name, env_or_unset(name));
+        }
+#if defined(KIMODO_HAVE_GGML_VULKAN)
+        text_embedding_append_field(identity, "vulkan_device",
+                                    text_encoder_vulkan_device_identity());
+#endif
+    }
+    text_embedding_append_field(identity, "layer_chunk", std::to_string(layer_chunk));
+    text_embedding_append_field(identity, "resident_limit_bytes",
+        resident_limit == std::numeric_limits<uintmax_t>::max()
+            ? std::string("max") : std::to_string(resident_limit));
+    const char * ggml_version_string = ggml_version();
+    const char * ggml_commit_string = ggml_commit();
+    text_embedding_append_field(identity, "ggml_version",
+                                ggml_version_string ? ggml_version_string : "");
+    text_embedding_append_field(identity, "ggml_commit",
+                                ggml_commit_string ? ggml_commit_string : "");
+    text_embedding_append_field(identity, "arch", text_encoder_arch_identity());
+    if (backend_name == "cpu") {
+        text_embedding_append_field(identity, "cpu_features",
+                                    text_encoder_cpu_feature_identity());
+    }
+    for (const auto & file : files) {
+        text_embedding_append_file_identity(identity, file);
+    }
+    return identity;
+}
 } // namespace
 
 struct llm_text_encoder::impl {
@@ -592,10 +718,23 @@ struct llm_text_encoder::impl {
     std::unique_ptr<llm_tokenizer> tokenizer;
     ggml_backend_t backend = nullptr;
     int layer_chunk = 8;
+    uintmax_t resident_limit = std::numeric_limits<uintmax_t>::max();
+    std::string backend_name = "cpu";
+    text_embedding_cache_config cache_config;
+    std::string cache_identity;
+    std::vector<text_embedding_file_identity> cache_files;
+    bool cache_identity_ready = false;
     std::unique_ptr<component> embedding;
     std::vector<std::unique_ptr<component>> layers;
     std::unique_ptr<component> final_norm;
     mutable std::mutex encode_mutex;
+    bool cache_identity_matches_current() const {
+        if (!cache_identity_ready) return false;
+        for (const auto & file : cache_files) {
+            if (!text_embedding_file_stat_matches(file)) return false;
+        }
+        return true;
+    }
     std::unique_ptr<component> load_embedding() {
         if (monolithic)
             return open_component(*monolithic, backend, component_kind::embedding);
@@ -652,18 +791,26 @@ std::expected<std::unique_ptr<llm_text_encoder>, std::string> llm_text_encoder::
     auto result = std::unique_ptr<llm_text_encoder>(new llm_text_encoder);
     result->impl_ = std::make_unique<impl>();
 #if defined(KIMODO_HAVE_GGML_VULKAN)
-    if (use_vulkan() && ggml_backend_vk_get_device_count()) result->impl_->backend = ggml_backend_vk_init(0);
+    if (use_vulkan() && ggml_backend_vk_get_device_count()) {
+        result->impl_->backend = ggml_backend_vk_init(0);
+        if (result->impl_->backend) result->impl_->backend_name = "vulkan";
+    }
 #endif
     if (!result->impl_->backend) {
         result->impl_->backend = ggml_backend_cpu_init();
         if (!result->impl_->backend) return std::unexpected("cannot initialize text backend");
         ggml_backend_cpu_set_n_threads(result->impl_->backend, cpu_thread_count());
+        result->impl_->backend_name = "cpu";
     }
     auto tokenizer = llm_tokenizer::load(tokenizer_path.string());
     if (!tokenizer) return std::unexpected(tokenizer.error());
     result->impl_->directory = directory;
     result->impl_->tokenizer = std::move(*tokenizer);
     result->impl_->layer_chunk = layer_chunk_size();
+    result->impl_->resident_limit = resident_limit_bytes();
+    auto cache_config = text_embedding_cache_config_from_environment();
+    if (!cache_config) return std::unexpected(cache_config.error());
+    result->impl_->cache_config = *cache_config;
     uintmax_t bundle_bytes = 0;
     if (component_bundle) {
         for (const auto &entry : std::filesystem::directory_iterator(path))
@@ -673,7 +820,20 @@ std::expected<std::unique_ptr<llm_text_encoder>, std::string> llm_text_encoder::
         result->impl_->monolithic = open_monolithic(path);
         bundle_bytes = std::filesystem::file_size(path) + std::filesystem::file_size(tokenizer_path);
     }
-    if (result->impl_->layer_chunk == 32 && bundle_bytes <= resident_limit_bytes()) {
+    if (result->impl_->cache_config.mode != text_embedding_cache_mode::off) {
+        const auto started = std::chrono::steady_clock::now();
+        result->impl_->cache_identity = build_text_encoder_cache_identity(
+            component_bundle, path, directory, tokenizer_path,
+            result->impl_->backend_name, result->impl_->layer_chunk,
+            result->impl_->resident_limit, result->impl_->cache_files);
+        result->impl_->cache_identity_ready = true;
+        if (profile_enabled()) {
+            std::fprintf(stderr, "profile text.cache_identity files=%zu ms=%.3f\n",
+                         result->impl_->cache_files.size(),
+                         profile_elapsed_ms(started));
+        }
+    }
+    if (result->impl_->layer_chunk == 32 && bundle_bytes <= result->impl_->resident_limit) {
         const auto started = std::chrono::steady_clock::now();
         result->impl_->embedding = result->impl_->load_embedding();
         result->impl_->layers.reserve(32);
@@ -685,7 +845,7 @@ std::expected<std::unique_ptr<llm_text_encoder>, std::string> llm_text_encoder::
     } else if (profile_enabled() && result->impl_->layer_chunk == 32) {
         std::fprintf(stderr, "profile text.resident_skipped bundle_mib=%.2f limit_mib=%.2f\n",
                      static_cast<double>(bundle_bytes) / (1024.0 * 1024.0),
-                     static_cast<double>(resident_limit_bytes()) / (1024.0 * 1024.0));
+                     static_cast<double>(result->impl_->resident_limit) / (1024.0 * 1024.0));
     }
     return result;
 } catch (const std::exception &error) { return std::unexpected(error.what()); }
@@ -696,97 +856,132 @@ std::expected<std::array<float, 4096>, std::string> llm_text_encoder::encode(std
     auto ids = impl_->tokenizer->encode(prompt);
     if (!ids) return std::unexpected(ids.error());
     if (ids->size() < 2 || ids->size() > 512) return std::unexpected("prompt token count must be in 1..511 excluding BOS");
-    std::vector<float> state;
-    double embedding_ms = 0.0, layers_ms = 0.0, final_ms = 0.0;
-    {
-        const auto started = std::chrono::steady_clock::now();
-        std::unique_ptr<component> temporary;
-        component *embedding = impl_->embedding.get();
-        std::vector<int32_t> embedding_indices;
-        if (embedding) {
-            embedding_indices.reserve(ids->size());
-            for (const int id : *ids) embedding_indices.push_back(static_cast<int32_t>(id));
-        } else {
-            auto selection = impl_->load_embedding_for_tokens(*ids);
-            temporary = std::move(selection.weights);
-            embedding = temporary.get();
-            embedding_indices = std::move(selection.row_indices);
-        }
-        auto *weight = embedding->tensor("token_embedding.weight");
-        if (!weight) throw std::runtime_error("text bundle missing token_embedding.weight");
-        if (embedding_indices.size() != ids->size())
-            throw std::runtime_error("text embedding index mapping mismatch");
-        auto *ctx = ggml_init({2ULL * 1024ULL * 1024ULL, nullptr, true});
-        if (!ctx) throw std::runtime_error("embedding graph allocation failed");
-        auto cleanup = std::unique_ptr<ggml_context, decltype(&ggml_free)>(ctx, ggml_free);
-        auto *indices = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, ids->size());
-        ggml_set_input(indices);
-        auto *rows = ggml_get_rows(ctx, weight, indices);
-        auto *graph = ggml_new_graph(ctx); ggml_build_forward_expand(graph, rows);
-        auto *buffer = ggml_backend_alloc_ctx_tensors(ctx, impl_->backend);
-        if (!buffer) throw std::runtime_error("embedding graph backend allocation failed");
-        auto release = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>(buffer, ggml_backend_buffer_free);
-        ggml_backend_tensor_set(indices, embedding_indices.data(), 0,
-                                embedding_indices.size() * sizeof(int32_t));
-        if (ggml_backend_graph_compute(impl_->backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("embedding graph failed");
-        state = read_output(rows);
-        embedding_ms = profile_elapsed_ms(started);
+    const bool packed_lora = packed_lora_enabled();
+    const auto &cache_config = impl_->cache_config;
+    const bool cache_enabled =
+        cache_config.mode != text_embedding_cache_mode::off && impl_->cache_identity_ready;
+    const bool identity_matches = cache_enabled && impl_->cache_identity_matches_current();
+    text_embedding_cache_digest cache_key{};
+    if (identity_matches) {
+        cache_key = make_text_embedding_cache_key(
+            impl_->cache_identity, prompt, packed_lora ? "1" : "0");
     }
-    {
-        const auto started = std::chrono::steady_clock::now();
-        // Eight layers fit comfortably within GGML's default graph capacity.
-        // A resident 32-layer model keeps every weight buffer alive while
-        // executing four bounded graphs, avoiding both re-upload and the
-        // oversized-graph failure of treating residency as graph fusion.
-        constexpr int max_graph_layers = 8;
-        const int graph_chunk = std::min(impl_->layer_chunk, max_graph_layers);
-        for (int first = 0; first < 32; first += graph_chunk) {
-            if (!impl_->layers.empty()) {
-                const auto count = static_cast<size_t>(std::min(graph_chunk, 32 - first));
-                state = run_layer_chunk(std::span(impl_->layers).subspan(static_cast<size_t>(first), count),
-                                        state, impl_->backend);
-                continue;
+    const char * const miss_label = !cache_enabled ? ""
+        : (identity_matches ? "miss" : "stale");
+
+    auto run_encode = [&]() -> std::expected<text_embedding_vector, std::string> {
+        std::vector<float> state;
+        double embedding_ms = 0.0, layers_ms = 0.0, final_ms = 0.0;
+        {
+            const auto started = std::chrono::steady_clock::now();
+            std::unique_ptr<component> temporary;
+            component *embedding = impl_->embedding.get();
+            std::vector<int32_t> embedding_indices;
+            if (embedding) {
+                embedding_indices.reserve(ids->size());
+                for (const int id : *ids) embedding_indices.push_back(static_cast<int32_t>(id));
+            } else {
+                auto selection = impl_->load_embedding_for_tokens(*ids);
+                temporary = std::move(selection.weights);
+                embedding = temporary.get();
+                embedding_indices = std::move(selection.row_indices);
             }
-            std::vector<std::unique_ptr<component>> layers;
-            for (int i = first; i < std::min(first + graph_chunk, 32); ++i)
-                layers.push_back(impl_->load_layer(i));
-            state = run_layer_chunk(layers, state, impl_->backend);
+            auto *weight = embedding->tensor("token_embedding.weight");
+            if (!weight) throw std::runtime_error("text bundle missing token_embedding.weight");
+            if (embedding_indices.size() != ids->size())
+                throw std::runtime_error("text embedding index mapping mismatch");
+            auto *ctx = ggml_init({2ULL * 1024ULL * 1024ULL, nullptr, true});
+            if (!ctx) throw std::runtime_error("embedding graph allocation failed");
+            auto cleanup = std::unique_ptr<ggml_context, decltype(&ggml_free)>(ctx, ggml_free);
+            auto *indices = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, ids->size());
+            ggml_set_input(indices);
+            auto *rows = ggml_get_rows(ctx, weight, indices);
+            auto *graph = ggml_new_graph(ctx); ggml_build_forward_expand(graph, rows);
+            auto *buffer = ggml_backend_alloc_ctx_tensors(ctx, impl_->backend);
+            if (!buffer) throw std::runtime_error("embedding graph backend allocation failed");
+            auto release = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>(buffer, ggml_backend_buffer_free);
+            ggml_backend_tensor_set(indices, embedding_indices.data(), 0,
+                                    embedding_indices.size() * sizeof(int32_t));
+            if (ggml_backend_graph_compute(impl_->backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("embedding graph failed");
+            state = read_output(rows);
+            embedding_ms = profile_elapsed_ms(started);
         }
-        layers_ms = profile_elapsed_ms(started);
-    }
-    const auto final_started = std::chrono::steady_clock::now();
-    std::unique_ptr<component> temporary_final;
-    component *final = impl_->final_norm.get();
-    if (!final) {
-        temporary_final = impl_->load_final_norm();
-        final = temporary_final.get();
-    }
-    auto *weight = final->tensor("final_norm.weight");
-    if (!weight) throw std::runtime_error("text bundle missing final_norm.weight");
-    auto *ctx = ggml_init({8ULL * 1024ULL * 1024ULL, nullptr, true});
-    if (!ctx) throw std::runtime_error("final norm graph allocation failed");
-    auto cleanup = std::unique_ptr<ggml_context, decltype(&ggml_free)>(ctx, ggml_free);
-    auto *input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hidden, ids->size()); ggml_set_input(input);
-    auto *normalized = ggml_rms_norm(ctx, input, 1e-5F);
-    auto *output = ggml_mul(ctx, normalized, ggml_repeat(ctx, ggml_cast(ctx, weight, GGML_TYPE_F32), normalized));
-    auto *graph = ggml_new_graph(ctx); ggml_build_forward_expand(graph, output);
-    auto *buffer = ggml_backend_alloc_ctx_tensors(ctx, impl_->backend);
-    if (!buffer) throw std::runtime_error("final norm graph backend allocation failed");
-    auto release = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>(buffer, ggml_backend_buffer_free);
-    ggml_backend_tensor_set(input, state.data(), 0, state.size() * sizeof(float));
-    if (ggml_backend_graph_compute(impl_->backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("final norm graph failed");
-    state = read_output(output);
-    std::array<float, 4096> pooled{};
-    for (size_t token = 1; token < ids->size(); ++token)
-        for (size_t dim = 0; dim < pooled.size(); ++dim) pooled[dim] += state[token * pooled.size() + dim];
-    for (float &value : pooled) value /= float(ids->size() - 1);
-    final_ms = profile_elapsed_ms(final_started);
-    if (profile_enabled()) {
+        {
+            const auto started = std::chrono::steady_clock::now();
+            // Eight layers fit comfortably within GGML's default graph capacity.
+            // A resident 32-layer model keeps every weight buffer alive while
+            // executing four bounded graphs, avoiding both re-upload and the
+            // oversized-graph failure of treating residency as graph fusion.
+            constexpr int max_graph_layers = 8;
+            const int graph_chunk = std::min(impl_->layer_chunk, max_graph_layers);
+            for (int first = 0; first < 32; first += graph_chunk) {
+                if (!impl_->layers.empty()) {
+                    const auto count = static_cast<size_t>(std::min(graph_chunk, 32 - first));
+                    state = run_layer_chunk(std::span(impl_->layers).subspan(static_cast<size_t>(first), count),
+                                            state, impl_->backend, packed_lora);
+                    continue;
+                }
+                std::vector<std::unique_ptr<component>> layers;
+                for (int i = first; i < std::min(first + graph_chunk, 32); ++i)
+                    layers.push_back(impl_->load_layer(i));
+                state = run_layer_chunk(layers, state, impl_->backend, packed_lora);
+            }
+            layers_ms = profile_elapsed_ms(started);
+        }
+        const auto final_started = std::chrono::steady_clock::now();
+        std::unique_ptr<component> temporary_final;
+        component *final = impl_->final_norm.get();
+        if (!final) {
+            temporary_final = impl_->load_final_norm();
+            final = temporary_final.get();
+        }
+        auto *weight = final->tensor("final_norm.weight");
+        if (!weight) throw std::runtime_error("text bundle missing final_norm.weight");
+        auto *ctx = ggml_init({8ULL * 1024ULL * 1024ULL, nullptr, true});
+        if (!ctx) throw std::runtime_error("final norm graph allocation failed");
+        auto cleanup = std::unique_ptr<ggml_context, decltype(&ggml_free)>(ctx, ggml_free);
+        auto *input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, hidden, ids->size()); ggml_set_input(input);
+        auto *normalized = ggml_rms_norm(ctx, input, 1e-5F);
+        auto *output = ggml_mul(ctx, normalized, ggml_repeat(ctx, ggml_cast(ctx, weight, GGML_TYPE_F32), normalized));
+        auto *graph = ggml_new_graph(ctx); ggml_build_forward_expand(graph, output);
+        auto *buffer = ggml_backend_alloc_ctx_tensors(ctx, impl_->backend);
+        if (!buffer) throw std::runtime_error("final norm graph backend allocation failed");
+        auto release = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>(buffer, ggml_backend_buffer_free);
+        ggml_backend_tensor_set(input, state.data(), 0, state.size() * sizeof(float));
+        if (ggml_backend_graph_compute(impl_->backend, graph) != GGML_STATUS_SUCCESS) throw std::runtime_error("final norm graph failed");
+        state = read_output(output);
+        text_embedding_vector pooled{};
+        for (size_t token = 1; token < ids->size(); ++token)
+            for (size_t dim = 0; dim < pooled.size(); ++dim) pooled[dim] += state[token * pooled.size() + dim];
+        for (float &value : pooled) value /= float(ids->size() - 1);
+        final_ms = profile_elapsed_ms(final_started);
+        if (profile_enabled()) {
+            if (miss_label[0] == '\0') {
+                std::fprintf(stderr,
+                             "profile text.encode tokens=%zu embedding_ms=%.3f layers_ms=%.3f final_ms=%.3f total_ms=%.3f resident=%d\n",
+                             ids->size(), embedding_ms, layers_ms, final_ms, profile_elapsed_ms(encode_started),
+                             impl_->layers.empty() ? 0 : 1);
+            } else {
+                std::fprintf(stderr,
+                             "profile text.encode tokens=%zu embedding_ms=%.3f layers_ms=%.3f final_ms=%.3f total_ms=%.3f resident=%d cache=%s\n",
+                             ids->size(), embedding_ms, layers_ms, final_ms, profile_elapsed_ms(encode_started),
+                             impl_->layers.empty() ? 0 : 1, miss_label);
+            }
+        }
+        return pooled;
+    };
+
+    bool hit_memory = false;
+    bool hit_disk = false;
+    auto cached = text_embedding_cached_encode(
+        cache_config, cache_key, identity_matches, run_encode,
+        process_text_embedding_memory_cache(), &hit_memory, &hit_disk);
+    if (cached && (hit_memory || hit_disk) && profile_enabled()) {
         std::fprintf(stderr,
-                     "profile text.encode tokens=%zu embedding_ms=%.3f layers_ms=%.3f final_ms=%.3f total_ms=%.3f resident=%d\n",
-                     ids->size(), embedding_ms, layers_ms, final_ms, profile_elapsed_ms(encode_started),
-                     impl_->layers.empty() ? 0 : 1);
+                     "profile text.encode tokens=%zu embedding_ms=0.000 layers_ms=0.000 final_ms=0.000 total_ms=%.3f resident=%d cache_hit=%s\n",
+                     ids->size(), profile_elapsed_ms(encode_started),
+                     impl_->layers.empty() ? 0 : 1, hit_memory ? "memory" : "disk");
     }
-    return pooled;
+    return cached;
 } catch (const std::exception &error) { return std::unexpected(error.what()); }
 } // namespace kimodo::detail

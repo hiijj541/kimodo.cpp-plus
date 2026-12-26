@@ -199,6 +199,13 @@ if(EXISTS "${KIMODO_GGML_SOURCE_DIR}/CMakeLists.txt")
   target_include_directories(kimodo-llm-text-session-parity PRIVATE src)
   target_link_libraries(kimodo-llm-text-session-parity PRIVATE ggml ${KIMODO_VK_LIBS})
   target_compile_definitions(kimodo-llm-text-session-parity PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
+  add_executable(kimodo-text-embedding-cache-test
+    tests/text_embedding_cache_model_test.cpp src/llm_text_encoder.cpp src/llm_tokenizer.cpp)
+  target_include_directories(kimodo-text-embedding-cache-test PRIVATE src)
+  target_link_libraries(kimodo-text-embedding-cache-test PRIVATE ggml ${KIMODO_VK_LIBS})
+  target_compile_definitions(kimodo-text-embedding-cache-test PRIVATE KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
+  add_executable(kimodo-f32-mul-mat-test tests/f32_mul_mat_test.cpp)
+  target_link_libraries(kimodo-f32-mul-mat-test PRIVATE ggml)
 endif()
 if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   add_executable(kimodo-capi-test tests/capi_test.cpp)
@@ -212,6 +219,11 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
   target_include_directories(kimodo-diffusion-test PRIVATE src)
   target_link_libraries(kimodo-diffusion-test PRIVATE kimodo)
   add_test(NAME kimodo-diffusion-test COMMAND kimodo-diffusion-test)
+  # Model-free unit tests for the bit-exact text-embedding cache (keying,
+  # serialization, LRU bounds, disk atomicity/corruption/concurrency, config).
+  add_executable(kimodo-embedding-cache-test tests/embedding_cache_test.cpp)
+  target_include_directories(kimodo-embedding-cache-test PRIVATE src)
+  add_test(NAME kimodo-embedding-cache-test COMMAND kimodo-embedding-cache-test)
   # T8 integration unit tests (pure C++; no GGML weights required).
   add_subdirectory(tests/integration)
   find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -269,6 +281,21 @@ if(BUILD_TESTING AND KIMODO_BUILD_TESTS)
     add_test(NAME kimodo-llm-text-session-cpu
       COMMAND "${CMAKE_COMMAND}" -E env KIMODO_BACKEND=cpu "$<TARGET_FILE:kimodo-llm-text-session-parity>" "${KIMODO_LLM_TEXT_BUNDLE}" "${KIMODO_LLM_TEXT_FIXTURE}")
     set_tests_properties(kimodo-llm-text-session-cpu PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME kimodo-text-embedding-cache-test
+      COMMAND kimodo-text-embedding-cache-test "${KIMODO_LLM_TEXT_BUNDLE}")
+    set_tests_properties(kimodo-text-embedding-cache-test PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE
+      ENVIRONMENT "KIMODO_BACKEND=cpu;KIMODO_THREADS=4;KIMODO_TEXT_LAYER_CHUNK=4;KIMODO_TEXT_RESIDENT_LIMIT_MIB=512")
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME kimodo-text-embedding-cache-cli-test
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/text_embedding_cache_cli_test.py"
+          "$<TARGET_FILE:kmd-encode>" "${KIMODO_LLM_TEXT_BUNDLE}")
+      set_tests_properties(kimodo-text-embedding-cache-cli-test PROPERTIES
+        SKIP_RETURN_CODE 77 TIMEOUT 1200 RUN_SERIAL TRUE)
+    endif()
+    add_test(NAME kimodo-f32-mul-mat-test COMMAND kimodo-f32-mul-mat-test)
+    set_tests_properties(kimodo-f32-mul-mat-test PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 300)
     if(KIMODO_ENABLE_VULKAN AND TARGET ggml-vulkan)
       add_test(NAME kimodo-llm-text-session-vulkan
         COMMAND kimodo-llm-text-session-parity "${KIMODO_LLM_TEXT_BUNDLE}" "${KIMODO_LLM_TEXT_FIXTURE}")

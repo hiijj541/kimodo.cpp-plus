@@ -556,6 +556,10 @@ demo's `--comparisons` option (comparison view at
 The text encoder is still LLM2Vec Llama-3 8B, quantized with the same tooling
 as before (`kmd-quantize-text`, `kmd-pack-text`); the motion denoiser now also
 accepts user constraints and can emit raw features for the Python stage.
+Prompt embeddings use a bit-exact bounded cache (in-memory by default;
+`KIMODO_TEXT_EMBEDDING_CACHE=disk` plus `KIMODO_TEXT_EMBEDDING_CACHE_DIR` adds
+a persistent per-key cache) so repeated prompts, multi-prompt segments and
+server requests can skip the encoder; see [docs/USAGE.md](docs/USAGE.md) §9.4.
 
 ## Repository layout (plus additions)
 
