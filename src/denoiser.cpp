@@ -4,6 +4,7 @@
 #include "motion_graph_cache.hpp"
 #include "cfg_dedup.hpp"
 #include "diffusion.hpp"
+#include "perturbation.hpp"
 #include "profile.hpp"
 #include "progress.hpp"
 
@@ -635,13 +636,15 @@ std::expected<std::vector<float>, std::string> run_separated_cfg_denoiser_condit
                                         1, frames, text_weight, constraint_weight);
 }
 
-std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned_batch(
+namespace {
+std::expected<std::vector<float>, std::string> sample_batch_impl(
     const ggml_motion_weights &weights, std::span<const float> initial_noise,
     std::span<const float> embeddings, std::span<const float> observed,
     std::span<const float> observed_mask, std::span<const float> headings,
     std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
     unsigned steps, cfg_type mode, float text_weight, float constraint_weight,
-    progress_reporter *progress) {
+    progress_reporter *progress, const diffusion_perturbation_plan *perturbation_plan,
+    std::string_view snapshot_label) {
     const std::size_t dim = weights.motion_dim();
     if (!dim || !batch || !frames || initial_noise.size() != batch*frames*dim)
         return std::unexpected("invalid initial motion noise dimensions");
@@ -656,17 +659,50 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
     if (!pad_mask.empty() && pad_mask.size() != batch*frames)
         return std::unexpected("invalid attention padding mask dimensions");
     auto schedule=make_cosine_schedule(1000,steps); if(!schedule)return std::unexpected(schedule.error());
+    diffusion_perturbation_binding perturbation;
+    bool perturbed = false;
+    if (perturbation_plan && !perturbation_plan->empty()) {
+        auto bound = bind_diffusion_perturbation_plan(*perturbation_plan, steps, batch,
+                                                      frames, dim, snapshot_label);
+        if (!bound) return std::unexpected(bound.error());
+        perturbation = std::move(*bound);
+        perturbed = true;
+    }
     std::vector<float> state(initial_noise.begin(),initial_noise.end()), next(state.size());
     std::vector<float> timesteps(batch);
     for(unsigned i=steps;i-->0;) {
         const auto step_started = std::chrono::steady_clock::now();
         std::fill(timesteps.begin(), timesteps.end(), float(schedule->use_timesteps[i]));
+        if (perturbed) {
+            auto applied = apply_diffusion_perturbations(
+                perturbation, i, perturbation_target::state, state.data(), state.size());
+            if (!applied) return std::unexpected(applied.error());
+            auto snapshot = write_diffusion_snapshots(
+                perturbation, i, perturbation_target::state, state.data(), state.size());
+            if (!snapshot) return std::unexpected(snapshot.error());
+        }
         auto clean=run_cfg_denoiser_conditioned(weights, mode, state, embeddings, observed,
                                                 observed_mask, timesteps, headings, pad_mask,
                                                 batch, frames, text_weight, constraint_weight);
         if(!clean)return std::unexpected(clean.error());
+        if (perturbed) {
+            auto applied = apply_diffusion_perturbations(
+                perturbation, i, perturbation_target::clean, clean->data(), clean->size());
+            if (!applied) return std::unexpected(applied.error());
+            auto snapshot = write_diffusion_snapshots(
+                perturbation, i, perturbation_target::clean, clean->data(), clean->size());
+            if (!snapshot) return std::unexpected(snapshot.error());
+        }
         auto stepped=ddim_step(*schedule,i,state.data(),clean->data(),next.data(),state.size());
         if(!stepped)return std::unexpected(stepped.error());
+        if (perturbed) {
+            auto applied = apply_diffusion_perturbations(
+                perturbation, i, perturbation_target::state_after, next.data(), next.size());
+            if (!applied) return std::unexpected(applied.error());
+            auto snapshot = write_diffusion_snapshots(
+                perturbation, i, perturbation_target::state_after, next.data(), next.size());
+            if (!snapshot) return std::unexpected(snapshot.error());
+        }
         state.swap(next);
         if (progress)
             progress->on_denoise_step(static_cast<std::uint64_t>(steps - i), steps);
@@ -674,6 +710,32 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
             std::fprintf(stderr, "profile motion.diffusion_step index=%u ms=%.3f\n", i, profile_elapsed_ms(step_started));
     }
     return state;
+}
+} // namespace
+
+std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned_batch(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embeddings, std::span<const float> observed,
+    std::span<const float> observed_mask, std::span<const float> headings,
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    unsigned steps, cfg_type mode, float text_weight, float constraint_weight,
+    progress_reporter *progress) {
+    return sample_batch_impl(weights, initial_noise, embeddings, observed, observed_mask,
+                             headings, pad_mask, batch, frames, steps, mode, text_weight,
+                             constraint_weight, progress, nullptr, {});
+}
+
+std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned_batch(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embeddings, std::span<const float> observed,
+    std::span<const float> observed_mask, std::span<const float> headings,
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    unsigned steps, cfg_type mode, float text_weight, float constraint_weight,
+    progress_reporter *progress, const diffusion_perturbation_plan *perturbation_plan,
+    std::string_view snapshot_label) {
+    return sample_batch_impl(weights, initial_noise, embeddings, observed, observed_mask,
+                             headings, pad_mask, batch, frames, steps, mode, text_weight,
+                             constraint_weight, progress, perturbation_plan, snapshot_label);
 }
 
 std::expected<std::vector<float>, std::string> sample_motion_from_noise(
@@ -684,6 +746,18 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise(
     return sample_motion_from_noise_conditioned_batch(weights, initial, embedding, {}, {}, headings, {},
                                                       1, frames, steps, cfg_type::separated,
                                                       text_weight, constraint_weight, progress);
+}
+
+std::expected<std::vector<float>, std::string> sample_motion_from_noise(
+    const ggml_motion_weights &weights, std::span<const float> initial,
+    std::span<const float> embedding, std::size_t frames, unsigned steps,
+    float text_weight, float constraint_weight, progress_reporter *progress,
+    const diffusion_perturbation_plan *perturbation_plan, std::string_view snapshot_label) {
+    const float headings[1] = {0.f};
+    return sample_motion_from_noise_conditioned_batch(
+        weights, initial, embedding, {}, {}, headings, {}, 1, frames, steps,
+        cfg_type::separated, text_weight, constraint_weight, progress, perturbation_plan,
+        snapshot_label);
 }
 
 std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned(
@@ -697,5 +771,19 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
                                                       observed_mask, headings, {}, 1, frames,
                                                       steps, cfg_type::separated, text_weight,
                                                       constraint_weight, progress);
+}
+
+std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned(
+    const ggml_motion_weights &weights, std::span<const float> initial,
+    std::span<const float> embedding, std::span<const float> observed,
+    std::span<const float> observed_mask, float heading, std::size_t frames,
+    unsigned steps, float text_weight, float constraint_weight,
+    progress_reporter *progress, const diffusion_perturbation_plan *perturbation_plan,
+    std::string_view snapshot_label) {
+    const float headings[1] = {heading};
+    return sample_motion_from_noise_conditioned_batch(
+        weights, initial, embedding, observed, observed_mask, headings, {}, 1, frames, steps,
+        cfg_type::separated, text_weight, constraint_weight, progress, perturbation_plan,
+        snapshot_label);
 }
 }

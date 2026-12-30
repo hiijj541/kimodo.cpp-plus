@@ -41,6 +41,7 @@ src/
   denoiser.{hpp,cpp}               root/body transformer graphs
   transformer.{hpp,cpp}            LayerNorm, MHA, MLP, positional/timestep ops
   diffusion.{hpp,cpp}              schedule, CFG and DDIM update
+  perturbation.{hpp,cpp}           opt-in per-step diffusion perturbations and raw-F32 snapshots
   motion_rep.{hpp,cpp}             normalise/inverse/root-local conversion
   skeleton.{hpp,cpp}               immutable SMPL-X/SOMA/G1 metadata and FK
   export.{hpp,cpp}                 NPZ/JSON initially; GLB later

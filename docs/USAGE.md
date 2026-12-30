@@ -1146,3 +1146,293 @@ fields with zero encode phases plus `cache_hit=memory` or `cache_hit=disk`.
 seconds to about a millisecond on repeats. Measured hit/miss timings and the
 identity-fingerprinting load overhead are recorded in
 [docs/PROFILING.md](PROFILING.md).
+
+### 9.5 Diffusion perturbation and snapshot export (opt-in)
+
+The DDIM sampling loop can optionally inject user-controlled perturbations at
+any step and export the intermediate state at selected steps. The feature is
+**disabled by default**: without a plan (or with a plan whose `perturbations`
+array is empty and no `snapshots` section), every existing CLI, library and
+C-API path executes the original sampling code and produces byte-for-byte
+identical output. An empty *plan string* means disabled; plan text supplied to
+the API/CLI must be a valid JSON object (`{"version":1}` is the empty plan; an
+empty/malformed plan file is rejected). Snapshot export never modifies the sampled
+state, so enabling it does not change the final output (verified bit-for-bit
+by tests).
+
+#### Step index convention
+
+The `step` field is the DDIM schedule index `i` exactly as used by the
+sampling loop (`src/denoiser.cpp`), the `index` argument of `ddim_step()`, the
+`schedule.use_timesteps[i]` lookup, and the `profile motion.diffusion_step
+index=i` profile line. Valid values are integers `0..steps-1`. The loop
+executes them in **descending order** `steps-1, steps-2, ..., 0`: the first
+executed DDIM step is `steps-1` and the last executed step is `0`. For example
+with `--steps 4`, entries for `step` 3/2/1/0 apply to the 1st/2nd/3rd/4th
+executed steps respectively. In multi-prompt/sequence mode each segment runs
+its own full DDIM loop, so the plan applies to every segment with the same
+step indexing.
+
+#### Plan JSON schema
+
+The plan is a JSON object (UTF-8, maximum nesting depth 256, unknown fields
+and duplicate object fields rejected). Hard limits (all rejected with a
+structured error): plan JSON at most 16 MiB, at most 100,000 perturbation
+entries, at most 10,000 snapshot steps, each `noise_file` at most 64 MiB, and
+the aggregate `noise_file` payload across all operations at most 128 MiB. File
+sizes are inspected against the per-file and aggregate budgets before any
+payload is allocated/read.
+
+```json
+{
+  "version": 1,
+  "perturbations": [
+    {
+      "step": 99,
+      "target": "state",
+      "kind": "bias",
+      "bias": [0.1, 0.0, 0.0, 0.0]
+    }
+  ],
+  "snapshots": {
+    "steps": [99, 50, 0],
+    "stage": ["state", "state_after"],
+    "dir": "out/snapshots",
+    "prefix": "run"
+  }
+}
+```
+
+* `version` (required): integer `1`.
+* `perturbations` (optional): array of operations. Each operation requires:
+  * `step`: integer in `0..steps-1` (see above).
+  * `target`: `"state"`, `"clean"` or `"state_after"`:
+    * `state` — the normalized state `x_t` immediately before the denoiser
+      call (after any earlier `state` entries for this step).
+    * `clean` — the CFG-reduced clean prediction `pred_xstart` after the
+      denoiser call and immediately before `ddim_step()`.
+    * `state_after` — the updated state `x_{t-1}` produced by `ddim_step()`
+      (before the state swap; it becomes `x_t` of the next step and the final
+      normalized output after the last executed step `0`).
+  * `kind`: one of `noise_file`, `gaussian`, `bias`, `scale`, `affine`.
+* `snapshots` (optional): see below.
+
+Multiple entries for the same `(step, target)` are applied in JSON array
+order. Entries for different targets within one step always run in the fixed
+phase order `state` -> denoiser -> `clean` -> `ddim_step` -> `state_after`,
+regardless of their array positions. All parameter numbers must be finite
+F32 values (`1e39` is rejected); non-finite results are rejected with a
+structured error instead of corrupting the state.
+
+#### Perturbation kinds and exact arithmetic
+
+All tensor values are normalized motion-representation F32 values in row-major
+`[batch, frames, motion_dim]` order (`k = 0 .. batch*frames*motion_dim-1`;
+feature index `d = k % motion_dim`). A parameter (`bias`, `scale`, a noise
+file, or an array) may have length `1` (scalar, broadcast to all elements),
+`motion_dim` (per-feature vector broadcast over every batch/frame), or exactly
+`batch*frames*motion_dim` (full tensor); any other length is a structured
+error at bind time. All arithmetic uses IEEE-754 binary32 with each operation
+separately rounded (the implementation is compiled with `-ffp-contract=off`,
+so no FMA contraction occurs):
+
+| kind | required/optional fields | exact operation for element `k` |
+|---|---|---|
+| `bias` | `bias` required; `scale`/`file`/`seed` forbidden | `x'[k] = x[k] + bias[k]` |
+| `scale` | `scale` required; `bias`/`file`/`seed` forbidden | `x'[k] = scale[k] * x[k]` |
+| `affine` | at least one of `scale`, `bias`; `file`/`seed` forbidden | `t = (scale present) ? scale[k] * x[k] : x[k]`; `x'[k] = (bias present) ? t + bias[k] : t` |
+| `noise_file` | `file` required; optional `scale`, `bias` | `n[k]` = broadcast file value; `t = (scale present) ? scale[k] * n[k] : n[k]`; `u = x[k] + t`; `x'[k] = (bias present) ? u + bias[k] : u` |
+| `gaussian` | `seed` required; optional `scale`, `bias`; `file` forbidden | `n[k]` = deterministic Gaussian sample (below); same formula as `noise_file` |
+
+`noise_file` loads a raw F32 file (native/little-endian IEEE-754 binary32
+values, exactly like `features.f32`; byte size must be a positive multiple of
+4, at most 64 MiB, and every value must be finite). Paths are resolved
+relative to the current working directory (absolute paths are used as-is).
+All referenced files are size-inspected against the per-file and aggregate
+(128 MiB) budgets before any payload is read, then read and finite-validated
+while parsing the plan. The CLI validates the plan early (including noise
+files) before loading the model and generation parses it again, so referenced
+files are read twice in a CLI run; both reads are capped by these limits.
+**Trust boundary:** plan-supplied paths are not sandboxed. `noise_file` reads
+any readable file and `snapshots.dir` writes to any writable directory; treat
+plans from untrusted sources as unsafe. (The `--server` invocation form does
+not accept perturbation/snapshot flags or plans.) A scalar or `motion_dim` file is
+broadcast; a full-size file must equal `batch*frames*motion_dim`. In
+multi-prompt sequence mode the same plan is bound to each segment's own shape,
+so scalar/`motion_dim` payloads work for every segment while a full-size file
+must match each segment's extent.
+
+`gaussian` draws `n[0..N-1]` in row-major element order with
+`std::mt19937_64(seed)` and `std::normal_distribution<float>(0, 1)` (the same
+generator convention as the model's seeded initial noise). A fresh engine is
+seeded from `seed` each time the entry is applied, so the noise sequence is a
+deterministic function of `(seed, N)` and is identical if the entry is applied
+on multiple steps; use distinct entries with different seeds for distinct
+per-step noise. Values are reproducible run-to-run on the same standard
+library/toolchain (the C++ standard does not guarantee cross-implementation
+identical normal-distribution samples).
+
+The schema is intentionally flat: `bias`/`scale` are numbers or numeric
+arrays, and full-tensor payloads come from `noise_file`. Compose operations on
+the same `(step, target)` to build arbitrary maps, e.g.:
+
+```json
+{
+  "version": 1,
+  "perturbations": [
+    {"step": 50, "target": "state", "kind": "affine",
+     "scale": [0.98, 1.0, 1.02]},
+    {"step": 50, "target": "state", "kind": "noise_file",
+     "file": "noise.f32", "scale": 0.5, "bias": 0.01},
+    {"step": 49, "target": "clean", "kind": "gaussian",
+     "seed": 7, "scale": 0.01},
+    {"step": 0, "target": "state_after", "kind": "scale", "scale": 0.999}
+  ]
+}
+```
+
+#### Snapshot / intermediate-state export
+
+Snapshots are configured either by the plan's `snapshots` object or by the
+CLI/C++ convenience fields; both are mutually exclusive.
+
+`snapshots` object fields:
+
+* `steps` (required): non-empty array of distinct integers in `0..steps-1`
+  (DDIM schedule indices as above; may include the first executed step
+  `steps-1` and the last `0`).
+* `dir` (required): output directory (non-empty). Created recursively if
+  missing; relative paths are resolved against the current working directory
+  (absolute paths are used as-is), like `noise_file` paths.
+* `stage` (optional): one stage string or a non-empty array of distinct stage
+  strings from `state`, `clean`, `state_after` (default `state_after`). The
+  stage names match the perturbation targets and define exactly what is
+  captured:
+  * `state` — `x_t` after all `state`-target perturbations for this step and
+    immediately before the denoiser call.
+  * `clean` — the clean prediction after all `clean`-target perturbations and
+    immediately before `ddim_step()`.
+  * `state_after` — `x_{t-1}` after all `state_after`-target perturbations for
+    this step (the final state of the step; for the last executed step `0`
+    this is the normalized final sampler output).
+* `prefix` (optional): filename prefix containing only letters, digits, `_`,
+  `-` or `.` (not `.`/`..`); an explicit empty string is treated as no prefix.
+
+Each selected `(step, stage)` is written as a raw F32 file (native IEEE-754
+binary32, little-endian on the supported platforms, matching `features.f32`)
+containing `batch * frames * motion_dim` values in row-major
+`[batch, frames, motion_dim]` order, in the sampler's internal **normalized**
+motion-representation space
+(not unnormalized/decoded; padded frames in a variable-length batch are
+included as-is). For a single/batched feature run, `batch` is `num_samples` and
+`frames` is `max_frames`. For multi-prompt/sequence runs, each segment is a
+separate `[1, sampled_frames, motion_dim]` snapshot, where `sampled_frames` is
+the segment's frame count plus `num_transition_frames` for continuation
+segments. Continuation-segment snapshots are captured before the cross-segment
+root translation and overlap blend in `src/sequence.cpp` that produce the
+final joined output, so only segment 0 maps directly (via unnormalization) to
+the first frames of the joined result; segment `g > 0` files are normalized
+pre-translation/pre-blend buffers.
+
+File names (step is the decimal schedule index):
+
+* Single/batched: `<dir>/[<prefix>_]<stage>_step_<i>.f32`
+  (default prefix empty, e.g. `state_after_step_0.f32`; with `"prefix": "run"`
+  -> `run_state_after_step_0.f32`).
+* Multi-prompt/sequence: `<dir>/[<prefix>_]<stage>_sample<s>_segment<g>_step_<i>.f32`
+  (the direct `sample_motion_sequence_from_noise` API uses
+  `_segment<g>_step_<i>` when no snapshot label is supplied).
+
+Writes are atomic on POSIX: the payload is written to a unique
+`<target>.tmp.<pid>.<counter>` file opened with `O_CREAT|O_EXCL`, `fsync`ed,
+closed, then renamed over the target; any failure removes the temporary file
+and returns a structured error. Concurrent writers to the same target are not
+coordinated beyond each writer's unique temporary name (last rename wins), the
+directory entry itself is not fsynced, and replacement semantics on Windows
+differ from POSIX. Snapshots are captured without modifying the running state;
+the final output is bit-identical with export enabled or disabled. The
+internal binding borrows immutable payloads from the parsed plan (no per-bind
+payload copy); transactional application still stages one full-tensor copy per
+target that has perturbations.
+
+#### CLI (`kmd-generate`, flag mode)
+
+```sh
+kmd-generate MODEL.gguf - --embedding emb.f32 --frames 16 --steps 4 \
+  --perturbation-plan plan.json \
+  --snapshot-steps 3,1,0 --snapshot-stage state_after \
+  --snapshot-out out/snapshots \
+  --features-out out/features
+```
+
+* `--perturbation-plan FILE`: read and validate the plan JSON before loading
+  the model (malformed JSON, duplicate/unknown fields, out-of-range step,
+  oversized JSON/noise payloads, missing/non-finite noise files, output-path
+  conflicts and invalid snapshot target names/directories fail early). The
+  plan may contain both `perturbations` and `snapshots`. Filesystem failures
+  only detectable at write time (permissions, disk full, races) still return a
+  structured error during sampling.
+* `--snapshot-steps LIST`: comma-separated distinct step indices `0..steps-1`;
+  requires `--snapshot-out`. May be combined with a perturbation plan that has
+  no `snapshots` section.
+* `--snapshot-stage STAGE`: `state`, `clean` or `state_after` (default
+  `state_after`); requires `--snapshot-steps`/`--snapshot-out`.
+* `--snapshot-out DIR` (or a plan's `snapshots.dir`): snapshot output
+  directory; requires `--snapshot-steps` (for the CLI flag form). Both forms
+  must not overlap `--features-out`, `--out`, `--condition-out`, any other
+  snapshot directory, or input paths (including plan `noise_file` paths).
+  `--stats-out` must not be inside any snapshot directory (including its
+  `.tmp` temporary path), and generated snapshot target names must not
+  collide with input files (temporary files are opened `O_EXCL` and never
+  overwrite an existing path). Existing directories at target names are
+  rejected before model load; targets are checked against selected
+  steps/stages/prefix and multi-prompt `sample<s>_segment<g>` labels.
+* A plan whose JSON already has `snapshots` conflicts with any of
+  `--snapshot-steps`/`--snapshot-stage`/`--snapshot-out` and is rejected before
+  model load.
+* The plan and snapshot flags are rejected in `--condition-out`-only mode (no
+  generation) and are supported in multi-prompt flag mode (applied per segment,
+  with `_sample<s>_segment<g>` file names). Legacy positional, `--sequence`
+  and `--server` invocation forms do not accept these flags.
+
+#### C++ and C APIs
+
+* `kimodo::feature_options` (C++): `perturbation_plan_json` (plan text;
+  empty = disabled), plus `snapshot_steps`, `snapshot_stage` (empty =
+  `state_after`), `snapshot_dir` convenience fields.
+* `kimodo::validate_diffusion_perturbation_plan(plan_json, diffusion_steps)`
+  parses/validates a plan without loading a model and returns a
+  `diffusion_plan_summary` (`has_perturbations`, counts, `has_snapshots`,
+  `snapshot_dir`, `snapshot_prefix`, `snapshot_steps`, `snapshot_stages`,
+  `noise_files`). `snapshot_count` counts selected DDIM steps, not files
+  (files = steps x selected stages, and x samples x segments for multi-prompt);
+  `snapshot_stages` uses canonical order `state`, `clean`, `state_after`.
+* Direct sampler `snapshot_label` values must contain only letters, digits,
+  `_`, `-` or `.` (rejected at bind otherwise).
+* Direct sampler overloads in `src/denoiser.hpp` accept an optional
+  `const diffusion_perturbation_plan *` (null preserves the existing
+  signatures and byte-exact behavior) plus an optional snapshot label; the
+  existing overloads are unchanged.
+* C ABI: `kimodo_feature_options.perturbation_plan_json` is appended after
+  `conflict_policy` as an ABI v1 prefix extension. Callers whose `size` does
+  not cover the field (old-size structs) are accepted and leave the feature
+  disabled; new callers set `size = sizeof(kimodo_feature_options)` and a
+  NUL-terminated plan JSON (16 MiB safety limit). Snapshot convenience fields
+  are C++-only; C callers configure snapshots through the plan JSON
+  `snapshots` object.
+* C++ layout note: the new `feature_options` fields are appended, so the C++
+  struct size/layout changed (source-compatible; recompile C++ clients linking
+  a shared library). The C ABI is handled through the size-tagged prefix above.
+  `meta.json` does not record the perturbation/snapshot plan, so retain the
+  plan file alongside perturbed outputs for provenance.
+
+#### Bit-exactness guarantee when disabled
+
+With no plan (or a plan with empty `perturbations` and no `snapshots`), the
+public entry points call the original sampler overload: no perturbation
+arithmetic, file I/O or RNG calls occur in the sampling loop, and existing
+outputs/parity hashes are unchanged. A plan whose `perturbations` array is
+empty (or absent) and that only configures `snapshots` also leaves the
+sampling arithmetic untouched. Enabling snapshot export alone therefore leaves
+the final output byte-identical because snapshots only copy state bytes to
+disk after the corresponding phase.

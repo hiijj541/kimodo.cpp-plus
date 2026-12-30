@@ -92,10 +92,12 @@ std::expected<sequence_transition, std::string> prepare_sequence_transition(
     return result;
 }
 
-std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise(
+namespace {
+std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise_impl(
     const ggml_motion_weights &weights, std::span<const sampled_sequence_segment> segments,
     unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
-    cfg_type mode, float first_heading_angle, progress_reporter *progress) {
+    cfg_type mode, float first_heading_angle, progress_reporter *progress,
+    const diffusion_perturbation_plan *perturbation_plan, std::string_view snapshot_label) {
     const size_t D=weights.motion_dim(),body=D-5;
     if(segments.empty()||!D)return std::unexpected("sequence requires at least one segment");
     if(segments.size()>1&&!transition_frames)
@@ -119,9 +121,15 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
         return unnormalize_features_in_place(motion,motion.size()/D,mean,stddev,1.e-5F);
     };
     auto sample_conditioned=[&](const sampled_sequence_segment &segment, std::span<const float> observed,
-                                std::span<const float> mask, float heading, std::size_t frames)
+                                std::span<const float> mask, float heading, std::size_t frames,
+                                std::string_view label)
         -> std::expected<std::vector<float>, std::string> {
         const std::array<float,1> headings{heading};
+        if (perturbation_plan)
+            return sample_motion_from_noise_conditioned_batch(
+                weights, segment.initial_noise, segment.embedding, observed, mask, headings,
+                {}, 1, frames, steps, mode, text_weight, constraint_weight, progress,
+                perturbation_plan, label);
         return sample_motion_from_noise_conditioned_batch(weights, segment.initial_noise,
             segment.embedding, observed, mask, headings, {}, 1, frames, steps, mode,
             text_weight, constraint_weight, progress);
@@ -139,11 +147,21 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
         if(segment.initial_noise.size()!=sampled_frames*D)return std::unexpected("invalid sampled sequence segment");
         const bool has_user=!segment.observed.empty();
         if(has_user&&segment.observed.size()!=segment.frames*D)return std::unexpected("sequence segment condition dimensions do not match its frame count");
+        // Only build the snapshot label when perturbations/snapshots are
+        // enabled so the disabled path does not even allocate a string.
+        const std::string segment_label = perturbation_plan
+            ? (snapshot_label.empty()
+                   ? ("segment" + std::to_string(index))
+                   : (std::string(snapshot_label) + "_segment" +
+                      std::to_string(index)))
+            : std::string();
         std::vector<float>current;
         if(!index){
             if(!has_user&&mode==cfg_type::separated&&first_heading_angle==0.f){
                 // Preserve the byte-identical legacy unconstrained path.
-                auto sampled=sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight,progress);
+                auto sampled = perturbation_plan
+                    ? sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight,progress,perturbation_plan,segment_label)
+                    : sample_motion_from_noise(weights,segment.initial_noise,segment.embedding,sampled_frames,steps,text_weight,constraint_weight,progress);
                 if(!sampled)return std::unexpected(sampled.error());
                 current=std::move(*sampled);
                 if(auto applied=unnormalize(current);!applied)return std::unexpected(applied.error());
@@ -151,7 +169,7 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
                 std::vector<float> observed(sampled_frames*D,0.f),mask(sampled_frames*D,0.f);
                 if(has_user){std::copy(segment.observed.begin(),segment.observed.end(),observed.begin());std::copy(segment.observed_mask.begin(),segment.observed_mask.end(),mask.begin());}
                 if(auto applied=normalize(observed);!applied)return std::unexpected(applied.error());
-                auto sampled=sample_conditioned(segment,observed,mask,first_heading_angle,sampled_frames);
+                auto sampled=sample_conditioned(segment,observed,mask,first_heading_angle,sampled_frames,segment_label);
                 if(!sampled)return std::unexpected(sampled.error());
                 current=std::move(*sampled);
                 if(auto applied=unnormalize(current);!applied)return std::unexpected(applied.error());
@@ -187,7 +205,7 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
             // whose mask is zero (including the transition prefix).
             for(size_t i=0;i<observed.size();++i)observed[i]*=mask[i];
             if(auto applied=normalize(observed);!applied)return std::unexpected(applied.error());
-            auto sampled=sample_conditioned(segment,observed,mask,transition->first_heading,sampled_frames);
+            auto sampled=sample_conditioned(segment,observed,mask,transition->first_heading,sampled_frames,segment_label);
             if(!sampled)return std::unexpected(sampled.error());
             current=std::move(*sampled);
             if(auto applied=unnormalize(current);!applied)return std::unexpected(applied.error());
@@ -202,5 +220,25 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
         previous=std::move(current);
     }
     return joined;
+}
+} // namespace
+
+std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise(
+    const ggml_motion_weights &weights, std::span<const sampled_sequence_segment> segments,
+    unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
+    cfg_type mode, float first_heading_angle, progress_reporter *progress) {
+    return sample_motion_sequence_from_noise_impl(
+        weights, segments, transition_frames, steps, text_weight, constraint_weight, mode,
+        first_heading_angle, progress, nullptr, {});
+}
+
+std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise(
+    const ggml_motion_weights &weights, std::span<const sampled_sequence_segment> segments,
+    unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
+    cfg_type mode, float first_heading_angle, progress_reporter *progress,
+    const diffusion_perturbation_plan *perturbation_plan, std::string_view snapshot_label) {
+    return sample_motion_sequence_from_noise_impl(
+        weights, segments, transition_frames, steps, text_weight, constraint_weight, mode,
+        first_heading_angle, progress, perturbation_plan, snapshot_label);
 }
 } // namespace kimodo::detail

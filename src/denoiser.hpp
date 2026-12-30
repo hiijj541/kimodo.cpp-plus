@@ -6,11 +6,13 @@
 #include <expected>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace kimodo::detail {
 class ggml_motion_weights;
 class progress_reporter;
+struct diffusion_perturbation_plan;
 
 // One sequence segment with an already-encoded text condition and caller-
 // supplied initial noise. Continuation noise includes its transition prefix.
@@ -108,6 +110,16 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise(
     std::span<const float> embedding, std::size_t frames, unsigned steps,
     float text_weight, float constraint_weight, progress_reporter *progress = nullptr);
 
+// Opt-in perturbation/snapshot overload.  `plan` may be null (disabled).  The
+// plan is bound to this sampling loop's [1, frames, dim] shape; snapshot_label
+// is appended to snapshot file names.
+std::expected<std::vector<float>, std::string> sample_motion_from_noise(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embedding, std::size_t frames, unsigned steps,
+    float text_weight, float constraint_weight, progress_reporter *progress,
+    const diffusion_perturbation_plan *perturbation_plan,
+    std::string_view snapshot_label = {});
+
 // Legacy single-sample conditioned sampler. observed and observed_mask are
 // [T,motion_dim] normalized motion-representation values/masks.
 std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned(
@@ -116,6 +128,14 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
     std::span<const float> observed_mask, float first_heading, std::size_t frames,
     unsigned steps, float text_weight, float constraint_weight,
     progress_reporter *progress = nullptr);
+
+std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embedding, std::span<const float> observed,
+    std::span<const float> observed_mask, float first_heading, std::size_t frames,
+    unsigned steps, float text_weight, float constraint_weight,
+    progress_reporter *progress, const diffusion_perturbation_plan *perturbation_plan,
+    std::string_view snapshot_label = {});
 
 // Batched eta=0 DDIM sampler over per-sample lengths.  Inputs are row-major:
 // initial_noise [B,T,D], embeddings [B,4096], observed/observed_mask [B,T,D]
@@ -132,6 +152,18 @@ std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditio
     unsigned steps, cfg_type mode, float text_weight, float constraint_weight,
     progress_reporter *progress = nullptr);
 
+// Opt-in perturbation/snapshot overload of the batched sampler.  `plan` may be
+// null (disabled).  The plan is bound to this loop's [batch, frames, dim]
+// shape; snapshot_label (optional) is appended to snapshot file names.
+std::expected<std::vector<float>, std::string> sample_motion_from_noise_conditioned_batch(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embeddings, std::span<const float> observed,
+    std::span<const float> observed_mask, std::span<const float> headings,
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    unsigned steps, cfg_type mode, float text_weight, float constraint_weight,
+    progress_reporter *progress, const diffusion_perturbation_plan *perturbation_plan,
+    std::string_view snapshot_label = {});
+
 // End-to-end upstream _multiprompt orchestration for one sample (batch = 1;
 // callers that need num_samples > 1 run independent sequences and stack them).
 // DDIM operates in normalized motion space; the returned joined representation
@@ -145,6 +177,16 @@ std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise
     unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
     cfg_type mode = cfg_type::separated, float first_heading_angle = 0.f,
     progress_reporter *progress = nullptr);
+
+// Opt-in perturbation/snapshot overload of the multi-prompt sequence sampler.
+// The plan is applied to every segment's DDIM loop (each bound to that
+// segment's own shape); snapshot_label prefixes segment snapshot names.
+std::expected<std::vector<float>, std::string> sample_motion_sequence_from_noise(
+    const ggml_motion_weights &weights, std::span<const sampled_sequence_segment> segments,
+    unsigned transition_frames, unsigned steps, float text_weight, float constraint_weight,
+    cfg_type mode, float first_heading_angle, progress_reporter *progress,
+    const diffusion_perturbation_plan *perturbation_plan,
+    std::string_view snapshot_label = {});
 
 // Build the exact condition consumed by the next _multiprompt DDIM run.
 // Exposed for the raw fixture test as well as the runtime orchestrator.

@@ -27,6 +27,7 @@ set_source_files_properties(
   "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp"
   "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/motion_rep.cpp"
   "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/sequence.cpp"
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/perturbation.cpp"
   PROPERTIES COMPILE_OPTIONS "${_kimodo_diffusion_fp_options}")
 
 function(kimodo_add_integration_test test_name test_source)
@@ -85,6 +86,20 @@ add_test(NAME kimodo-integration-features-json-test COMMAND kimodo-integration-f
 kimodo_add_integration_test(kimodo-integration-cli-options-test cli_options_test.cpp kimodo)
 add_test(NAME kimodo-integration-cli-options-test COMMAND kimodo-integration-cli-options-test)
 
+# Model-free unit tests for the opt-in diffusion perturbation/snapshot plan:
+# JSON schema validation, per-kind arithmetic, broadcast rules, deterministic
+# Gaussian noise and atomic snapshot export.  Compiles perturbation.cpp
+# directly (same pattern as the other pure numerical sources).
+kimodo_add_integration_test(kimodo-integration-perturbation-test perturbation_test.cpp kimodo)
+target_sources(kimodo-integration-perturbation-test PRIVATE
+  "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/perturbation.cpp")
+target_include_directories(kimodo-integration-perturbation-test PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party")
+target_compile_options(kimodo-integration-perturbation-test
+  PRIVATE ${_kimodo_diffusion_fp_options})
+add_test(NAME kimodo-integration-perturbation-test
+  COMMAND kimodo-integration-perturbation-test)
+
 # Denoising progress reporter / option resolution unit tests (model-free):
 # TTY vs non-TTY, forced on/off, flag/env precedence, width fitting, redraw and
 # finish/error cleanup.
@@ -101,6 +116,7 @@ add_test(NAME kimodo-integration-gguf-metadata-test COMMAND kimodo-integration-g
 kimodo_add_integration_test(kimodo-integration-capi-features-test capi_features_test.cpp kimodo)
 add_test(NAME kimodo-integration-capi-features-test
   COMMAND kimodo-integration-capi-features-test "${KIMODO_ROOT_PARITY_MODEL}")
+set_tests_properties(kimodo-integration-capi-features-test PROPERTIES SKIP_RETURN_CODE 77)
 
 # Phase 2: model-level constraint-conditioned generation wiring (needs the GGML
 # backend to read the normalization statistics from a synthetic motion GGUF).
@@ -144,7 +160,10 @@ if(KIMODO_HAVE_GGML)
     "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/ggml_weights.cpp"
     "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/denoiser.cpp"
     "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/motion_rep.cpp"
-    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp")
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/diffusion.cpp"
+    "${KIMODO_INTEGRATION_TEST_INCLUDE_DIR}/perturbation.cpp")
+  target_include_directories(kimodo-integration-motion-cache-parity-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party")
   target_compile_definitions(kimodo-integration-motion-cache-parity-test PRIVATE
     KIMODO_HAVE_GGML=1 ${KIMODO_VK_DEFS})
   add_test(NAME kimodo-integration-motion-cache-parity-test
@@ -286,4 +305,66 @@ if(KIMODO_HAVE_GGML)
   # roughly an order of magnitude slower (full sweep observed > 900 s), so the
   # per-test timeout must accommodate Debug/CI assert builds.
   set_tests_properties(kimodo-integration-multiprompt-e2e PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 3600)
+
+  # Opt-in diffusion perturbation + snapshot export CLI parsing / early
+  # validation tests (no weights needed; bogus model paths prove the checks run
+  # before any model load).
+  kimodo_add_integration_test(kimodo-integration-perturbation-cli-test
+    perturbation_cli_test.cpp kimodo)
+  add_test(NAME kimodo-integration-perturbation-cli-test
+    COMMAND kimodo-integration-perturbation-cli-test "$<TARGET_FILE:kmd-generate>")
+  set_tests_properties(kimodo-integration-perturbation-cli-test PROPERTIES TIMEOUT 300)
+
+  add_test(NAME kimodo-integration-cli-perturbation-help-test
+    COMMAND kmd-generate ignored ignored --help)
+  set_tests_properties(kimodo-integration-cli-perturbation-help-test PROPERTIES
+    PASS_REGULAR_EXPRESSION "--perturbation-plan.*--snapshot-steps.*--snapshot-stage.*--snapshot-out")
+  add_test(NAME kimodo-integration-cli-snapshot-steps-without-out-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2 --snapshot-steps 0)
+  set_tests_properties(kimodo-integration-cli-snapshot-steps-without-out-test
+    PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-snapshot-out-without-steps-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2 --snapshot-out out)
+  set_tests_properties(kimodo-integration-cli-snapshot-out-without-steps-test
+    PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-snapshot-stage-alone-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2 --snapshot-stage state)
+  set_tests_properties(kimodo-integration-cli-snapshot-stage-alone-test
+    PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-snapshot-step-range-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2 --steps 4
+            --snapshot-steps 4 --snapshot-out out)
+  set_tests_properties(kimodo-integration-cli-snapshot-step-range-test
+    PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-snapshot-bad-stage-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2
+            --snapshot-steps 0 --snapshot-stage bogus --snapshot-out out)
+  set_tests_properties(kimodo-integration-cli-snapshot-bad-stage-test
+    PROPERTIES WILL_FAIL TRUE)
+  add_test(NAME kimodo-integration-cli-perturbation-plan-missing-test
+    COMMAND kmd-generate ignored ignored --text x --frames 2
+            --perturbation-plan missing-plan.json)
+  set_tests_properties(kimodo-integration-cli-perturbation-plan-missing-test
+    PROPERTIES WILL_FAIL TRUE)
+  # Condition-only mode rejects a valid plan with the dedicated message (not
+  # merely a missing file / missing constraint prerequisite).
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/empty-plan.json" "{\"version\":1}\n")
+  add_test(NAME kimodo-integration-cli-perturbation-condition-only-test
+    COMMAND kmd-generate ignored ignored --condition-out out --frames 2
+            --constraints missing-constraints.json
+            --perturbation-plan "${CMAKE_CURRENT_BINARY_DIR}/empty-plan.json")
+  set_tests_properties(kimodo-integration-cli-perturbation-condition-only-test
+    PROPERTIES PASS_REGULAR_EXPRESSION "require generation")
+
+  # Real-weight end-to-end perturbation + snapshot export test (gated on the
+  # parity motion GGUF; returns 77 = SKIP when missing).
+  kimodo_add_integration_test(kimodo-integration-perturbation-model-test
+    perturbation_model_test.cpp kimodo)
+  target_compile_options(kimodo-integration-perturbation-model-test
+    PRIVATE ${_kimodo_diffusion_fp_options})
+  add_test(NAME kimodo-integration-perturbation-model-test
+    COMMAND kimodo-integration-perturbation-model-test
+      "${KIMODO_ROOT_PARITY_MODEL}" "$<TARGET_FILE:kmd-generate>")
+  set_tests_properties(kimodo-integration-perturbation-model-test
+    PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 1800 RUN_SERIAL TRUE)
 endif()

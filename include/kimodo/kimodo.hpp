@@ -6,6 +6,7 @@
 #include <kimodo/kimodo_capi.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
@@ -131,7 +132,45 @@ struct feature_options {
     // constraints_json (feature API / C API / multi-prompt sequence path).
     constraint_conflict_policy conflict_policy =
         constraint_conflict_policy::upstream_last_wins;
+    // Opt-in diffusion perturbation/snapshot plan JSON (docs/USAGE.md
+    // "Diffusion perturbation and snapshot export").  Empty means disabled and
+    // keeps the legacy sampling path bit-identical.
+    std::string perturbation_plan_json;
+    // Convenience snapshot request for callers that do not want to embed a
+    // "snapshots" object in the plan JSON.  snapshot_steps and snapshot_dir
+    // must be supplied together; snapshot_stage defaults to "state_after" when
+    // empty.  Mutually exclusive with a "snapshots" section in the plan JSON.
+    std::vector<unsigned> snapshot_steps;
+    std::string snapshot_stage;
+    std::string snapshot_dir;
 };
+
+// Summary returned by validate_diffusion_perturbation_plan().
+// snapshot_count is the number of selected DDIM steps (not the number of
+// files: each step writes one file per selected stage).  The snapshot_* fields
+// expose the validated snapshot configuration (empty when snapshots are
+// disabled); snapshot_stages uses canonical order state, clean, state_after.
+// noise_files lists the unique referenced noise_file paths in first-use order.
+struct diffusion_plan_summary {
+    bool has_perturbations = false;
+    std::size_t perturbation_count = 0;
+    bool has_snapshots = false;
+    std::size_t snapshot_count = 0;
+    std::string snapshot_dir;
+    std::string snapshot_prefix;
+    std::vector<unsigned> snapshot_steps;
+    std::vector<std::string> snapshot_stages;
+    std::vector<std::string> noise_files;
+};
+
+// Parse and validate a diffusion perturbation/snapshot plan JSON document
+// without loading a model (structure, step range against diffusion_steps,
+// finite parameters, noise file readability/finiteness).  Broadcast lengths
+// that depend on the model motion_dim / batch / frames are checked when the
+// plan is bound during generation.
+KIMODO_API std::expected<diffusion_plan_summary, std::string>
+validate_diffusion_perturbation_plan(std::string_view plan_json,
+                                     unsigned diffusion_steps);
 
 namespace detail {
 

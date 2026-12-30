@@ -381,6 +381,70 @@ void test_server_path_policy() {
     std::filesystem::remove_all(root);
     std::filesystem::remove_all(outside);
 }
+void test_perturbation_and_snapshot_flags() {
+    {
+        const auto parsed = parse_args({"--perturbation-plan", "plan.json"});
+        assert(parsed.perturbation_plan_file == "plan.json");
+        assert(parsed.snapshot_steps.empty() && parsed.snapshot_stage.empty() &&
+               parsed.snapshot_out.empty());
+    }
+    assert(parse_throws({"--perturbation-plan"}));
+    assert(parse_throws({"--perturbation-plan", ""}));
+    assert(parse_throws({"--perturbation-plan", "a.json", "--perturbation-plan", "b.json"}));
+    {
+        const auto parsed = parse_args({"--steps", "4", "--snapshot-steps", "0,3",
+                                        "--snapshot-stage", "clean",
+                                        "--snapshot-out", "snaps"});
+        assert(parsed.steps == 4);
+        assert(parsed.snapshot_steps.size() == 2 && parsed.snapshot_steps[0] == 0 &&
+               parsed.snapshot_steps[1] == 3);
+        assert(parsed.snapshot_stage == "clean");
+        assert(parsed.snapshot_out == "snaps");
+    }
+    {
+        const auto parsed = parse_args({"--snapshot-steps", "1", "--snapshot-out", "snaps"});
+        assert(parsed.snapshot_steps.size() == 1 && parsed.snapshot_steps[0] == 1);
+        assert(parsed.snapshot_stage.empty());
+    }
+    assert(parse_throws({"--snapshot-steps", "0"}));
+    assert(parse_throws({"--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-stage", "state"}));
+    assert(parse_throws({"--snapshot-steps", "0", "--snapshot-stage", "state"}));
+    assert(parse_throws({"--snapshot-steps", "0", "--snapshot-stage", "state",
+                         "--snapshot-out", "snaps", "--snapshot-stage", "clean"}));
+    assert(parse_throws({"--snapshot-steps", "0", "--snapshot-out", "snaps",
+                         "--snapshot-out", "other"}));
+    assert(parse_throws({"--snapshot-steps", "0", "--snapshot-steps", "1",
+                         "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "0,0", "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "", "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "0,", "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "-1", "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "1000", "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--steps", "3", "--snapshot-steps", "3",
+                         "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "100", "--snapshot-out", "snaps"}));
+    {
+        const auto parsed = parse_args({"--snapshot-steps", "3,0", "--steps", "4",
+                                        "--snapshot-out", "snaps"});
+        assert(parsed.steps == 4);
+        assert(parsed.snapshot_steps.size() == 2 && parsed.snapshot_steps[0] == 3 &&
+               parsed.snapshot_steps[1] == 0);
+    }
+    assert(parse_throws({"--snapshot-steps", "3", "--steps", "3",
+                         "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "0", "--snapshot-stage", "bogus",
+                         "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-steps", "0", "--snapshot-stage", "",
+                         "--snapshot-out", "snaps"}));
+    assert(parse_throws({"--snapshot-out", ""}));
+    {
+        const auto parsed = parse_args({"--steps", "3", "--snapshot-steps", "2",
+                                        "--snapshot-out", "snaps"});
+        assert(parsed.snapshot_steps.size() == 1 && parsed.snapshot_steps[0] == 2);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -388,6 +452,7 @@ int main() {
     test_cfg_resolution();
     test_early_option_validation();
     test_conflict_policy_flags();
+    test_perturbation_and_snapshot_flags();
     test_server_path_policy();
     std::printf("cli options tests passed\n");
     return 0;

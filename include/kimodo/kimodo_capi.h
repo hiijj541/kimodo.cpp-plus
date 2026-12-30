@@ -167,7 +167,9 @@ typedef enum kimodo_constraint_conflict_policy {
  * using the original struct size (no policy field) is accepted and gets the
  * default upstream_last_wins policy; a caller that sets size to
  * sizeof(kimodo_feature_options) (or any size covering the policy field)
- * selects conflict_policy.  _abi_v1_padding is ignored on input. */
+ * selects conflict_policy.  _abi_v1_padding is ignored on input.  The
+ * perturbation_plan_json pointer is a second prefix extension after that:
+ * callers whose size does not reach it leave the feature disabled (NULL). */
 typedef struct kimodo_feature_options {
     uint32_t size;              /* caller sets sizeof(kimodo_feature_options) */
     uint64_t seed;
@@ -200,6 +202,10 @@ typedef struct kimodo_feature_options {
     /* ABI v1 prefix extension (see the struct comment above). */
     uint32_t _abi_v1_padding; /* ignored; forces conflict_policy past the v1 prefix */
     kimodo_constraint_conflict_policy conflict_policy;
+    /* Optional diffusion perturbation/snapshot plan JSON (NUL-terminated).
+     * Appended ABI v1 prefix extension: callers whose size does not cover this
+     * field leave it disabled (NULL).  See docs/USAGE.md section 9.5. */
+    const char *perturbation_plan_json;
 } kimodo_feature_options;
 
 /* Owning batch of UNNORMALIZED motion-representation features [B,T,D].

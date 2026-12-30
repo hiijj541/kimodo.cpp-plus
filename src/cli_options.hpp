@@ -11,6 +11,7 @@
 #include "parse_count.hpp"
 #include "progress.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -41,6 +42,10 @@ struct cli_options {
     std::string mask_file;
     std::string headings_file;
     std::string noise_file;
+    std::string perturbation_plan_file;
+    std::vector<unsigned> snapshot_steps;
+    std::string snapshot_stage;
+    std::string snapshot_out;
     std::string features_out;
     std::string stats_out;
     std::string out_dir;
@@ -210,6 +215,42 @@ struct resolved_cfg {
             options.headings_file = need_value(index, "--headings-file");
         } else if (flag == "--noise-file") {
             options.noise_file = need_value(index, "--noise-file");
+        } else if (flag == "--perturbation-plan") {
+            if (!options.perturbation_plan_file.empty())
+                throw std::runtime_error("--perturbation-plan may only be specified once");
+            options.perturbation_plan_file = need_value(index, "--perturbation-plan");
+            if (options.perturbation_plan_file.empty())
+                throw std::runtime_error("--perturbation-plan requires a file path");
+        } else if (flag == "--snapshot-steps") {
+            if (!options.snapshot_steps.empty())
+                throw std::runtime_error("--snapshot-steps may only be specified once");
+            const std::string list = need_value(index, "--snapshot-steps");
+            if (list.empty())
+                throw std::runtime_error("invalid snapshot-steps: empty value");
+            for (const auto &field : split_comma(list)) {
+                const unsigned step = parse_bounded_unsigned(
+                    field, "snapshot-steps", 0, 999);
+                if (std::find(options.snapshot_steps.begin(), options.snapshot_steps.end(),
+                              step) != options.snapshot_steps.end())
+                    throw std::runtime_error("duplicate snapshot step " +
+                                             std::to_string(step));
+                options.snapshot_steps.push_back(step);
+            }
+        } else if (flag == "--snapshot-stage") {
+            if (!options.snapshot_stage.empty())
+                throw std::runtime_error("--snapshot-stage may only be specified once");
+            const std::string stage = need_value(index, "--snapshot-stage");
+            if (stage != "state" && stage != "clean" && stage != "state_after")
+                throw std::runtime_error(
+                    "invalid snapshot-stage: " + stage +
+                    " (expected state, clean or state_after)");
+            options.snapshot_stage = stage;
+        } else if (flag == "--snapshot-out") {
+            if (!options.snapshot_out.empty())
+                throw std::runtime_error("--snapshot-out may only be specified once");
+            options.snapshot_out = need_value(index, "--snapshot-out");
+            if (options.snapshot_out.empty())
+                throw std::runtime_error("--snapshot-out requires a directory path");
         } else if (flag == "--features-out") {
             options.features_out = need_value(index, "--features-out");
         } else if (flag == "--stats-out") {
@@ -264,6 +305,15 @@ struct resolved_cfg {
         throw std::runtime_error("--observed-raw and --observed-normalized are mutually exclusive");
     if (options.observed_file.empty() != options.mask_file.empty())
         throw std::runtime_error("--observed and --mask must be supplied together");
+    if (options.snapshot_steps.empty() != options.snapshot_out.empty())
+        throw std::runtime_error("--snapshot-steps and --snapshot-out must be supplied together");
+    if (!options.snapshot_stage.empty() && options.snapshot_steps.empty())
+        throw std::runtime_error("--snapshot-stage requires --snapshot-steps and --snapshot-out");
+    for (const unsigned step : options.snapshot_steps)
+        if (step >= options.steps)
+            throw std::runtime_error("snapshot step " + std::to_string(step) +
+                                     " is out of range (must be in 0.." +
+                                     std::to_string(options.steps - 1) + ")");
     return options;
 }
 

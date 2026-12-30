@@ -40,6 +40,7 @@ post-processing numerically identical to NVIDIA's reference implementation.
 | CFG modes | separated only | `nocfg` / `regular` / `separated` (upstream `cfg.py`) |
 | Batched `num_samples` + per-sample frame counts | single sample | C++ feature API + CLI |
 | Attention padding mask / variable-length batches | — | C++ denoiser |
+| Opt-in diffusion perturbations + intermediate snapshot export | — | `src/perturbation.*`, `--perturbation-plan` / `--snapshot-*`; disabled path bit-exact |
 | `first_heading_angle` input | internal graph only | C++ API, C API, CLI, Python CLI |
 | Raw-feature output contract | raw quat/root f32 only | `features.f32` + `meta.json` (unnormalized `[T, 9+12J]`) |
 | Motion-representation inverse | partial decode only | vendored upstream Python (`KimodoMotionRep.inverse`) |
@@ -238,6 +239,13 @@ build/kmd-generate MODEL.gguf - --embedding embedding.f32 --frames 150 --feature
 # or KIMODO_PROGRESS=auto|on|off; stdout and all outputs stay byte-identical)
 build/kmd-generate MODEL.gguf - --embedding embedding.f32 --frames 150 --steps 100 \
   --progress on --features-out out/features
+
+# Optional diffusion perturbation plan and raw-F32 intermediate snapshots
+# (disabled by default; see docs/USAGE.md section 9.5 for the plan JSON schema)
+build/kmd-generate MODEL.gguf - --embedding embedding.f32 --frames 95 --steps 4 \
+  --perturbation-plan plan.json \
+  --snapshot-steps 3,1,0 --snapshot-stage state_after \
+  --snapshot-out out/snapshots --features-out out/features
 ```
 
 The Python bridge calls exactly this CLI (`--binary` or `$KIMODO_PLUS_CPP`).
@@ -511,7 +519,7 @@ Remaining gaps / known limitations (full list in
 
 | Document | Contents |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | User guide: constraints JSON schema + examples, skeleton keys, `kmd-constraint-dump`, feature-file format, C++/C API examples, Python pipeline, troubleshooting |
+| [docs/USAGE.md](docs/USAGE.md) | User guide: constraints JSON schema + examples, skeleton keys, `kmd-constraint-dump`, feature-file format, C++/C API examples, Python pipeline, diffusion perturbation/snapshot export (§9.5), troubleshooting |
 | [docs/BUILD.md](docs/BUILD.md) | Prerequisites, ggml pin/mirror recipe, CMake options/presets, CPU/aarch64 notes, optional `MotionCorrection` build, Python env, test matrix, model downloads |
 | [docs/CONSTRAINT_INPUT_SPEC.md](docs/CONSTRAINT_INPUT_SPEC.md) | Normative C++ port spec (exact upstream semantics, layouts, formulas) + final implementation status |
 | [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md) | Final acceptance report: test matrix, real-model E2E numbers, parity evidence, residuals/limitations |

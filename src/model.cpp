@@ -1,6 +1,7 @@
 #include <kimodo/kimodo.hpp>
 #include "gguf.hpp"
 #include "json_util.hpp"
+#include "perturbation.hpp"
 #include "skeleton.hpp"
 #ifdef KIMODO_HAVE_GGML
 #include "constraint/conditioning.hpp"
@@ -179,6 +180,35 @@ std::expected<cfg_type, std::string> parse_cfg_type(std::string_view name) {
     if (name == "separated") return cfg_type::separated;
     return std::unexpected("invalid cfg type \"" + std::string(name) +
                            "\" (expected nocfg, regular or separated)");
+}
+
+std::expected<diffusion_plan_summary, std::string>
+validate_diffusion_perturbation_plan(std::string_view plan_json,
+                                     unsigned diffusion_steps) {
+    if (diffusion_steps == 0 || diffusion_steps > 1000)
+        return std::unexpected("diffusion_steps must be in 1..1000");
+    auto parsed = detail::parse_diffusion_perturbation_plan(plan_json, diffusion_steps);
+    if (!parsed) return std::unexpected(parsed.error());
+    diffusion_plan_summary summary;
+    summary.has_perturbations = !parsed->operations.empty();
+    summary.perturbation_count = parsed->operations.size();
+    summary.has_snapshots = parsed->snapshots.enabled;
+    summary.snapshot_count = parsed->snapshots.enabled ? parsed->snapshots.steps.size() : 0;
+    if (parsed->snapshots.enabled) {
+        summary.snapshot_dir = parsed->snapshots.directory;
+        summary.snapshot_prefix = parsed->snapshots.prefix;
+        summary.snapshot_steps = parsed->snapshots.steps;
+        if (parsed->snapshots.stage_state) summary.snapshot_stages.push_back("state");
+        if (parsed->snapshots.stage_clean) summary.snapshot_stages.push_back("clean");
+        if (parsed->snapshots.stage_state_after) summary.snapshot_stages.push_back("state_after");
+    }
+    for (const auto &operation : parsed->operations) {
+        if (operation.noise_path.empty()) continue;
+        if (std::find(summary.noise_files.begin(), summary.noise_files.end(),
+                      operation.noise_path) == summary.noise_files.end())
+            summary.noise_files.push_back(operation.noise_path);
+    }
+    return summary;
 }
 
 struct model::impl {
@@ -456,6 +486,15 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
         }
     }
 #ifdef KIMODO_HAVE_GGML
+    auto perturbation = detail::build_diffusion_perturbation_plan(
+        options.perturbation_plan_json, options.diffusion_steps, options.snapshot_steps,
+        options.snapshot_stage, options.snapshot_dir);
+    if (!perturbation) return std::unexpected(perturbation.error());
+    if (!perturbation->empty()) {
+        auto bound = detail::bind_diffusion_perturbation_plan(
+            *perturbation, options.diffusion_steps, num_samples, max_frames, motion_dim);
+        if (!bound) return std::unexpected(bound.error());
+    }
     std::vector<float> pad_mask(static_cast<std::size_t>(num_samples) * max_frames, 0.f);
     for (unsigned b = 0; b < num_samples; ++b)
         for (unsigned t = 0; t < (*frames)[b]; ++t)
@@ -503,13 +542,22 @@ std::expected<motion_features, std::string> model::generate_embedding_features(
     if (progress)
         progress->begin_session(options.diffusion_steps, options.diffusion_steps, 1,
                                 num_samples, 1, false);
-    const auto sampled = detail::sample_motion_from_noise_conditioned_batch(
-        *impl_->weights, noise,
-        std::span<const float>(reinterpret_cast<const float *>(embeddings.data()),
-                               embeddings.size() * embedding_width),
-        observed, observed_mask, headings, pad_mask, num_samples, max_frames,
-        options.diffusion_steps, static_cast<detail::cfg_type>(static_cast<int>(options.cfg)),
-        options.text_cfg_weight, options.constraint_cfg_weight, progress);
+    const auto sampled = perturbation->empty()
+        ? detail::sample_motion_from_noise_conditioned_batch(
+              *impl_->weights, noise,
+              std::span<const float>(reinterpret_cast<const float *>(embeddings.data()),
+                                     embeddings.size() * embedding_width),
+              observed, observed_mask, headings, pad_mask, num_samples, max_frames,
+              options.diffusion_steps, static_cast<detail::cfg_type>(static_cast<int>(options.cfg)),
+              options.text_cfg_weight, options.constraint_cfg_weight, progress)
+        : detail::sample_motion_from_noise_conditioned_batch(
+              *impl_->weights, noise,
+              std::span<const float>(reinterpret_cast<const float *>(embeddings.data()),
+                                     embeddings.size() * embedding_width),
+              observed, observed_mask, headings, pad_mask, num_samples, max_frames,
+              options.diffusion_steps, static_cast<detail::cfg_type>(static_cast<int>(options.cfg)),
+              options.text_cfg_weight, options.constraint_cfg_weight, progress,
+              &*perturbation);
     if (!sampled) {
         if (progress) progress->finish(false);
         return std::unexpected(sampled.error());
@@ -625,6 +673,22 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
     const std::size_t body_dim = impl_->info.body_dim;
     if (motion_dim != body_dim + 5)
         return std::unexpected("model motion_dim is inconsistent");
+    auto perturbation = detail::build_diffusion_perturbation_plan(
+        options.perturbation_plan_json, options.diffusion_steps, options.snapshot_steps,
+        options.snapshot_stage, options.snapshot_dir);
+    if (!perturbation) return std::unexpected(perturbation.error());
+    if (!perturbation->empty()) {
+        for (std::size_t index = 0; index < segment_count; ++index) {
+            const std::size_t sampled_frames =
+                static_cast<std::size_t>(segment_frames[index]) +
+                (index ? transition_frames : 0);
+            auto bound = detail::bind_diffusion_perturbation_plan(
+                *perturbation, options.diffusion_steps, 1, sampled_frames, motion_dim);
+            if (!bound)
+                return std::unexpected("segment " + std::to_string(index) + ": " +
+                                       bound.error());
+        }
+    }
     // -------- per-segment RAW user-constraint conditions (shared by samples) --
     // Upstream _multiprompt crops the full-sequence user constraints to the
     // segment window and builds a T=segment_frames condition with
@@ -721,10 +785,16 @@ std::expected<motion_features, std::string> model::generate_embedding_features_s
                 segment.observed_mask = segment_mask[index];
             }
         }
-        auto joined = detail::sample_motion_sequence_from_noise(
-            *impl_->weights, segments, transition_frames, options.diffusion_steps,
-            options.text_cfg_weight, options.constraint_cfg_weight, cfg_mode,
-            effective_first_heading_angle, progress);
+        auto joined = perturbation->empty()
+            ? detail::sample_motion_sequence_from_noise(
+                  *impl_->weights, segments, transition_frames, options.diffusion_steps,
+                  options.text_cfg_weight, options.constraint_cfg_weight, cfg_mode,
+                  effective_first_heading_angle, progress)
+            : detail::sample_motion_sequence_from_noise(
+                  *impl_->weights, segments, transition_frames, options.diffusion_steps,
+                  options.text_cfg_weight, options.constraint_cfg_weight, cfg_mode,
+                  effective_first_heading_angle, progress, &*perturbation,
+                  "sample" + std::to_string(sample));
         if (!joined) {
             if (progress) progress->finish(false);
             return std::unexpected(joined.error());

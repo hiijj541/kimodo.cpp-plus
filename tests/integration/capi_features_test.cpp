@@ -6,6 +6,7 @@
 #include <kimodo/kimodo_capi.h>
 
 #include "ggml_weights.hpp"
+#include "perturbation.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -695,6 +696,77 @@ void test_conflict_policy_warnings_e2e(const char *motion_gguf) {
         kimodo_motion_features_free(features);
     }
 
+    // 4. Perturbation plan JSON is an ABI-prefix extension: new-size callers
+    // forward it, old-size callers keep the disabled path byte-identical.
+    {
+        auto plain = options;
+        plain.constraints_json = nullptr;
+        plain.seed = 11;
+        error[0] = '\0';
+        kimodo_motion_features *baseline =
+            kimodo_generate_features(model, &embedding, &plain, error, sizeof(error));
+        if (!baseline) std::printf("perturbation baseline error: %s\n", error);
+        assert(baseline != nullptr);
+        const int dim = kimodo_motion_features_motion_dim(baseline);
+        const std::size_t count = static_cast<std::size_t>(kimodo_motion_features_frames(baseline)) *
+                                  static_cast<std::size_t>(dim);
+        const float *baseline_data = kimodo_motion_features_data(baseline);
+        assert(baseline_data != nullptr);
+        std::vector<float> baseline_values(baseline_data, baseline_data + count);
+
+        const char *plan =
+            "{\"version\":1,\"perturbations\":[{\"step\":0,\"target\":\"state_after\","
+            "\"kind\":\"bias\",\"bias\":0.5}]}";
+        auto perturbed_options = plain;
+        perturbed_options.perturbation_plan_json = plan;
+        error[0] = '\0';
+        kimodo_motion_features *perturbed =
+            kimodo_generate_features(model, &embedding, &perturbed_options, error, sizeof(error));
+        if (!perturbed) std::printf("perturbation generate error: %s\n", error);
+        assert(perturbed != nullptr);
+        const float *perturbed_data = kimodo_motion_features_data(perturbed);
+        assert(perturbed_data != nullptr);
+        assert(std::memcmp(perturbed_data, baseline_values.data(),
+                           count * sizeof(float)) != 0);
+        kimodo_motion_features *perturbed_again =
+            kimodo_generate_features(model, &embedding, &perturbed_options, error, sizeof(error));
+        assert(perturbed_again != nullptr);
+        assert(std::memcmp(kimodo_motion_features_data(perturbed_again), perturbed_data,
+                           count * sizeof(float)) == 0);
+        kimodo_motion_features_free(perturbed_again);
+
+        // Pre-extension size: the appended pointer field is ignored.
+        auto legacy = plain;
+        legacy.size = static_cast<std::uint32_t>(
+            offsetof(kimodo_feature_options, perturbation_plan_json));
+        legacy.perturbation_plan_json = plan;
+        error[0] = '\0';
+        kimodo_motion_features *legacy_features =
+            kimodo_generate_features(model, &embedding, &legacy, error, sizeof(error));
+        assert(legacy_features != nullptr);
+        assert(std::memcmp(kimodo_motion_features_data(legacy_features),
+                           baseline_values.data(), count * sizeof(float)) == 0);
+        kimodo_motion_features_free(legacy_features);
+        // Malformed / missing-noise plans are rejected through the C API as well.
+        {
+            auto invalid = plain;
+            invalid.perturbation_plan_json = "{";
+            error[0] = '\0';
+            assert(kimodo_generate_features(model, &embedding, &invalid, error,
+                                            sizeof(error)) == nullptr);
+            assert(std::strstr(error, "malformed") != nullptr);
+            invalid.perturbation_plan_json =
+                "{\"version\":1,\"perturbations\":[{\"step\":0,\"target\":\"state\","
+                "\"kind\":\"noise_file\",\"file\":\"/no/such/noise.f32\"}]}";
+            error[0] = '\0';
+            assert(kimodo_generate_features(model, &embedding, &invalid, error,
+                                            sizeof(error)) == nullptr);
+            assert(std::strstr(error, "noise") != nullptr);
+        }
+        kimodo_motion_features_free(perturbed);
+        kimodo_motion_features_free(baseline);
+    }
+
     kimodo_model_free(model);
     std::printf("capi conflict policy/warnings e2e passed\n");
 }
@@ -970,6 +1042,48 @@ int main(int argc, char **argv) {
         assert(std::strstr(error, "mutually exclusive") != nullptr);
     }
 
+    // Perturbation plan ABI prefix extension, model-free checks: oversized plan
+    // JSON is rejected before the model handle; old-size / partial-pointer
+    // callers never dereference the appended field (a bogus pointer proves it).
+    {
+        kimodo_feature_options plan_options{};
+        plan_options.size = sizeof(plan_options);
+        plan_options.frames = 1;
+        plan_options.num_samples = 1;
+        plan_options.diffusion_steps = 1;
+        plan_options.cfg_type = KIMODO_CFG_NOCFG;
+        const std::string oversized(
+            kimodo::detail::maximum_perturbation_plan_bytes + 1, 'a');
+        plan_options.perturbation_plan_json = oversized.c_str();
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &plan_options, error,
+                                        sizeof(error)) == nullptr);
+        assert(std::strstr(error, "perturbation_plan_json exceeds") != nullptr);
+
+        plan_options.size = static_cast<std::uint32_t>(
+            offsetof(kimodo_feature_options, perturbation_plan_json));
+        plan_options.perturbation_plan_json = reinterpret_cast<const char *>(std::uintptr_t{1});
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &plan_options, error,
+                                        sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+
+        plan_options.size = static_cast<std::uint32_t>(
+            offsetof(kimodo_feature_options, perturbation_plan_json) +
+            sizeof(const char *) - 1);
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &plan_options, error,
+                                        sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+
+        plan_options.size = sizeof(plan_options);
+        plan_options.perturbation_plan_json = R"({"version":1})";
+        error[0] = '\0';
+        assert(kimodo_generate_features(nullptr, &embedding, &plan_options, error,
+                                        sizeof(error)) == nullptr);
+        assert(std::strstr(error, "invalid model") != nullptr);
+    }
+
     // Legacy structs keep their v1 layouts (size fields and field order).
     static_assert(sizeof(kimodo_embedding) >= sizeof(const float *) + sizeof(std::uint32_t));
     static_assert(offsetof(kimodo_runtime_options, size) == 0);
@@ -985,7 +1099,8 @@ int main(int argc, char **argv) {
 
     // M2 weight-gated end-to-end (C API batch from one embedding).  The CTest
     // registration passes the configured motion GGUF as argv[1]; builds without
-    // a model path skip this section.
+    // a model path run the model-free tests above and return 77 (ctest SKIP).
+    bool ran_weight_gated = false;
     if (argc >= 2 && file_readable(argv[1])) {
         test_feature_budget_e2e(argv[1]);
         test_embedding_batch_e2e(argv[1]);
@@ -993,9 +1108,10 @@ int main(int argc, char **argv) {
         test_multistep_sampling_e2e(argv[1]);
         test_masked_graph_cache_e2e(argv[1]);
         test_conflict_policy_warnings_e2e(argv[1]);
+        ran_weight_gated = true;
     } else {
         std::printf("SKIP weight-gated embedding batch e2e (no readable motion GGUF argument)\n");
     }
     std::printf("capi features tests passed\n");
-    return 0;
+    return ran_weight_gated ? 0 : 77;
 }

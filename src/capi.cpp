@@ -86,6 +86,10 @@ constexpr std::size_t kFeatureOptionsMinimumSize =
     offsetof(kimodo_feature_options, _abi_v1_padding);
 constexpr std::size_t kFeatureOptionsPolicyEnd =
     offsetof(kimodo_feature_options, conflict_policy) + sizeof(kimodo_constraint_conflict_policy);
+constexpr std::size_t kFeatureOptionsPerturbationEnd =
+    offsetof(kimodo_feature_options, perturbation_plan_json) + sizeof(const char *);
+static_assert(offsetof(kimodo_feature_options, perturbation_plan_json) >=
+              kFeatureOptionsPolicyEnd);
 
 kimodo::constraint_conflict_policy feature_options_conflict_policy(
     const kimodo_feature_options &options) noexcept {
@@ -238,6 +242,11 @@ bool valid_feature_options(const kimodo_feature_options *o, std::string &error) 
         error = "constraints_json exceeds the metadata safety limit";
         return false;
     }
+    if (o->size >= kFeatureOptionsPerturbationEnd && o->perturbation_plan_json != nullptr &&
+        std::strlen(o->perturbation_plan_json) > 16u * 1024u * 1024u) {
+        error = "perturbation_plan_json exceeds the metadata safety limit";
+        return false;
+    }
     if (o->num_samples > kimodo::detail::maximum_feature_samples) {
         error = "num_samples must be in 1..256";
         return false;
@@ -339,6 +348,9 @@ std::expected<translated_feature_request, std::string> translate_feature_options
     options.has_first_heading_angle = o.has_first_heading_angle != 0;
     options.first_heading_angle = o.first_heading_angle;
     options.conflict_policy = feature_options_conflict_policy(o);
+    if (o.size >= kFeatureOptionsPerturbationEnd && o.perturbation_plan_json != nullptr &&
+        o.perturbation_plan_json[0] != '\0')
+        options.perturbation_plan_json = o.perturbation_plan_json;
 
     // Resolve the batch and per-sample frame extents with the shared helper
     // before any caller-sized array is copied, so every optional buffer can be

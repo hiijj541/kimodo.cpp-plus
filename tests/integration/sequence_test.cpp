@@ -104,6 +104,32 @@ sample_motion_from_noise_conditioned_batch(
     return std::vector<float>(batch * frames * weights.motion_dim(), 0.f);
 }
 
+// Perturbation/snapshot overloads (vector-only stubs; the production sequence
+// sampler only selects them when a non-null plan is supplied).
+std::expected<std::vector<float>, std::string>
+sample_motion_from_noise(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embedding, std::size_t frames, unsigned steps,
+    float text_weight, float constraint_weight, progress_reporter *progress,
+    const diffusion_perturbation_plan *, std::string_view) {
+    return sample_motion_from_noise(weights, initial_noise, embedding, frames, steps,
+                                    text_weight, constraint_weight, progress);
+}
+
+std::expected<std::vector<float>, std::string>
+sample_motion_from_noise_conditioned_batch(
+    const ggml_motion_weights &weights, std::span<const float> initial_noise,
+    std::span<const float> embeddings, std::span<const float> observed,
+    std::span<const float> observed_mask, std::span<const float> headings,
+    std::span<const float> pad_mask, std::size_t batch, std::size_t frames,
+    unsigned steps, cfg_type mode, float text_weight, float constraint_weight,
+    progress_reporter *progress, const diffusion_perturbation_plan *,
+    std::string_view) {
+    return sample_motion_from_noise_conditioned_batch(
+        weights, initial_noise, embeddings, observed, observed_mask, headings, pad_mask,
+        batch, frames, steps, mode, text_weight, constraint_weight, progress);
+}
+
 } // namespace kimodo::detail
 
 namespace {

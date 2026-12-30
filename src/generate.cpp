@@ -5,6 +5,7 @@
 
 #include "cli_options.hpp"
 #include "json_util.hpp"
+#include "perturbation.hpp"
 #include "progress.hpp"
 
 using namespace kimodo_cli;
@@ -363,6 +364,107 @@ std::vector<float> read_f32_file(const std::filesystem::path &path) {
     return values;
 }
 
+struct perturbation_cli_inputs {
+    std::string plan_json;
+    bool plan_has_snapshots = false;
+    std::string plan_snapshot_dir;
+    std::string plan_snapshot_prefix;
+    std::vector<unsigned> plan_snapshot_steps;
+    std::vector<std::string> plan_snapshot_stages;
+    std::vector<std::string> noise_files;
+};
+
+std::string read_text_file_limited(const std::filesystem::path &path,
+                                   std::size_t max_bytes, const char *what) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) throw std::runtime_error("cannot read " + path.string());
+    const auto bytes = input.tellg();
+    if (bytes < 0) throw std::runtime_error("cannot determine size of " + path.string());
+    if (static_cast<std::uint64_t>(bytes) > static_cast<std::uint64_t>(max_bytes))
+        throw std::runtime_error(path.string() + " is " + std::to_string(bytes) +
+                                 " bytes; the " + what + " limit is " +
+                                 std::to_string(max_bytes) + " bytes");
+    if (bytes == 0) return {};
+    std::string text(static_cast<std::size_t>(bytes), '\0');
+    input.seekg(0);
+    input.read(text.data(), static_cast<std::streamsize>(bytes));
+    if (!input) throw std::runtime_error("short read of " + path.string());
+    return text;
+}
+
+// Read and validate the opt-in perturbation plan before any model/bundle load.
+// Also rejects a conflict between plan-embedded snapshots and the CLI snapshot
+// convenience flags.  Referenced noise files are size-capped before any large
+// allocation; plan-supplied paths are treated as trusted local input (no path
+// sandbox, mirroring --noise-file/--features-out).
+perturbation_cli_inputs read_perturbation_cli_inputs(const cli_options &options) {
+    perturbation_cli_inputs inputs;
+    if (options.perturbation_plan_file.empty()) return inputs;
+    inputs.plan_json =
+        read_text_file_limited(options.perturbation_plan_file,
+                               kimodo::detail::maximum_perturbation_plan_bytes,
+                               "perturbation plan");
+    auto summary =
+        kimodo::validate_diffusion_perturbation_plan(inputs.plan_json, options.steps);
+    if (!summary)
+        throw std::runtime_error("--perturbation-plan " +
+                                 options.perturbation_plan_file + ": " + summary.error());
+    const bool cli_snapshots = !options.snapshot_steps.empty() ||
+                               !options.snapshot_stage.empty() ||
+                               !options.snapshot_out.empty();
+    if (summary->has_snapshots && cli_snapshots)
+        throw std::runtime_error(
+            "--perturbation-plan snapshots conflict with "
+            "--snapshot-steps/--snapshot-stage/--snapshot-out");
+    inputs.plan_has_snapshots = summary->has_snapshots;
+    inputs.plan_snapshot_dir = summary->snapshot_dir;
+    inputs.plan_snapshot_prefix = summary->snapshot_prefix;
+    inputs.plan_snapshot_steps = summary->snapshot_steps;
+    inputs.plan_snapshot_stages = summary->snapshot_stages;
+    inputs.noise_files = summary->noise_files;
+    return inputs;
+}
+
+struct snapshot_cli_spec {
+    bool enabled = false;
+    std::filesystem::path directory;
+    std::string prefix;
+    std::vector<unsigned> steps;
+    std::vector<std::string> stages;
+    const char *flag = "--snapshot-out";
+};
+
+snapshot_cli_spec resolve_snapshot_cli_spec(const cli_options &options,
+                                            const perturbation_cli_inputs &inputs) {
+    snapshot_cli_spec spec;
+    if (inputs.plan_has_snapshots) {
+        spec.enabled = true;
+        spec.directory = inputs.plan_snapshot_dir;
+        spec.prefix = inputs.plan_snapshot_prefix;
+        spec.steps = inputs.plan_snapshot_steps;
+        spec.stages = inputs.plan_snapshot_stages;
+        spec.flag = "--perturbation-plan snapshots.dir";
+    } else if (!options.snapshot_out.empty() || !options.snapshot_steps.empty()) {
+        spec.enabled = true;
+        spec.directory = options.snapshot_out;
+        spec.prefix.clear();
+        spec.steps = options.snapshot_steps;
+        spec.stages = {options.snapshot_stage.empty() ? "state_after"
+                                                       : options.snapshot_stage};
+        spec.flag = "--snapshot-out";
+    }
+    return spec;
+}
+
+void apply_perturbation_options(kimodo::feature_options &feature_options,
+                                const cli_options &options,
+                                const perturbation_cli_inputs &inputs) {
+    feature_options.perturbation_plan_json = inputs.plan_json;
+    feature_options.snapshot_steps = options.snapshot_steps;
+    feature_options.snapshot_stage = options.snapshot_stage;
+    feature_options.snapshot_dir = options.snapshot_out;
+}
+
 void stage_motion_output(const std::filesystem::path &output,
                          const kimodo::motion_data &motion, const std::string &suffix,
                          staged_file_set &staged) {
@@ -523,6 +625,15 @@ void print_usage(const char *program) {
         << "  --observed FILE --mask FILE [--observed-normalized|--observed-raw]\n"
         << "  --headings-file FILE   per-sample F32 first-heading angles\n"
         << "  --noise-file FILE      deterministic [num_samples,max_frames,motion_dim] F32 noise\n"
+        << "  --perturbation-plan FILE\n"
+        << "                         opt-in diffusion perturbation/snapshot plan JSON (max 16 MiB;\n"
+        << "                         noise files max 64 MiB each / 128 MiB total; plan paths are\n"
+        << "                         trusted local input, see docs/USAGE.md section 9.5)\n"
+        << "  --snapshot-steps LIST  comma-separated DDIM step indices (schedule index i,\n"
+        << "                         0..steps-1; first executed step is steps-1) to export\n"
+        << "  --snapshot-stage STAGE snapshot stage: state|clean|state_after (default state_after)\n"
+        << "  --snapshot-out DIR     snapshot directory (conflicts with plan snapshots, inputs,\n"
+        << "                         --features-out/--out/--condition-out/--stats-out rejected)\n"
         << "  --condition-out DIR    write the normalized observed.f32/mask.f32/meta.json\n"
         << "  --features-out DIR     write features_XX.f32 + meta_XX.json\n"
         << "  --stats-out FILE       write normalization statistics JSON\n"
@@ -588,7 +699,39 @@ void check_output_file_target(const std::filesystem::path &path, const char *lab
                                  " is not a regular file: " + path.string());
 }
 
-void validate_output_paths(const cli_options &options) {
+struct named_input {
+    const char *label;
+    std::filesystem::path original;
+    std::filesystem::path canonical;
+};
+
+std::vector<named_input> collect_named_inputs(const cli_options &options,
+                                              const perturbation_cli_inputs &perturbation) {
+    std::vector<named_input> inputs;
+    const auto add_input = [&](const char *label, const std::string &value) {
+        if (value.empty()) return;
+        const std::filesystem::path original(value);
+        inputs.push_back({label, original, normalize_for_conflict(original)});
+    };
+    add_input("motion model", options.model_path);
+    add_input("text bundle", options.text_path);
+    add_input("--constraints", options.constraints_file);
+    add_input("--observed", options.observed_file);
+    add_input("--mask", options.mask_file);
+    add_input("--headings-file", options.headings_file);
+    add_input("--noise-file", options.noise_file);
+    add_input("--perturbation-plan", options.perturbation_plan_file);
+    add_input("--embedding", options.embedding_file);
+    add_input("--prompts-file", options.prompts_file);
+    for (const auto &source : options.prompts)
+        if (source.is_file) add_input("prompt file", source.value);
+    for (const std::string &noise_file : perturbation.noise_files)
+        add_input("perturbation noise file", noise_file);
+    return inputs;
+}
+
+void validate_output_paths(const cli_options &options,
+                           const perturbation_cli_inputs *perturbation = nullptr) {
     struct output_dir {
         const char *flag;
         std::filesystem::path original;
@@ -610,6 +753,12 @@ void validate_output_paths(const cli_options &options) {
     add_output_dir("--condition-out", options.condition_out);
     add_output_dir("--features-out", options.features_out);
     add_output_dir("--out", options.out_dir);
+    add_output_dir("--snapshot-out", options.snapshot_out);
+    const bool has_plan_snapshots =
+        perturbation != nullptr && perturbation->plan_has_snapshots;
+    if (has_plan_snapshots)
+        add_output_dir("--perturbation-plan snapshots.dir",
+                       perturbation->plan_snapshot_dir);
     for (std::size_t i = 0; i < output_dirs.size(); ++i) {
         for (std::size_t j = i + 1; j < output_dirs.size(); ++j) {
             const auto &first = output_dirs[i];
@@ -636,29 +785,17 @@ void validate_output_paths(const cli_options &options) {
         has_features ? normalize_for_conflict(options.features_out) : std::filesystem::path{};
     const std::filesystem::path out_dir =
         has_out ? normalize_for_conflict(options.out_dir) : std::filesystem::path{};
+    std::vector<std::filesystem::path> snapshot_dirs;
+    if (!options.snapshot_out.empty())
+        snapshot_dirs.push_back(normalize_for_conflict(options.snapshot_out));
+    if (has_plan_snapshots && !perturbation->plan_snapshot_dir.empty())
+        snapshot_dirs.push_back(normalize_for_conflict(perturbation->plan_snapshot_dir));
 
-    struct named_input {
-        const char *label;
-        std::filesystem::path original;
-        std::filesystem::path canonical;
-    };
-    std::vector<named_input> inputs;
-    const auto add_input = [&](const char *label, const std::string &value) {
-        if (value.empty()) return;
-        const std::filesystem::path original(value);
-        inputs.push_back({label, original, normalize_for_conflict(original)});
-    };
-    add_input("motion model", options.model_path);
-    add_input("text bundle", options.text_path);
-    add_input("--constraints", options.constraints_file);
-    add_input("--observed", options.observed_file);
-    add_input("--mask", options.mask_file);
-    add_input("--headings-file", options.headings_file);
-    add_input("--noise-file", options.noise_file);
-    add_input("--embedding", options.embedding_file);
-    add_input("--prompts-file", options.prompts_file);
-    for (const auto &source : options.prompts)
-        if (source.is_file) add_input("prompt file", source.value);
+    const perturbation_cli_inputs empty_perturbation;
+    const perturbation_cli_inputs &effective_perturbation =
+        perturbation ? *perturbation : empty_perturbation;
+    const std::vector<named_input> inputs =
+        collect_named_inputs(options, effective_perturbation);
 
     // Output directories must not be an input path (file or directory).
     for (const auto &input : inputs) {
@@ -726,6 +863,13 @@ void validate_output_paths(const cli_options &options) {
                     "output path conflict: --stats-out must not be inside --out: " +
                     stats_original.string());
         }
+        for (const auto &snapshot_dir : snapshot_dirs) {
+            if (path_within_or_equal_for_conflict(stats_canonical, snapshot_dir))
+                throw std::runtime_error(
+                    "output path conflict: --stats-out must not be inside snapshot output "
+                    "directory (" + snapshot_dir.string() + "): " +
+                    stats_original.string());
+        }
         for (const auto &input : inputs) {
             if (stats_canonical == input.canonical)
                 throw std::runtime_error("output path conflict: --stats-out (" +
@@ -739,6 +883,13 @@ void validate_output_paths(const cli_options &options) {
                 throw std::runtime_error(
                     "output path conflict: --stats-out temporary file would overwrite input " +
                     std::string(input.label) + " (" + input.original.string() + ")");
+        }
+        for (const auto &snapshot_dir : snapshot_dirs) {
+            if (path_within_or_equal_for_conflict(stats_temp_canonical, snapshot_dir))
+                throw std::runtime_error(
+                    "output path conflict: --stats-out temporary file must not be inside "
+                    "snapshot output directory (" + snapshot_dir.string() + "): " +
+                    stats_original.string() + ".tmp");
         }
     }
 }
@@ -781,6 +932,109 @@ void validate_planned_output_targets(const cli_options &options, unsigned sample
             check_output_file_target(rotation_target, "--out");
             check_output_parent_directories(root_target, "--out");
             check_output_parent_directories(rotation_target, "--out");
+        }
+    }
+}
+
+bool snapshot_filename_is_selected(std::string_view filename,
+                                   const snapshot_cli_spec &spec,
+                                   const std::unordered_set<std::string> &labels,
+                                   const std::unordered_set<std::string> &step_tokens) {
+    constexpr std::string_view suffix = ".f32";
+    if (filename.size() <= suffix.size() ||
+        filename.substr(filename.size() - suffix.size()) != suffix)
+        return false;
+    std::string_view stem = filename.substr(0, filename.size() - suffix.size());
+    const auto step_pos = stem.rfind("_step_");
+    if (step_pos == std::string_view::npos) return false;
+    const std::string step_text(stem.substr(step_pos + 6));
+    if (step_tokens.find(step_text) == step_tokens.end()) return false;
+    stem = stem.substr(0, step_pos);
+    if (!spec.prefix.empty()) {
+        if (stem.size() <= spec.prefix.size()) return false;
+        if (stem.substr(0, spec.prefix.size()) != spec.prefix) return false;
+        if (stem[spec.prefix.size()] != '_') return false;
+        stem.remove_prefix(spec.prefix.size() + 1);
+    }
+    for (const std::string &stage : spec.stages) {
+        if (stem == stage) {
+            if (labels.find("") != labels.end()) return true;
+        } else if (stem.size() > stage.size() + 1 &&
+                   stem.substr(0, stage.size()) == stage &&
+                   stem[stage.size()] == '_') {
+            const std::string label(stem.substr(stage.size() + 1));
+            if (labels.find(label) != labels.end()) return true;
+        }
+    }
+    return false;
+}
+
+// Early snapshot target validation (before model load): rejects a snapshot
+// directory that is a file, inputs that would be overwritten by a generated
+// snapshot file/temporary name, and existing directories at generated target
+// names.  CLI/model still re-check at write time for races and new files.
+void validate_snapshot_targets(const cli_options &options,
+                               const perturbation_cli_inputs &perturbation,
+                               bool multi_prompt, unsigned num_samples,
+                               std::size_t segment_count) {
+    const snapshot_cli_spec spec = resolve_snapshot_cli_spec(options, perturbation);
+    if (!spec.enabled) return;
+    if (spec.directory.empty())
+        throw std::runtime_error(std::string(spec.flag) +
+                                 ": snapshot output directory is empty");
+    check_output_parent_directories(spec.directory, spec.flag);
+    std::error_code status_error;
+    const auto status = std::filesystem::status(spec.directory, status_error);
+    const bool exists_as_directory =
+        !status_error && std::filesystem::exists(status) &&
+        std::filesystem::is_directory(status);
+    if (!status_error && std::filesystem::exists(status) && !exists_as_directory)
+        throw std::runtime_error(std::string("output path conflict: ") + spec.flag +
+                                 " exists and is not a directory: " +
+                                 spec.directory.string());
+    std::unordered_set<std::string> labels;
+    if (multi_prompt) {
+        for (unsigned sample = 0; sample < num_samples; ++sample)
+            for (std::size_t segment = 0; segment < segment_count; ++segment)
+                labels.insert("sample" + std::to_string(sample) + "_segment" +
+                              std::to_string(segment));
+    } else {
+        labels.insert("");
+    }
+    std::unordered_set<std::string> step_tokens;
+    for (const unsigned step : spec.steps) step_tokens.insert(std::to_string(step));
+    const std::filesystem::path directory_canonical =
+        normalize_for_conflict(spec.directory);
+    for (const auto &input : collect_named_inputs(options, perturbation)) {
+        if (input.canonical.parent_path() != directory_canonical) continue;
+        const std::string name = input.canonical.filename().string();
+        if (snapshot_filename_is_selected(name, spec, labels, step_tokens))
+            throw std::runtime_error("output path conflict: snapshot target " + name +
+                                     " would overwrite input " + input.label + " (" +
+                                     input.original.string() + ")");
+        if (name.size() > 4 && name.ends_with(".tmp")) {
+            const std::string base = name.substr(0, name.size() - 4);
+            if (snapshot_filename_is_selected(base, spec, labels, step_tokens))
+                throw std::runtime_error("output path conflict: snapshot temporary file " +
+                                         name + " conflicts with input " + input.label +
+                                         " (" + input.original.string() + ")");
+        }
+    }
+    if (exists_as_directory) {
+        std::error_code iterate_error;
+        std::filesystem::directory_iterator iterator(spec.directory, iterate_error);
+        if (iterate_error)
+            throw std::runtime_error("cannot read snapshot output directory " +
+                                     spec.directory.string() + ": " +
+                                     iterate_error.message());
+        for (const auto &entry : iterator) {
+            std::error_code entry_error;
+            if (!entry.is_directory(entry_error)) continue;
+            const std::string name = entry.path().filename().string();
+            if (snapshot_filename_is_selected(name, spec, labels, step_tokens))
+                throw std::runtime_error(
+                    "output path conflict: snapshot target is an existing directory: " +
+                    entry.path().string());
         }
     }
 }
@@ -1192,10 +1446,13 @@ void write_motion_features_output(const std::filesystem::path &directory, kimodo
 // optional full-sequence --constraints cropped per segment by the model API.
 // This is upstream post_processing=False semantics (C++ has no
 // post_process_motion); per-segment postprocessing remains a Python option.
-void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) {
+void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg,
+                           const perturbation_cli_inputs &perturbation_inputs) {
     const multi_prompt_plan plan = resolve_multi_prompt(options);
     const kimodo::constraint_conflict_policy conflict_policy = resolve_conflict_policy(options);
     validate_planned_output_targets(options, plan.num_samples);
+    validate_snapshot_targets(options, perturbation_inputs, /*multi_prompt=*/true,
+                              plan.num_samples, plan.segment_frames.size());
     std::optional<std::array<float, kimodo::embedding_width>> embedding;
     if (plan.embedding_mode) {
         const auto embedding_values = read_f32_file(options.embedding_file);
@@ -1218,6 +1475,7 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
     feature_options.text_cfg_weight = cfg.text;
     feature_options.constraint_cfg_weight = cfg.constraint;
     feature_options.conflict_policy = conflict_policy;
+    apply_perturbation_options(feature_options, options, perturbation_inputs);
     if (options.first_heading) {
         feature_options.has_first_heading_angle = true;
         feature_options.first_heading_angle = *options.first_heading;
@@ -1289,9 +1547,14 @@ void run_multi_prompt_mode(const cli_options &options, const resolved_cfg &cfg) 
 void run_flag_mode(int argc, char **argv) {
     const cli_options options = parse_flags(argc, argv);
     if (options.help) { print_usage(argv[0]); return; }
-    // Reject output path conflicts before any other option handling, input
-    // reading, weight loading, or file writes.
-    validate_output_paths(options);
+    // Read the opt-in plan (size/step/noise validated, bounded) first so
+    // plan-embedded snapshot paths participate in the early output conflict
+    // checks below.  All validation still happens before any weights are loaded.
+    const perturbation_cli_inputs perturbation_inputs = read_perturbation_cli_inputs(options);
+    // Reject output path conflicts (including plan-embedded snapshot dirs and
+    // referenced noise files) before any other option handling, input reading,
+    // weight loading, or file writes.
+    validate_output_paths(options, &perturbation_inputs);
     // constraints_json and an external observed/mask both define the same
     // conditioning tensor.  build_external_condition used to let the external
     // buffers silently replace the constraint condition; reject the ambiguous
@@ -1322,7 +1585,7 @@ void run_flag_mode(int argc, char **argv) {
         !options.prompts[0].is_file && is_blank_text(options.prompts[0].value))
         prompt_sources = 0;
     if (options.multi_prompt || !options.prompts_file.empty() || prompt_sources > 1) {
-        run_multi_prompt_mode(options, cfg);
+        run_multi_prompt_mode(options, cfg, perturbation_inputs);
         return;
     }
     const int sources = (prompt_sources != 0 ? 1 : 0) +
@@ -1332,6 +1595,12 @@ void run_flag_mode(int argc, char **argv) {
     if (sources == 0 && options.condition_out.empty())
         throw std::runtime_error(
             "exactly one of --prompt/--text/--embedding is required (or use --condition-out)");
+    if (sources == 0 &&
+        (!perturbation_inputs.plan_json.empty() || !options.snapshot_steps.empty() ||
+         !options.snapshot_stage.empty() || !options.snapshot_out.empty()))
+        throw std::runtime_error(
+            "--perturbation-plan and snapshot flags require generation "
+            "(--text/--prompt/--embedding)");
     std::vector<unsigned> frame_counts;
     if (!options.num_frames.empty()) {
         frame_counts = options.num_frames;
@@ -1351,6 +1620,8 @@ void run_flag_mode(int argc, char **argv) {
     if (frame_counts.size() > 256)
         throw std::runtime_error("num_samples must be in 1..256");
     validate_planned_output_targets(options, static_cast<unsigned>(frame_counts.size()));
+    validate_snapshot_targets(options, perturbation_inputs, /*multi_prompt=*/false,
+                              static_cast<unsigned>(frame_counts.size()), 1);
     // Read and parse all inputs that do not need model dimensions before
     // loading the (potentially multi-GB) text bundle.
     external_condition_inputs external_inputs =
@@ -1399,6 +1670,7 @@ void run_flag_mode(int argc, char **argv) {
     feature_options.text_cfg_weight = cfg.text;
     feature_options.constraint_cfg_weight = cfg.constraint;
     feature_options.conflict_policy = conflict_policy;
+    apply_perturbation_options(feature_options, options, perturbation_inputs);
     if (options.first_heading) {
         feature_options.has_first_heading_angle = true;
         feature_options.first_heading_angle = *options.first_heading;
